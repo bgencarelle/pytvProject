@@ -141,6 +141,24 @@ class ChannelManager:
 
         return Channel(files, durs, start_us, total_us)
 
+    # ---------------------------------------------------------------- locate
+    def locate(self, ch: int, now: float, ref: float) -> tuple[int, int]:
+        """
+        THE scheduling rule – pure, no side effects.
+
+        Returns (index into chan.files, µs offset inside that entry) for
+        wall-clock *now* (epoch seconds) and reference *ref*.  The browser
+        player (web/player.js, ``locate``) implements exactly this, and
+        utilities/test_schedule_conformance.py checks they agree.
+        Returns (-1, 0) for an unknown/empty channel.
+        """
+        chan = self.channels.get(ch)
+        if not chan or not chan.total_us:
+            return -1, 0
+        rel_us = int((now - ref) * TICK_HZ) % chan.total_us
+        idx    = max(0, bisect.bisect_right(chan.start_us, rel_us) - 1)
+        return idx, rel_us - chan.start_us[idx]
+
     # ---------------------------------------------------------------- offset
     def offset(self, ch: int, now: float, ref: float) -> float:
         """
@@ -148,13 +166,11 @@ class ChannelManager:
 
         Side-effects: updates chan.path, chan.duration_us, chan.duration.
         """
-        chan = self.channels.get(ch)
-        if not chan or not chan.total_us:
+        idx, off_us = self.locate(ch, now, ref)
+        if idx < 0:
             return 0.0
-
-        rel_us = int((now - ref) * TICK_HZ) % chan.total_us
-        idx    = max(0, bisect.bisect_right(chan.start_us, rel_us) - 1)
-
+        chan     = self.channels[ch]
+        rel_us   = chan.start_us[idx] + off_us
         sel_file = chan.files[idx]
 
         # ── normal movie ────────────────────────────────────────────────

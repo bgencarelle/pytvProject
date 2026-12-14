@@ -27,6 +27,20 @@ if not hasattr(config, "STATIC_BURST_SEC"):
 
 
 
+# ── font / surface caches ──────────────────────────────────────────────────
+# pygame.font.SysFont() searches the system font list and loads the file from
+# disk; doing that every frame is very expensive on low-end hardware.
+_FONTS: dict[int, pygame.font.Font] = {}
+_BADGES: dict[tuple, pygame.Surface] = {}
+
+
+def get_font(size: int) -> pygame.font.Font:
+    f = _FONTS.get(size)
+    if f is None:
+        f = _FONTS[size] = pygame.font.SysFont("monospace", size)
+    return f
+
+
 # ── helpers ────────────────────────────────────────────────────────────────
 def _compute_font_sizes(h: int) -> tuple[int, int, int]:
     return max(12, h // 60), max(16, h // 45), max(24, h // 15)
@@ -70,18 +84,22 @@ def draw_overlay(
 ) -> None:
     sw, sh = surface.get_width(), surface.get_height()
     tiny_pt, small_pt, large_pt = _compute_font_sizes(sh)
-    FT = pygame.font.SysFont("monospace", tiny_pt)
-    FS = pygame.font.SysFont("monospace", small_pt)
-    FL = pygame.font.SysFont("monospace", large_pt)
+    FT = get_font(tiny_pt)
+    FS = get_font(small_pt)
+    FL = get_font(large_pt)
 
-    # ── channel badge (always) ───────────────────────────────────────────
-    chsurf = FL.render(f"CH {ch_num:02d}", True, GREEN)
-    chbg   = pygame.Surface(
-        (chsurf.get_width() + large_pt // 3, chsurf.get_height() + large_pt // 5),
-        pygame.SRCALPHA,
-    )
-    chbg.fill(BG)
-    chbg.blit(chsurf, (large_pt // 6, large_pt // 10))
+    # ── channel badge (always; cached – it only changes with the channel) ─
+    key  = (ch_num, large_pt)
+    chbg = _BADGES.get(key)
+    if chbg is None:
+        chsurf = FL.render(f"CH {ch_num:02d}", True, GREEN)
+        chbg   = pygame.Surface(
+            (chsurf.get_width() + large_pt // 3, chsurf.get_height() + large_pt // 5),
+            pygame.SRCALPHA,
+        )
+        chbg.fill(BG)
+        chbg.blit(chsurf, (large_pt // 6, large_pt // 10))
+        _BADGES[key] = chbg
     surface.blit(chbg, (sw - chbg.get_width() - 10, 10))
 
     if not config.SHOW_OVERLAYS:

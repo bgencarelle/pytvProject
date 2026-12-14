@@ -19,8 +19,8 @@ from pygame.locals import *
 
 import config
 from channel_manager import ChannelManager, PAUSE_SENTINEL
-from overlays         import draw_overlay
-from renderer         import render_frame
+from overlays         import draw_overlay, get_font
+from renderer         import render_frame, gst_format_for
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
 
@@ -38,6 +38,15 @@ def _probe_len(fp: str) -> float:
         return 0.0
 
 
+def _pause_card_key(ch_mgr: ChannelManager, ch: int, ref_time: float):
+    """Identifies the pause card currently due (changes only between clips)."""
+    chan = ch_mgr.channels.get(ch)
+    if not chan or not chan.total_us:
+        return (ch, -1)
+    rel_us = int((time.time() - ref_time) * 1_000_000) % chan.total_us
+    return (ch, bisect.bisect_right(chan.start_us, rel_us) - 1)
+
+
 def _draw_pause_card(surface: pygame.Surface,
                      ch_mgr: ChannelManager,
                      ch: int,
@@ -47,7 +56,7 @@ def _draw_pause_card(surface: pygame.Surface,
     surface.fill((0, 0, 0))
 
     chan = ch_mgr.channels.get(ch)
-    if not chan:
+    if not chan or not chan.total_us:
         return
 
     rel_us = int((time.time() - ref_time) * 1_000_000) % chan.total_us
@@ -67,7 +76,7 @@ def _draw_pause_card(surface: pygame.Surface,
         nxt = (nxt + 1) % n
     next_fn = os.path.basename(files[nxt])
 
-    font  = pygame.font.SysFont("monospace", h // 24)
+    font  = get_font(h // 24)
     green = (0, 255, 0)
     lines = ["Just played:", prev_fn, "", "Coming up next:", next_fn]
     total = len(lines) * font.get_linesize()
@@ -85,13 +94,16 @@ class TVEmulator:
         Gst.init(None)
 
         # window ----------------------------------------------------------
-        pygame.init()
-        pygame.mixer.init()
-        pygame.mouse.set_visible(False)
-        self.screen = pygame.display.set_mode(
-            (0, 0) if config.FULLSCREEN else config.WINDOWED_SIZE,
-            pygame.FULLSCREEN if config.FULLSCREEN else 0,
-        )
+        # Only the SDL subsystems we use.  pygame.init() would also open the
+        # audio device via the mixer (all audio goes through GStreamer), which
+        # costs CPU and can block ALSA on a Raspberry Pi.
+        if getattr(config, "HEADLESS", False):
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            config.FULLSCREEN = False           # render at WINDOWED_SIZE
+        pygame.display.init()
+        pygame.font.init()
+        self.player = VideoPlayer()
+        self._set_mode()
         self.clock = pygame.time.Clock()
 
         # core state ------------------------------------------------------
@@ -99,10 +111,7 @@ class TVEmulator:
         self.ref_time  = config.REFERENCE_START_TIME
         self.time_offset = 0.0  # <— your new, mutable offset
         self.curr_ch   = config.START_CHANNEL or self.ch_mgr.min_ch
-        self.player    = VideoPlayer()
         self.curr_path = ""
-        self.next_file: Optional[str] = None
-        self.next_off:  float         = 0.0
 
         # static resources ------------------------------------------------
         self.static_fp  = os.path.join(config.MOVIES_PATH, "static_video.mp4")
@@ -116,10 +125,29 @@ class TVEmulator:
         self.tid            = 0
         self.overlay_expire = time.time() + config.OVERLAY_DURATION
         self.force_overlay  = False
+        self._overlay_shown = False
+        self._pause_key     = None
         if not hasattr(config, "SHOW_OVERLAYS"):
             config.SHOW_OVERLAYS = False
 
         self._open_channel(self.curr_ch)
+
+    # ── display ---------------------------------------------------------
+    def _set_mode(self):
+        """(Re)create the window and point GStreamer at its size/format."""
+        flags = pygame.FULLSCREEN if config.FULLSCREEN else 0
+        size  = (0, 0) if config.FULLSCREEN else config.WINDOWED_SIZE
+        render_size = getattr(config, "RENDER_SIZE", None)
+        if render_size:
+            # Draw at a lower resolution and let SDL's renderer (GPU where
+            # available) upscale to the display.
+            flags |= pygame.SCALED
+            size = render_size
+        self.screen = pygame.display.set_mode(size, flags)
+        pygame.mouse.set_visible(False)
+        fmt, self._direct = gst_format_for(self.screen)
+        self.player.set_target(*self.screen.get_size(), fmt)
+        self._dirty = True
 
     # ── path/offset --------------------------------------------------------
     def _path_off(self, ch: int, when: float):
@@ -138,26 +166,26 @@ class TVEmulator:
         off = self.ch_mgr.offset(ch, when, effective_ref)
         return chan.path, off
 
-    def _open_channel(self, ch: int):
-        path, off = self._path_off(ch, time.time())
+    def _open_channel(self, ch: int, overlay: bool = True):
+        # The player is told *when* this offset is due and locks to the wall
+        # clock from there, so open/seek latency doesn't become drift.
+        now = time.time()
+        path, off = self._path_off(ch, now)
         if path not in (PAUSE_SENTINEL, self.static_fp):
-            self.player.open(path, off)
+            self.player.open(path, off, at=now)
         else:
             self.player.close()
         self.curr_path = path
-        self.overlay_expire = time.time() + config.OVERLAY_DURATION
+        self._dirty = True
+        if overlay:
+            self.overlay_expire = time.time() + config.OVERLAY_DURATION
 
     # ── static-masked transition -----------------------------------------
     def _begin_static(self, dest: int):
-        # preload next channel
-        self.next_file, self.next_off = self._path_off(
-            dest,
-            time.time() + self.min_static
-        )
-
-        # cut to static on the same pipeline
+        # cut to static on the same pipeline; position is random, so a fast
+        # keyframe seek is fine here
         off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
-        self.player.open(self.static_fp, off)
+        self.player.open(self.static_fp, off, accurate=False)
         self.player.set_volume(1.0)
 
         self.phase        = "static"
@@ -172,15 +200,11 @@ class TVEmulator:
         if time.time() - self.static_start < self.min_static:
             return
 
-        # swap into preloaded channel
-        if self.next_file and self.next_file != PAUSE_SENTINEL:
-            self.player.open(self.next_file, self.next_off)
-        else:
-            self.player.close()
-
-        self.curr_ch   = self.next_ch
-        self.curr_path = self.next_file or ""
-        self.phase     = "normal"
+        # swap into the destination channel, at the position that is
+        # correct *now* (the static open may have taken a while)
+        self.curr_ch = self.next_ch
+        self.phase   = "normal"
+        self._open_channel(self.curr_ch, overlay=False)
 
     # ── main loop ---------------------------------------------------------
     def run(self):
@@ -206,11 +230,10 @@ class TVEmulator:
                         dest = self.ch_mgr.prev(self.curr_ch)
                     self._begin_static(dest)
                 elif t == "toggle_fullscreen":
+                    if getattr(config, "HEADLESS", False):
+                        continue                # no real display to toggle
                     config.FULLSCREEN ^= True
-                    self.screen = pygame.display.set_mode(
-                        (0, 0) if config.FULLSCREEN else config.WINDOWED_SIZE,
-                        pygame.FULLSCREEN if config.FULLSCREEN else 0)
-                    pygame.mouse.set_visible(False)
+                    self._set_mode()
                 elif t == "adjust_offset":
                     # 1) bump the global skew
                     self.time_offset += act.get("delta", 0.0)
@@ -223,11 +246,12 @@ class TVEmulator:
                     if path != self.curr_path:
                         self.curr_path = path
                         if path not in (PAUSE_SENTINEL, self.static_fp):
-                            self.player.open(path, off)
+                            self.player.open(path, off, at=now)
                         else:
                             self.player.close()  # static or pause sentinel
                     else:
-                        self.player.seek_to(off)  # same file → quick seek
+                        self.player.seek_to(off, at=now)  # same file → re-lock
+                    self._dirty = True
 
             if self.phase == "normal":
                 p_now, _ = self._path_off(self.curr_ch, time.time())
@@ -236,15 +260,28 @@ class TVEmulator:
             else:
                 self._maybe_finish_static()
 
-            # draw
-            if self.curr_path == PAUSE_SENTINEL:
-                _draw_pause_card(self.screen, self.ch_mgr, self.curr_ch, self.ref_time)
-            else:
-                frame = self.player.decode_frame()
-                render_frame(self.screen, frame, self.player.sar)
-
-            # overlay
+            # Only redraw when something changed: a new video frame, the
+            # overlay (which needs the frame underneath redrawn), or a new
+            # pause card.  Between video frames the loop just sleeps.
+            new_frame = self.player.poll()
             show = self.force_overlay or (time.time() < self.overlay_expire)
+
+            if self.curr_path == PAUSE_SENTINEL:
+                key = _pause_card_key(self.ch_mgr, self.curr_ch,
+                                      self.ref_time + self.time_offset)
+                if key != self._pause_key or self._dirty or show or self._overlay_shown:
+                    self._pause_key = key
+                    _draw_pause_card(self.screen, self.ch_mgr, self.curr_ch,
+                                     self.ref_time + self.time_offset)
+                    redraw = True
+                else:
+                    redraw = False
+            else:
+                self._pause_key = None
+                redraw = new_frame or self._dirty or show or self._overlay_shown
+                if redraw:
+                    render_frame(self.screen, self.player.frame, self._direct)
+
             if show:
                 draw_overlay(
                     self.screen,
@@ -255,8 +292,11 @@ class TVEmulator:
                     self.phase == "static",
                     self.time_offset,
                 )
+            self._overlay_shown = show
+            self._dirty = False
 
-            pygame.display.flip()
+            if redraw:
+                pygame.display.flip()
             self.clock.tick(config.FPS)
 
         self.player.close()

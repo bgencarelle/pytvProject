@@ -3,6 +3,7 @@
 Configuration settings for the TV emulator.
 """
 import datetime
+import os
 import time
 FPS   = 30
 
@@ -15,10 +16,34 @@ RUN_PLAYLIST_BUILDER = True
 SHOW_OVERLAYS = False
 
 # Path to directory containing video channel files
-MOVIES_PATH = "movies"
+# (env PYTV_MOVIES_PATH overrides, e.g. to point at generated test media)
+MOVIES_PATH = os.environ.get("PYTV_MOVIES_PATH", "movies")
 
-# Reference start time (UTC epoch) for synchronized playback
-REFERENCE_START_TIME = datetime.datetime(1978, 11, 17, 7, 11, 0).timestamp()
+# Headless mode for servers/VPS: no window, no sound card needed.
+# Video is rendered off-screen at WINDOWED_SIZE, audio goes to a fakesink
+# (still clock-synced).  Env PYTV_HEADLESS=1 turns it on.
+HEADLESS = os.environ.get("PYTV_HEADLESS", "") not in ("", "0")
+
+# Largest audio timing error (ms) the local player tolerates before
+# re-aligning its sound to the wall clock.  GStreamer's default is 40 ms,
+# which lets two TVs sit an audible echo apart.
+AUDIO_SYNC_TOLERANCE_MS = 2.0
+
+# GStreamer audio output element ("autoaudiosink", "alsasink", "pulsesink"…)
+AUDIO_SINK = "fakesink" if HEADLESS else "autoaudiosink"
+
+# Reference start time ("birth") for synchronized playback.
+# The wall-clock time below is interpreted in REFERENCE_TZ.  With None it is
+# read in *this machine's* local zone (the original behaviour) – which means
+# machines in different zones (e.g. a UTC server and a Pi at home) run
+# schedules hours apart.  Set an explicit zone on every machine that must
+# stay in sync, e.g. "America/New_York".  Env PYTV_REFERENCE_TZ overrides.
+REFERENCE_TZ = os.environ.get("PYTV_REFERENCE_TZ") or None
+_REF_WALL = datetime.datetime(1978, 11, 17, 7, 11, 0)
+if REFERENCE_TZ:
+    from zoneinfo import ZoneInfo
+    _REF_WALL = _REF_WALL.replace(tzinfo=ZoneInfo(REFERENCE_TZ))
+REFERENCE_START_TIME = _REF_WALL.timestamp()
 
 # Starting channel: None means the lowest channel
 START_CHANNEL = 0x00
@@ -30,6 +55,28 @@ CHANNEL_CHANGE_DEBOUNCE = 0.35
 FULLSCREEN = True
 DIAG_REFRESH_INTERVAL = 1.0   # once per second by default
 WINDOWED_SIZE = (800, 600)
+
+# ── Performance (low-end hardware) ─────────────────────────────────────────
+
+# Render at this (w, h) and let SDL upscale to the display, e.g. (1280, 720)
+# on a Raspberry Pi driving a 1080p/4K screen.  None = native resolution.
+RENDER_SIZE = None
+
+# GStreamer scaler: 0 = nearest (cheapest), 1 = bilinear, 2+ = higher quality
+VIDEO_SCALE_METHOD = 1
+
+# Threads for GStreamer colour-convert/scale (0 = one per CPU core)
+GST_THREADS = 0
+
+# Deinterlace interlaced sources (costly on CPU; off by default)
+GST_DEINTERLACE = False
+
+# How often the web remote page polls for overlay/diagnostics (ms)
+WEB_POLL_MS = 1000
+
+# Web remote /action commands also control browser players (/player)
+# connected to this instance – for kiosk setups.  Keep False on public sites.
+WEB_REMOTE_BROADCAST = False
 
 # Transition effect type: "static" or "fade"
 TRANSITION_TYPE = "static"

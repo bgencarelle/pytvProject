@@ -26,6 +26,8 @@ import platform
 from typing import TYPE_CHECKING, Any
 
 from events   import EventManager
+import chrony_status
+import web_player
 from overlays import _fmt_hms, _next_real, PAUSE_SENTINEL
 import config
 
@@ -48,6 +50,7 @@ monitor_data: dict[str, Any] = {
     "load_avg":          "",
     "last_http_crash":   "",
     "python_version":    platform.python_version(),
+    "clock_sync":        "",
 }
 
 _script_start = time.monotonic()
@@ -88,6 +91,8 @@ def _update_diagnostics() -> None:
     now = time.monotonic()
     monitor_data["script_uptime"]  = _fmt_duration(now - _script_start)
     monitor_data["machine_uptime"] = _fmt_duration(time.time() - _boot_time)
+    # Clock sync (instances agree only as well as their clocks do)
+    monitor_data["clock_sync"] = chrony_status.summary()
     # Load average
     try:
         la = os.getloadavg()
@@ -172,6 +177,8 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
             return self._serve_log()
         if path == "/action":
             return self._serve_action(qs)
+        if web_player.handle(self, self.server.tv.ch_mgr, path):   # type: ignore
+            return
 
         self.send_error(404, "Not found")
 
@@ -180,7 +187,9 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(HTML_PAGE.encode("utf-8"))
+        page = HTML_PAGE.replace(
+            "__POLL_MS__", str(int(getattr(config, "WEB_POLL_MS", 1000))))
+        self.wfile.write(page.encode("utf-8"))
 
     def _serve_json(self, obj: Any):
         b = json.dumps(obj).encode("utf-8")
@@ -204,6 +213,12 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
     def _serve_action(self, query: str):
         qs = urllib.parse.parse_qs(query)
         cmd = qs.get("cmd", [""])[0]
+
+        # optionally drive browser players (kiosks) with the same remote
+        if getattr(config, "WEB_REMOTE_BROADCAST", False):
+            act = web_player.action_from_query(qs)
+            if act:
+                web_player.BROADCAST.post(act)
 
         if cmd == "next":
             EventManager.post({"type": "switch_channel", "to": "next"})
@@ -258,6 +273,7 @@ HTML_PAGE = """
 <a class="button" href="/action?cmd=toggle">Toggle overlay</a>
 <a class="button" href="/action?cmd=quit">Quit</a>
 <a class="button" href="/log">View log</a>
+<a class="button" href="/player">Browser player</a>
 
 <div><h3>Overlay</h3><pre id="overlay"></pre></div>
 <div><h3>Diagnostics</h3><pre id="diag"></pre></div>
@@ -277,7 +293,7 @@ HTML_PAGE = """
      console.error(e);
    }
  }
- setInterval(refreshUI, 200);
+ setInterval(refreshUI, __POLL_MS__);
  refreshUI();
 </script>
 </body></html>

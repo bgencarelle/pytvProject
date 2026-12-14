@@ -4,6 +4,7 @@
 pygame
 numpy
 av
+psutil
 
 # == System Dependencies (NOT installed by pip) ==
 # This application requires system-level libraries that pip cannot install.

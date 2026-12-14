@@ -6,7 +6,8 @@
 # within the project directory.
 #
 # 1. Updates the Git repository via pull.
-# 2. Installs all system dependencies for macOS (via Homebrew) or Linux (via APT).
+# 2. Installs all system dependencies for macOS (via Homebrew) or Linux (via APT),
+#    including chrony for clock sync between devices and ffmpeg for test videos.
 # 3. Creates the 57 channel directories (movies/chan_01 to movies/chan_57).
 # 4. Creates a Python virtual environment (.venv) and installs Python packages.
 #
@@ -60,10 +61,16 @@ case "$(uname -s)" in
      brew update
 
      echo "Installing GStreamer dependencies..."
-     brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad pygobject3
+     brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav pygobject3
 
      echo "Installing Pygame (SDL) dependencies..."
      brew install sdl2 sdl2_image sdl2_mixer sdl2_ttf
+
+     echo "Installing chrony (keeps the clock in sync across devices)..."
+     brew install chrony
+
+     echo "Installing ffmpeg (makes test videos: utilities/make_test_media.py)..."
+     brew install ffmpeg
      ;;
 
    Linux)
@@ -78,13 +85,19 @@ case "$(uname -s)" in
      sudo apt-get update
 
      echo "Installing GStreamer dependencies..."
-     sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+     sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 
      echo "Installing Pygame (SDL) dependencies..."
      sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0
 
      echo "Installing Python venv and pip..."
      sudo apt-get install -y python3-venv python3-pip
+
+     echo "Installing chrony (keeps the clock in sync across devices)..."
+     sudo apt-get install -y chrony
+
+     echo "Installing ffmpeg (makes test videos: utilities/make_test_media.py)..."
+     sudo apt-get install -y ffmpeg
      ;;
 
    *)

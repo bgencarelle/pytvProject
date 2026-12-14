@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""
+web_player.py – serve the browser player (web/) and everything it needs.
+
+The browser player follows the same rules as the local pygame player:
+  • the schedule (playlists, µs start times, REFERENCE_START_TIME) comes
+    from *this* Python process via /api/schedule – one source of truth;
+  • /api/time lets each browser measure its clock offset to this server;
+  • positions are computed by a line-for-line port of
+    ChannelManager.locate() and enforced per displayed frame.
+
+Routes
+  /player                 the player page (also / when run standalone)
+  /web/<file>             player assets
+  /api/schedule           JSON schedule
+  /api/time               {"t": server epoch seconds}  (?sync: + chrony status)
+  /api/events             Server-Sent Events: remote-control actions
+  /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
+
+Standalone (no pygame / GStreamer needed – e.g. a VPS or the web version):
+    python3 web_player.py [--port 8080] [--movies DIR] [--remote]
+--remote enables /action?cmd=… to control every connected browser (kiosk
+use).  Leave it off for public sites.
+
+When the local player runs (main.py) these routes are also served by
+web_remote.py on the same port.
+"""
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import mimetypes
+import os
+import queue
+import socketserver
+import threading
+import time
+import urllib.parse
+
+import chrony_status
+import config
+from channel_manager import PAUSE_SENTINEL, TICK_HZ, ChannelManager
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+_CHUNK = 256 * 1024
+mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("video/webm", ".webm")
+mimetypes.add_type("video/x-matroska", ".mkv")
+mimetypes.add_type("video/quicktime", ".mov")
+mimetypes.add_type("application/javascript", ".js")
+
+
+# ── schedule export ───────────────────────────────────────────────────────
+def schedule_json(ch_mgr: ChannelManager) -> dict:
+    """Everything the browser needs to apply the scheduling rule itself."""
+    chans = {}
+    for ch, chan in sorted(ch_mgr.channels.items()):
+        files, names = [], []
+        for fp in chan.files:
+            if fp == PAUSE_SENTINEL:
+                files.append(None)
+                names.append(None)
+            else:
+                name = os.path.basename(fp)
+                files.append(f"/media/{ch}/{urllib.parse.quote(name)}")
+                names.append(name)
+        chans[str(ch)] = {
+            "files": files, "names": names,
+            "durations_us": chan.durations_us,
+            "start_us": chan.start_us,
+            "total_us": chan.total_us,
+        }
+    return {
+        "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
+        "reference_tz": getattr(config, "REFERENCE_TZ", None),
+        "tick_hz": TICK_HZ,
+        "start_channel": config.START_CHANNEL or ch_mgr.min_ch,
+        "static_burst_sec": getattr(config, "STATIC_BURST_SEC", 1.0),
+        "static_cutoff_hz": getattr(config, "STATIC_CUTOFF_HZ", 2000.0),
+        "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.1),
+        "overlay_duration": config.OVERLAY_DURATION,
+        "fps": config.FPS,
+        "channels": chans,
+    }
+
+
+# ── remote-control broadcast (Server-Sent Events) ──────────────────────────
+class Broadcaster:
+    def __init__(self):
+        self._subs: list[queue.Queue] = []
+        self._lock = threading.Lock()
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=100)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def post(self, action: dict) -> None:
+        with self._lock:
+            for q in self._subs:
+                try:
+                    q.put_nowait(action)
+                except queue.Full:
+                    pass
+
+
+BROADCAST = Broadcaster()
+
+
+# ── request handling (shared by web_remote and the standalone server) ─────
+def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
+           path: str, head: bool = False) -> bool:
+    """Serve a player route on handler *h*.  Returns False if not ours."""
+    if path == "/player":
+        return _file(h, os.path.join(WEB_DIR, "player.html"), head)
+    if path.startswith("/web/"):
+        name = os.path.basename(path[5:])
+        return _file(h, os.path.join(WEB_DIR, name), head)
+    if path == "/api/schedule":
+        return _json(h, schedule_json(ch_mgr))
+    if path == "/api/time":
+        if "sync" in urllib.parse.urlparse(h.path).query:
+            return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()})
+        return _json(h, {"t": time.time()})
+    if path == "/api/events":
+        return _events(h)
+    if path.startswith("/media/"):
+        parts = path.split("/", 3)                # '', media, ch, name
+        if len(parts) == 4 and parts[2].isdigit():
+            chan = ch_mgr.channels.get(int(parts[2]))
+            name = urllib.parse.unquote(parts[3])
+            if chan:
+                # only files that are in the playlist – no path traversal
+                for fp in chan.files:
+                    if fp != PAUSE_SENTINEL and os.path.basename(fp) == name:
+                        return _file(h, fp, head, cache=True)
+        h.send_error(404, "Not found")
+        return True
+    return False
+
+
+def _json(h, obj) -> bool:
+    b = json.dumps(obj).encode()
+    h.send_response(200)
+    h.send_header("Content-Type", "application/json")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Content-Length", str(len(b)))
+    h.end_headers()
+    h.wfile.write(b)
+    return True
+
+
+def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
+    """Static file with single-range support (browsers need it to seek)."""
+    try:
+        f = open(fp, "rb")
+    except OSError:
+        h.send_error(404, "Not found")
+        return True
+    with f:
+        size = os.fstat(f.fileno()).st_size
+        start, end = 0, size - 1
+        rng = h.headers.get("Range", "")
+        partial = rng.startswith("bytes=") and "," not in rng
+        if partial:
+            a, _, b = rng[6:].strip().partition("-")
+            try:
+                if a:
+                    start = int(a)
+                    end = min(int(b), size - 1) if b else size - 1
+                else:                              # suffix: last N bytes
+                    start = max(0, size - int(b))
+            except ValueError:
+                partial = False
+                start, end = 0, size - 1
+            if partial and (start > end or start >= size):
+                h.send_response(416)
+                h.send_header("Content-Range", f"bytes */{size}")
+                h.end_headers()
+                return True
+
+        h.send_response(206 if partial else 200)
+        ctype = mimetypes.guess_type(fp)[0] or "application/octet-stream"
+        h.send_header("Content-Type", ctype)
+        h.send_header("Accept-Ranges", "bytes")
+        h.send_header("Content-Length", str(end - start + 1))
+        if partial:
+            h.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        h.send_header("Cache-Control", "max-age=3600" if cache else "no-cache")
+        h.end_headers()
+        if head:
+            return True
+        f.seek(start)
+        left = end - start + 1
+        try:
+            while left > 0:
+                chunk = f.read(min(_CHUNK, left))
+                if not chunk:
+                    break
+                h.wfile.write(chunk)
+                left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass                                   # browser cancelled/seeked
+    return True
+
+
+def _events(h) -> bool:
+    h.send_response(200)
+    h.send_header("Content-Type", "text/event-stream")
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    q = BROADCAST.subscribe()
+    try:
+        h.wfile.write(b": hello\n\n")
+        h.wfile.flush()
+        while True:
+            try:
+                act = q.get(timeout=15)
+                h.wfile.write(f"data: {json.dumps(act)}\n\n".encode())
+            except queue.Empty:
+                h.wfile.write(b": ping\n\n")       # keep-alive
+            h.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        BROADCAST.unsubscribe(q)
+    return True
+
+
+def action_from_query(qs: dict) -> dict | None:
+    """Same /action?cmd=… vocabulary as web_remote.py."""
+    cmd = qs.get("cmd", [""])[0]
+    if cmd == "next":
+        return {"type": "switch_channel", "to": "next"}
+    if cmd == "prev":
+        return {"type": "switch_channel", "to": "prev"}
+    if cmd == "toggle":
+        return {"type": "toggle_overlay"}
+    if cmd == "offset":
+        try:
+            return {"type": "adjust_offset",
+                    "delta": float(qs.get("ms", ["0"])[0]) / 1000.0}
+        except ValueError:
+            return None
+    return None
+
+
+# ── standalone server ──────────────────────────────────────────────────────
+class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return          # browsers drop media connections when seeking
+        super().handle_error(request, client_address)
+
+
+def serve(port: int, ch_mgr: ChannelManager, remote: bool) -> None:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            return
+
+        def _route(self, head: bool):
+            u = urllib.parse.urlparse(self.path)
+            path = "/player" if u.path in ("/", "/index.html") else u.path
+            if handle(self, ch_mgr, path, head):
+                return
+            if path == "/action" and remote:
+                act = action_from_query(urllib.parse.parse_qs(u.query))
+                if not act:
+                    return self.send_error(400, "Unknown cmd")
+                BROADCAST.post(act)
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_error(404, "Not found")
+
+        def do_GET(self):
+            self._route(False)
+
+        def do_HEAD(self):
+            self._route(True)
+
+    with _Server(("", port), Handler) as httpd:
+        print(f"Browser player on http://localhost:{port}/  "
+              f"({len(ch_mgr.channels)} channels, remote "
+              f"{'ON' if remote else 'off'})")
+        httpd.serve_forever()
+
+
+def _cli() -> None:
+    ap = argparse.ArgumentParser(description="Serve the PyTV browser player.")
+    ap.add_argument("--port", type=int, default=getattr(config, "WEB_PORT", 8080))
+    ap.add_argument("--movies", default=config.MOVIES_PATH)
+    ap.add_argument("--remote", action="store_true",
+                    help="let /action?cmd=… control connected browsers")
+    ap.add_argument("--build", action="store_true",
+                    help="rebuild playlist.json files first")
+    a = ap.parse_args()
+    if a.build:
+        from playlist_builder import build_all_playlists
+        build_all_playlists(a.movies)
+    serve(a.port, ChannelManager(a.movies), a.remote)
+
+
+if __name__ == "__main__":
+    _cli()

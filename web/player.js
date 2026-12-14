@@ -1,0 +1,630 @@
+/*
+ * PyTV browser player.
+ *
+ * Follows the same rules as the local (pygame/GStreamer) player so the two
+ * stay in sync:
+ *   1. One schedule, from the Python server (/api/schedule): the same
+ *      playlist.json µs timeline and the resolved REFERENCE_START_TIME.
+ *   2. One clock: this page measures its offset to the server (/api/time).
+ *   3. One rule: locate() below is a line-for-line port of
+ *      ChannelManager.locate(); utilities/test_schedule_conformance.py
+ *      checks they agree.
+ *   4. Enforced per displayed frame: every frame the browser presents is
+ *      compared with the frame the schedule says is due at that instant
+ *      (requestVideoFrameCallback); small errors are trimmed with
+ *      playbackRate, large ones re-seek.  The local player does the
+ *      equivalent by locking GStreamer's clock to the wall clock.
+ *
+ * Keys (same as the local player): ←/→/Space channel, i info, f fullscreen,
+ * 1/2 = ±1 ms, 3/4 = ±100 ms time offset; 5/6 = ±1 ms audio bias (this
+ * device's output latency, remembered).
+ */
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+
+const S = {
+  sched: null,
+  clockOff: 0,          // ms to add to Date.now() to get server time
+  clockRtt: null,
+  clockMeasured: null,  // ms, last measured offset to the server
+  clockSource: '',
+  serverChrony: null,
+  timeOffset: 0,        // s – same meaning as TVEmulator.time_offset
+  ch: null,
+  phase: 'normal',      // normal | static
+  staticEnd: 0,
+  nextCh: null,
+  overlayUntil: 0,
+  info: false,
+  started: false,
+  frameDur: 1 / 30,
+  errEma: null,
+  errLog: [],           // [wall time, error s, settling?] per presented frame
+  settleUntil: 0,       // frames right after a start/switch are "settling"
+  debug: new URLSearchParams(location.search).has('debug'),
+  audioLog: [],         // [wall time, currentTime error s, settling?]
+  // Learned per device (persisted): delay between play() and playback
+  // actually starting, and the audio output latency this device hides
+  // from currentTime (calibrate with ?audio_bias_ms= or keys 5/6).
+  playLead: Number(localStorage.getItem('pytv.playLead') || 0.03),
+  audioBias: Number(new URLSearchParams(location.search).get('audio_bias_ms')
+    ?? localStorage.getItem('pytv.audioBiasMs') ?? 0) / 1000,
+};
+window.PYTV = S;        // for debugging and the automated sync test
+
+// ── time ────────────────────────────────────────────────────────────────
+/*
+ * Wall clock.  Devices meant to play together should run chrony (or another
+ * NTP client): their system clocks then agree to well under a millisecond
+ * on a LAN, which beats anything we could measure over HTTP.  So:
+ *   • clock=system  – trust this device's system clock (kiosks with chrony)
+ *   • clock=server  – always apply the offset measured against the server
+ *   • clock=auto    – (default) measure; apply it only if it is clearly
+ *                     bigger than the measurement's own uncertainty, i.e.
+ *                     this device is NOT already synced (public viewers).
+ * Date.now() only has 1 ms resolution, so time is read from the
+ * high-resolution performance clock, re-anchored to the system clock
+ * continuously so chrony's slewing is followed.
+ */
+const CLOCK_MODE = new URLSearchParams(location.search).get('clock') || 'auto';
+let anchor = null;                  // system-clock ms − (timeOrigin + perf.now)
+function reanchor() {
+  // Date.now() is quantised to 1 ms; averaging many samples recovers the
+  // sub-ms phase between it and the performance clock.
+  const d = Date.now() - (performance.timeOrigin + performance.now()) + 0.5;
+  if (anchor === null || Math.abs(d - anchor) > 50) anchor = d;   // first / step
+  else anchor += 0.02 * (d - anchor);
+}
+const sysNowMs = () => performance.timeOrigin + performance.now() + (anchor ?? 0);
+const wallNow = () => (sysNowMs() + S.clockOff) / 1000;
+const perfToWall = (p) => (performance.timeOrigin + p + (anchor ?? 0) + S.clockOff) / 1000;
+
+async function syncClock() {
+  // NTP-style: the server stamps its time while handling the request; take
+  // the midpoint of request-sent → first-response-byte from Resource Timing
+  // (excludes fetch()/JSON overhead) and keep the tightest of several tries.
+  let best = null;
+  for (let i = 0; i < 10; i++) {
+    const url = `/api/time?n=${Date.now()}_${i}`;
+    const j = await (await fetch(url, { cache: 'no-store' })).json();
+    const e = performance.getEntriesByName(new URL(url, location.href).href).pop();
+    if (!(e && e.responseStart > 0 && e.requestStart > 0)) continue;
+    const mid = performance.timeOrigin + (e.requestStart + e.responseStart) / 2 + (anchor ?? 0);
+    const rtt = e.responseStart - e.requestStart;
+    if (!best || rtt < best.rtt) best = { rtt, off: j.t * 1000 - mid };
+  }
+  performance.clearResourceTimings();
+  fetch('/api/time?sync', { cache: 'no-store' }).then((r) => r.json())
+    .then((j) => { S.serverChrony = j.chrony; }).catch(() => {});
+  if (!best) return;
+  S.clockRtt = best.rtt;
+  S.clockMeasured = best.off;
+  // uncertainty of one exchange: ±rtt/2 (+ server stamp resolution)
+  const synced = Math.abs(best.off) <= best.rtt / 2 + 0.5;
+  if (CLOCK_MODE === 'system' || (CLOCK_MODE === 'auto' && synced)) {
+    S.clockOff = 0;
+    S.clockSource = CLOCK_MODE === 'system' ? 'system (forced)' : 'system (already synced)';
+  } else {
+    S.clockOff = best.off;
+    S.clockSource = 'server-measured';
+  }
+}
+
+// ── THE scheduling rule – port of ChannelManager.locate() ───────────────
+//   rel_us = int((now - ref) * TICK_HZ) % total_us
+//   idx    = max(0, bisect_right(start_us, rel_us) - 1)
+//   return idx, rel_us - start_us[idx]
+function locate(chan, now, ref) {
+  let rel = Math.trunc((now - ref) * 1000000) % chan.total_us;
+  if (rel < 0) rel += chan.total_us;          // Python's % is never negative
+  const st = chan.start_us;
+  let lo = 0, hi = st.length;                 // bisect_right
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (rel < st[m]) hi = m; else lo = m + 1;
+  }
+  const idx = Math.max(0, lo - 1);
+  return [idx, rel - st[idx]];
+}
+window.pytvLocate = locate;
+
+const effRef = () => S.sched.ref + S.timeOffset;
+const chanOf = (ch) => S.sched.channels[String(ch)];
+const chanList = () => Object.keys(S.sched.channels).map(Number).sort((a, b) => a - b);
+
+function nextReal(chan, idx, step) {
+  const n = chan.files.length;
+  for (let k = 1; k <= n; k++) {
+    const j = ((idx + step * k) % n + n) % n;
+    if (chan.files[j] !== null) return j;
+  }
+  return idx;
+}
+
+// ── video elements ──────────────────────────────────────────────────────
+const vids = [$('vA'), $('vB')];
+let active = vids[0];
+let standby = vids[1];
+const keyOf = (ch, idx) => `${ch}:${idx}`;
+
+function load(v, ch, idx) {
+  const url = chanOf(ch).files[idx];
+  v.dataset.key = keyOf(ch, idx);
+  if (v.dataset.url !== url) {
+    v.dataset.url = url;
+    v.src = url;
+    v._warm = false;          // new file = new media pipeline = cold start
+  }
+}
+
+function stop(v) {
+  v._armId = (v._armId || 0) + 1;            // cancels pending cue/fire
+  clearTimeout(v._timer);
+  v._state = 'idle';
+  v.pause();
+  v.classList.remove('on');
+}
+
+/*
+ * Cue & fire – how both players start sound on time.
+ * Pause, seek to `pos` (seconds into entry `idx` of channel `ch`), wait
+ * until the browser has the data, then call play() exactly when the
+ * schedule reaches `pos`, minus the learned start-up delay (playLead) and
+ * the device's hidden output latency (audioBias).  Seeking while playing
+ * lands unpredictably (±50 ms); this lands within a few ms.
+ */
+const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue this far ahead
+const LOG = (...a) => { if (S.debug) console.log(...a); };
+
+function arm(v, ch, idx, pos, retry = 0) {
+  const id = (v._armId = (v._armId || 0) + 1);
+  clearTimeout(v._timer);
+  v._state = 'cueing';
+  v.pause();
+  v.playbackRate = 1;
+  load(v, ch, idx);
+
+  const fire = () => {
+    if (v._armId !== id) return;
+    if (v.readyState < 3) { v.addEventListener('canplay', fire, { once: true }); return; }
+    const chan = chanOf(ch);
+    const now = wallNow();
+    const [i, o] = locate(chan, now, effRef());
+    // wall time when the channel timeline reaches (entry idx, pos)
+    const T = chan.total_us;
+    let d = (chan.start_us[idx] + Math.round(pos * 1e6) - chan.start_us[i] - o) % T;
+    if (d < 0) d += T;
+    if (d > T / 2) d -= T;
+    const lead = v._lead ?? S.playLead;
+    const fireAt = now + d / 1e6 - lead - S.audioBias;
+    const wait = fireAt - wallNow();
+    if (wait < 0.004) {                        // missed it: cue further ahead
+      if (retry < 3 && i === idx) {
+        LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
+        return arm(v, ch, idx, o / 1e6 + CUE_AHEAD * (retry + 2), retry + 1);
+      }
+      return startPlay(v, id);
+    }
+    v._state = 'armed';
+    LOG(`arm ${v.id} ${keyOf(ch, idx)} @${pos.toFixed(3)} fires in ${(wait * 1000).toFixed(0)} ms`);
+    v._timer = setTimeout(() => {
+      if (v._armId !== id) return;
+      while (wallNow() < fireAt) { /* spin the last few ms for precision */ }
+      startPlay(v, id);
+    }, Math.max(0, (wait - 0.012) * 1000));
+  };
+
+  const cue = () => {
+    if (v._armId !== id) return;
+    if (!v._warm) {
+      // An element's first play() is much slower (audio renderer set-up),
+      // so warm it up once, muted and hidden, before the real cue.
+      v._warm = true;
+      v.muted = true;
+      const p = v.play();
+      const done = () => {
+        v.pause();
+        v.muted = false;
+        if (v._armId === id) setTimeout(cue, 0);
+      };
+      if (p) p.then(() => setTimeout(done, 120), done); else done();
+      return;
+    }
+    if (Math.abs(v.currentTime - pos) < 0.0005 && !v.seeking) return fire();
+    v.addEventListener('seeked', fire, { once: true });
+    v.currentTime = pos;
+  };
+  if (v.readyState === 0) v.addEventListener('loadedmetadata', cue, { once: true });
+  else cue();
+}
+
+function startPlay(v, id) {
+  if (v._armId !== id || !S.started) return;
+  v._state = 'playing';
+  v._startWall = wallNow();
+  v._calib = [];
+  S.errEma = null;
+  S.settleUntil = wallNow() + 1.0;
+  const p = v.play();
+  if (p) p.catch(() => {});
+}
+
+function swap() {
+  [active, standby] = [standby, active];
+  stop(standby);
+  S.errEma = null;
+}
+
+// ── enforcement (every animation frame) ─────────────────────────────────
+function enforce(t) {
+  const chan = chanOf(S.ch);
+  if (!chan || !S.started) return;
+  const [idx, offUs] = locate(chan, t, effRef());
+
+  if (chan.files[idx] === null) {             // pause card
+    showPause(chan, idx);
+    if (active._state === 'playing') stop(active);
+    armNext(chan, idx);
+    return;
+  }
+  hidePause();
+
+  const key = keyOf(S.ch, idx);
+  if (active.dataset.key !== key || active._state === 'idle') {
+    if (standby.dataset.key === key && standby._state !== 'idle') swap();
+    else if (!(active.dataset.key === key && active._state !== 'idle')) {
+      arm(active, S.ch, idx, offUs / 1e6 + CUE_AHEAD);
+    }
+  }
+  if (active._state === 'playing') {
+    if (active.readyState >= 2) active.classList.add('on');
+    if (active.ended || (active.paused && !active.seeking)) {
+      arm(active, S.ch, idx, offUs / 1e6 + CUE_AHEAD);  // stalled → re-cue
+    } else {
+      audioCheck(active, t);
+    }
+  }
+  if ((chan.durations_us[idx] - offUs) / 1e6 < 6) armNext(chan, idx);
+}
+
+/** Cue the next real clip so it starts exactly at its scheduled time. */
+function armNext(chan, idx) {
+  const j = nextReal(chan, idx, +1);
+  const key = keyOf(S.ch, j);
+  if (j === idx || active.dataset.key === key) {
+    // same file again (single-clip channel): reuse the active element
+    if (active._state === 'idle' || active._state === 'playing' && chan.files[idx] === null) {
+      arm(active, S.ch, j, 0);
+    }
+    return;
+  }
+  if (standby.dataset.key === key && standby._state !== 'idle') return;
+  arm(standby, S.ch, j, 0);
+}
+
+// ── sync measurement & correction ───────────────────────────────────────
+const HAS_RVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+
+function watch(v) {
+  if (!HAS_RVFC) return;
+  const cb = (_now, meta) => {
+    if (v === active && !v.paused) {
+      frameCheck(v, meta.mediaTime, perfToWall(meta.expectedDisplayTime));
+    }
+    v.requestVideoFrameCallback(cb);
+  };
+  v.requestVideoFrameCallback(cb);
+}
+
+/** Video: log how far the presented frame is from the scheduled one. */
+function frameCheck(v, mediaTime, tShow) {
+  if (S.phase !== 'normal' || !v.dataset.key) return;
+  const [ch, idx] = v.dataset.key.split(':').map(Number);
+  if (ch !== S.ch) return;
+  const [i2, offUs] = locate(chanOf(ch), tShow, effRef());
+  if (i2 !== idx) return;
+  if (v._lastMT !== undefined) {
+    const d = mediaTime - v._lastMT;
+    if (d > 0.004 && d < 0.2) S.frameDur = 0.9 * S.frameDur + 0.1 * d;
+  }
+  v._lastMT = mediaTime;
+  S.errLog.push([tShow, mediaTime - offUs / 1e6, tShow < S.settleUntil]);
+  if (S.errLog.length > 20000) S.errLog.splice(0, 5000);
+}
+
+/*
+ * Audio: steer on currentTime (Chromium derives it from the audio clock).
+ *  • first 0.3–0.9 s after a start: measure, then correct the start lead
+ *  • |err| > 40 ms                 → cue & fire again
+ *  • otherwise                     → trim playbackRate by ≤ ±0.5 %, pitch
+ *    not preserved (a tiny resample is inaudible; time-stretch warbles).
+ *    Device clock drift is ~0.01 %, so this has plenty of authority.
+ */
+const MAX_TRIM = 0.005;
+function audioCheck(v, t) {
+  if (v.seeking || v.readyState < 3) return;
+  const [ch, idx] = v.dataset.key.split(':').map(Number);
+  const chan = chanOf(ch);
+  const [i2, offUs] = locate(chan, t, effRef());
+  if (ch !== S.ch || i2 !== idx) return;
+  const err = v.currentTime - offUs / 1e6 - S.audioBias;   // + = ahead
+  const since = t - v._startWall;
+  S.audioLog.push([t, err, t < S.settleUntil]);
+  if (S.audioLog.length > 40000) S.audioLog.splice(0, 10000);
+
+  if (v._calib) {
+    if (since > 0.3) v._calib.push(err);
+    if (since > 0.9) {
+      const xs = v._calib.sort((a, b) => a - b);
+      const med = xs[xs.length >> 1] || 0;
+      v._calib = null;
+      if (Math.abs(med) < 0.15) {                // learn start-up delay
+        const lead = v._lead ?? S.playLead;
+        v._lead = Math.min(0.5, Math.max(0, lead - 0.6 * med));
+        S.playLead = Math.min(0.5, Math.max(0, S.playLead - 0.3 * med));
+        localStorage.setItem('pytv.playLead', S.playLead.toFixed(4));
+      }
+      LOG(`start error ${(med * 1000).toFixed(1)} ms → ${v.id} lead ${((v._lead ?? S.playLead) * 1000).toFixed(1)} ms`);
+    }
+    if (since < 0.9) return;
+  }
+  if (Math.abs(err) > 0.040) {
+    LOG(`off by ${(err * 1000).toFixed(1)} ms → re-cue`);
+    arm(v, ch, idx, offUs / 1e6 + CUE_AHEAD);
+    return;
+  }
+  S.errEma = S.errEma === null ? err : 0.92 * S.errEma + 0.08 * err;
+  const e = S.errEma;
+  // just after a start, close any leftover start error quickly (≤2 %,
+  // ~1/3 semitone for <1 s) rather than letting it echo for seconds
+  const lim = since < 3 && Math.abs(e) > 0.006 ? 0.02 : MAX_TRIM;
+  const gain = since < 3 ? 1.5 : 0.5;
+  let rate = v.playbackRate;
+  if (Math.abs(e) > 0.0015) rate = 1 - Math.max(-lim, Math.min(lim, e * gain));
+  else if (Math.abs(e) < 0.0005) rate = 1;
+  if (Math.abs(v.playbackRate - rate) > 1e-5) v.playbackRate = rate;
+}
+
+// ── static burst (generated: no file to decode) ─────────────────────────
+const cv = $('static');
+const cx = cv.getContext('2d');
+const img = cx.createImageData(cv.width, cv.height);
+const px = new Uint32Array(img.data.buffer);
+function drawStatic() {
+  for (let i = 0; i < px.length; i++) {
+    const g = (Math.random() * 256) | 0;
+    px[i] = 0xff000000 | (g << 16) | (g << 8) | g;
+  }
+  cx.putImageData(img, 0, 0);
+}
+
+let actx = null, noiseGain = null;
+function initAudio() {
+  if (actx) return actx;
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  const buf = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const src = actx.createBufferSource();
+  src.buffer = buf;
+  src.loop = true;
+  const lp = actx.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = S.sched ? S.sched.static_cutoff_hz : 2000;
+  noiseGain = actx.createGain();
+  noiseGain.gain.value = 0;
+  src.connect(lp).connect(noiseGain).connect(actx.destination);
+  src.start();
+  return actx;
+}
+function noise(on) {
+  if (!actx || !noiseGain) return;
+  const t = actx.currentTime;
+  const fade = S.sched.static_audio_crossfade || 0.1;
+  noiseGain.gain.cancelScheduledValues(t);
+  noiseGain.gain.setValueAtTime(noiseGain.gain.value, t);
+  noiseGain.gain.linearRampToValueAtTime(on ? 0.35 : 0, t + fade);
+}
+
+function beginStatic(dest) {
+  const t = wallNow();
+  S.phase = 'static';
+  S.nextCh = dest;
+  S.staticEnd = t + S.sched.static_burst_sec;
+  S.overlayUntil = t + S.sched.overlay_duration;
+  stop(active);
+  stop(standby);
+  hidePause();
+  cv.classList.add('on');
+  noise(true);
+  // cue the destination to start exactly when the burst ends
+  const chan = chanOf(dest);
+  if (chan) {
+    const [idx, offUs] = locate(chan, S.staticEnd, effRef());
+    if (chan.files[idx] !== null) arm(standby, dest, idx, offUs / 1e6);
+  }
+}
+
+function finishStatic() {
+  S.ch = S.nextCh;
+  S.phase = 'normal';
+  cv.classList.remove('on');
+  noise(false);
+}
+
+// ── pause card, badge, info ─────────────────────────────────────────────
+function showPause(chan, idx) {
+  const el = $('pause');
+  const k = keyOf(S.ch, idx);
+  if (el.dataset.key !== k) {
+    el.dataset.key = k;
+    const prev = chan.names[nextReal(chan, idx, -1)];
+    const next = chan.names[nextReal(chan, idx, +1)];
+    el.textContent = `Just played:\n${prev}\n\nComing up next:\n${next}`;
+  }
+  el.classList.add('on');
+}
+function hidePause() {
+  $('pause').classList.remove('on');
+  $('pause').dataset.key = '';
+}
+
+const fmtHMS = (s) => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+
+function errStats(windowSec = 10, settled = true) {
+  const t = wallNow();
+  const xs = S.errLog.filter((e) => e[0] > t - windowSec && !(settled && e[2]))
+    .map((e) => e[1] * 1000);
+  if (!xs.length) return null;
+  const a = xs.map(Math.abs).sort((p, q) => p - q);
+  const m = [...xs].sort((p, q) => p - q);
+  return { n: xs.length, median: m[m.length >> 1], p95abs: a[Math.floor(a.length * 0.95)] };
+}
+window.pytvStats = errStats;
+
+function drawOverlays(t) {
+  const ch = S.phase === 'static' ? S.nextCh : S.ch;
+  const badge = $('badge');
+  badge.textContent = `CH ${String(ch).padStart(2, '0')}`;
+  badge.classList.toggle('on', S.info || t < S.overlayUntil);
+
+  const info = $('info');
+  info.classList.toggle('on', S.info);
+  if (!S.info) return;
+  const chan = chanOf(ch);
+  const lines = [`Channel ${String(ch).padStart(2, '0')}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`];
+  if (chan) {
+    const [idx, offUs] = locate(chan, t, effRef());
+    const name = chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
+    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}`,
+      `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
+      `Next       ${chan.names[nextReal(chan, idx, +1)]}`);
+  }
+  const st = errStats();
+  lines.push('', `clock ${S.clockSource}: applied ${S.clockOff.toFixed(2)} ms, ` +
+      `measured ${S.clockMeasured?.toFixed(2)} ± ${(S.clockRtt / 2)?.toFixed(2)} ms`,
+    `server chrony: ${!S.serverChrony ? '?' : !S.serverChrony.available ? 'n/a'
+      : `${S.serverChrony.synced ? 'synced' : 'NOT synced'}, offset ${S.serverChrony.offset_ms} ms,` +
+        ` max error ${S.serverChrony.max_error_ms} ms`}`,
+    st ? `frame error  median ${st.median.toFixed(1)} ms, p95 |${st.p95abs.toFixed(1)}| ms` : 'frame error  –',
+    `audio error  ${S.errEma === null ? '–' : (S.errEma * 1000).toFixed(1) + ' ms'}` +
+      `  rate ${active.playbackRate.toFixed(4)}`,
+    `play lead ${(S.playLead * 1000).toFixed(1)} ms  audio bias ${(S.audioBias * 1000).toFixed(0)} ms (5/6)` +
+      `  frame ${(S.frameDur * 1000).toFixed(1)} ms${HAS_RVFC ? '' : '  (no rVFC)'}`);
+  info.textContent = lines.join('\n');
+}
+
+// ── actions (keyboard, remote via /api/events) ──────────────────────────
+function act(a) {
+  switch (a.type) {
+    case 'switch_channel': {
+      if (S.phase !== 'normal') return;
+      const l = chanList();
+      let dest = a.to;
+      const i = l.indexOf(S.ch);
+      if (dest === 'next') dest = l[(i + 1) % l.length];
+      else if (dest === 'prev') dest = l[(i - 1 + l.length) % l.length];
+      if (chanOf(dest)) beginStatic(Number(dest));
+      break;
+    }
+    case 'toggle_overlay': S.info = !S.info; break;
+    case 'adjust_offset': S.timeOffset += a.delta || 0; S.errEma = null; break;
+    case 'adjust_audio_bias':
+      S.audioBias += a.delta || 0;
+      localStorage.setItem('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
+      S.errEma = null;
+      break;
+    case 'toggle_fullscreen':
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+      break;
+  }
+}
+window.pytvAct = act;
+
+const KEYS = {
+  ArrowRight: { type: 'switch_channel', to: 'next' },
+  ' ': { type: 'switch_channel', to: 'next' },
+  ArrowLeft: { type: 'switch_channel', to: 'prev' },
+  i: { type: 'toggle_overlay' },
+  f: { type: 'toggle_fullscreen' },
+  1: { type: 'adjust_offset', delta: +0.001 },
+  2: { type: 'adjust_offset', delta: -0.001 },
+  3: { type: 'adjust_offset', delta: +0.100 },
+  4: { type: 'adjust_offset', delta: -0.100 },
+  5: { type: 'adjust_audio_bias', delta: +0.001 },
+  6: { type: 'adjust_audio_bias', delta: -0.001 },
+};
+document.addEventListener('keydown', (e) => {
+  if (!S.started) return;
+  const a = KEYS[e.key];
+  if (a) { act(a); e.preventDefault(); }
+});
+
+// ── main loop & start-up ────────────────────────────────────────────────
+function tick() {
+  const t = wallNow();
+  if (S.phase === 'static') {
+    drawStatic();
+    // Like the local player, keep the static up until the destination is
+    // actually playing on schedule (or it's a pause card / takes too long).
+    const ready = standby._state === 'playing' || standby._state === 'idle';
+    if (t >= S.staticEnd && (ready || t > S.staticEnd + 3)) finishStatic();
+  }
+  if (S.phase === 'normal') enforce(t);
+  drawOverlays(t);
+  requestAnimationFrame(tick);
+}
+
+async function start() {
+  S.started = true;
+  $('start').classList.remove('on');
+  initAudio();
+  if (actx.state !== 'running') await actx.resume().catch(() => {});
+}
+
+async function main() {
+  for (let i = 0; i < 200; i++) reanchor();
+  setInterval(reanchor, 250);
+  S.sched = await (await fetch('/api/schedule', { cache: 'no-store' })).json();
+  await syncClock();
+  setInterval(() => syncClock().catch(() => {}), 60000);
+
+  const qs = new URLSearchParams(location.search);
+  const want = Number(qs.get('ch') || S.sched.start_channel);
+  S.ch = chanOf(want) ? want : chanList()[0];
+  S.overlayUntil = wallNow() + S.sched.overlay_duration;
+  vids.forEach((v) => {
+    v.preservesPitch = false;          // tiny rate trims: resample, don't stretch
+    v._state = 'idle';
+    watch(v);
+  });
+
+  try {
+    const es = new EventSource('/api/events');
+    es.onmessage = (m) => { try { act(JSON.parse(m.data)); } catch (_) {} };
+  } catch (_) { /* no remote */ }
+
+  // Autoplay with sound needs a user gesture unless the browser is started
+  // with --autoplay-policy=no-user-gesture-required (kiosk).
+  initAudio();
+  if (actx.state === 'running' || qs.has('autostart')) {
+    start();
+  } else {
+    $('start').classList.add('on');
+    const go = () => { start(); removeEventListener('keydown', go); removeEventListener('click', go); };
+    addEventListener('keydown', go);
+    addEventListener('click', go);
+  }
+  requestAnimationFrame(tick);
+}
+
+main().catch((e) => {
+  document.body.style.cursor = 'auto';
+  document.body.textContent = `PyTV player failed to start: ${e}`;
+});
