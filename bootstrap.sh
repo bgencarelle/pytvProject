@@ -32,8 +32,13 @@ if [ ! -d ".git" ]; then
     exit 1
 fi
 
-# Pull the latest changes
-git pull
+# Pull the latest changes (skipped on a local branch with no upstream,
+# e.g. one with patches applied by `git am`)
+if git rev-parse --abbrev-ref --symbolic-full-name @{u} &> /dev/null; then
+    git pull
+else
+    echo "Current branch has no upstream; skipping git pull."
+fi
 
 echo "Successfully updated project."
 
@@ -71,6 +76,10 @@ case "$(uname -s)" in
 
      echo "Installing ffmpeg (makes test videos: utilities/make_test_media.py)..."
      brew install ffmpeg
+
+     # pygobject3 (the 'gi' module) is built for Homebrew's own Python, so
+     # the venv must use it, not conda's or python.org's python3.
+     SYS_PYTHON="$(brew --prefix)/bin/python3"
      ;;
 
    Linux)
@@ -98,6 +107,10 @@ case "$(uname -s)" in
 
      echo "Installing ffmpeg (makes test videos: utilities/make_test_media.py)..."
      sudo apt-get install -y ffmpeg
+
+     # python3-gi (the 'gi' module) is installed for the system Python, so
+     # the venv must use it, not conda's or another python3 on PATH.
+     SYS_PYTHON="/usr/bin/python3"
      ;;
 
    *)
@@ -133,13 +146,29 @@ echo "Channel directories created."
 
 VENV_DIR=".venv"
 
+GI_CHECK="import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst"
+
+if ! "$SYS_PYTHON" -c "$GI_CHECK" &> /dev/null; then
+    echo "ERROR: $SYS_PYTHON cannot load GStreamer's Python bindings (gi)."
+    echo "The packages above should have provided them; check the install output."
+    exit 1
+fi
+
+# A venv made from another Python (e.g. with conda active) cannot see gi:
+# rebuild it from $SYS_PYTHON.
+if [ -d "$VENV_DIR" ] && ! "$VENV_DIR/bin/python" -c "$GI_CHECK" &> /dev/null; then
+    echo "Existing '$VENV_DIR' cannot load GStreamer (gi) - it was probably made"
+    echo "with a different Python (conda?). Recreating it from $SYS_PYTHON..."
+    rm -rf "$VENV_DIR"
+fi
+
 if [ ! -d "$VENV_DIR" ]; then
     echo "Creating Python virtual environment at '$VENV_DIR'..."
 
     # --- CRITICAL FIX ---
     # Add --system-site-packages to link to the system-level
     # GStreamer ('gi') libraries installed in step 2.
-    python3 -m venv --system-site-packages "$VENV_DIR"
+    "$SYS_PYTHON" -m venv --system-site-packages "$VENV_DIR"
     # --------------------
 
 else
