@@ -283,7 +283,7 @@ function render() { renderRoots(); renderCrumbs(); renderFiles(); renderChannels
 
 async function browse(root, path) {
   try {
-    S.list = await api(`/api/list?root=${root}&path=${encodeURIComponent(path)}`);
+    S.list = await api(`api/list?root=${root}&path=${encodeURIComponent(path)}`);
     S.root = root; S.path = S.list.path; render();
   } catch (e) { status('⚠ ' + e.message); }
 }
@@ -294,7 +294,7 @@ function addFile(f) {
 }
 async function addFolder(rel) {
   try {
-    const L = await api(`/api/list?root=${S.root}&path=${encodeURIComponent(rel)}`);
+    const L = await api(`api/list?root=${S.root}&path=${encodeURIComponent(rel)}`);
     let n = 0;
     for (const v of L.videos) n += addFile({ name: v.name, real: v.real, subs: v.subs, src: { root: S.root, rel: rel + '/' + v.name } });
     status(`Added ${n} video(s) from ${rel} to channel ${label(S.ch)}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
@@ -332,7 +332,7 @@ async function openGroup() {
   $('gfolder').textContent = (S.roots[S.root]?.label || '') + (S.path ? '/' + S.path : '');
   $('gpreview').textContent = 'Reading folders…';
   try {
-    G = { tree: await api(`/api/tree?root=${S.root}&path=${encodeURIComponent(S.path)}`) };
+    G = { tree: await api(`api/tree?root=${S.root}&path=${encodeURIComponent(S.path)}`) };
     groupPreview();
   } catch (e) { $('gpreview').textContent = '⚠ ' + e.message; }
 }
@@ -438,17 +438,17 @@ async function save(finish) {
   $('save').disabled = $('finish').disabled = true;
   status(finish ? 'Saving and closing…' : 'Saving (rebuilding playlists)…');
   try {
-    const r = await api(finish ? '/api/finish' : '/api/save', planBody());
+    const r = await api(finish ? 'api/finish' : 'api/save', planBody());
     if (finish) {
       $('app').style.display = 'none'; document.querySelector('header').style.display = 'none';
       $('done').style.display = 'block';
       $('donenotes').textContent = r.notes.join('\n');
       sessionStorage.removeItem('pytv.t');
-      status('Restart the player to use the new channels (sudo systemctl restart pytv-web on the server).');
+      status('Done. The browser player has the new channels in a few seconds – reload its page. (The local player needs a restart.)');
       return;
     }
     loadState(r.state); render();
-    status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : '') + '\nRestart the player to use the new channels.');
+    status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : '') + '\nThe browser player picks this up in a few seconds – reload its page.');
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
 }
@@ -459,8 +459,8 @@ addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
 
 (async () => {
   try {
-    loadState(await api('/api/state'));
-    api('/api/fonts').then(f => { FONTS = f; renderChannels(); }).catch(() => {});
+    loadState(await api('api/state'));
+    api('api/fonts').then(f => { FONTS = f; renderChannels(); }).catch(() => {});
     await browse(0, '');
   } catch (e) {
     status('⚠ ' + e.message);

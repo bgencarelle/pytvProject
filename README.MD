@@ -96,10 +96,14 @@ to change channels.  It closes itself after 30 idle minutes too.
   (`rsync -a movies/ pi:pytvProject/movies/`) keeps them working on another
   machine.  Files from a `--library` outside `movies/` are linked by
   absolute path – the other machine needs them at the same path.
-* It listens on 127.0.0.1 and every request needs the link's token.  On a
-  server, tunnel it: `ssh -L 8190:127.0.0.1:8190 you@server`, then open the
-  link on your computer.  Afterwards restart the player
-  (`sudo systemctl restart pytv-web` on the server).
+* On a server set up with `setup_server.sh` it prints a link like
+  `https://itow.example.com/setup/?t=…` – open it from any computer.  The
+  page is only there while `configure.py` runs, and only with the link's
+  token; press **Finish** and it is gone (it also closes itself after 30
+  idle minutes).  Servers set up before this need `sudo ./setup_server.sh`
+  run once more to add the `/setup/` address.
+* The browser player loads the new channels by itself a few seconds after
+  saving – just reload the page.  The local player needs a restart.
 * **Make channels from these folders…** (shown in a folder of folders)
   builds channels in one go.  For interviews kept as one folder per
   question (`Marker 01/01_haru_….mov`, …):

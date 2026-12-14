@@ -44,9 +44,10 @@ one channel with every video in question order, one in interviewee order,
 and a hidden channel per interviewee; every video is still stored once.
 
 Safety:
-  * listens on 127.0.0.1 by default.  On a server, reach it through SSH:
-        ssh -L 8190:127.0.0.1:8190 you@server
-    then open the printed link on your own computer;
+  * listens on 127.0.0.1 only.  On a server set up by setup_server.sh,
+    nginx passes https://<your site>/setup/ through to it, so the printed
+    link opens from any computer while configure.py runs; at any other
+    time that address just says the setup page is closed;
   * every request needs the random token in the printed link;
   * only files inside the library folders can be linked;
   * it exits by itself after --idle-minutes (default 30) without use.
@@ -71,7 +72,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "utilities"))
 
 import config                                       # noqa: E402
-from channel_manager import (HIDDEN_DIR, HIDDEN_RE,  # noqa: E402
+from channel_manager import (CHANGED_STAMP, HIDDEN_DIR, HIDDEN_RE,  # noqa: E402
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
@@ -506,10 +507,34 @@ def apply(lib: Library, plan: dict) -> list[str]:
 
     from playlist_builder import build_all_playlists
     build_all_playlists(lib.movies)
+    # tell a running web_player.py to load the new channels
+    with open(os.path.join(lib.movies, CHANGED_STAMP), "w") as f:
+        f.write(f"{time.time()}\n")
     return notes
 
 
 # ── server ────────────────────────────────────────────────────────────────
+NGINX_SITE = "/etc/nginx/sites-available/pytv"      # written by setup_server.sh
+
+
+def site_link() -> tuple[str, list[str]] | None:
+    """(base URL, host names) when setup_server.sh's nginx site passes
+    /setup/ through to this page; None otherwise."""
+    try:
+        with open(NGINX_SITE, encoding="utf-8") as f:
+            conf = f.read()
+    except OSError:
+        return None
+    if "location /setup/" not in conf:
+        return None
+    m = re.search(r"^\s*server_name\s+([^;]+);", conf, re.M)
+    names = [n for n in (m.group(1).split() if m else []) if n != "_"]
+    if not names:
+        return None
+    scheme = "https" if "ssl_certificate" in conf else "http"
+    return f"{scheme}://{names[0]}/setup/", names
+
+
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -522,6 +547,9 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
     local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
     if host not in ("", "0.0.0.0", "::"):
         local_hosts.add(f"{host}:{port}")
+    site = site_link() if port == 8190 else None   # nginx passes to 8190
+    if site:
+        local_hosts.update(site[1])
 
     class H(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -620,12 +648,17 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
 
     httpd = _Server((host, port), H)
     shown = host if host not in ("", "0.0.0.0", "::") else "127.0.0.1"
-    print(f"Channel setup:  http://{shown}:{port}/?t={token}")
+    if site:
+        print(f"Channel setup:  {site[0]}?t={token}")
+        print(f"  (or on this machine:  http://{shown}:{port}/?t={token})")
+    else:
+        print(f"Channel setup:  http://{shown}:{port}/?t={token}")
     print(f"  library: {', '.join(lib.roots)}")
-    if shown == "127.0.0.1":
-        print(f"  on a server, first run on your computer:  "
-              f"ssh -L {port}:127.0.0.1:{port} <you>@<server>")
-    print("  press Finish in the page when done (Ctrl-C cancels)")
+    if not site and shown == "127.0.0.1" and os.path.isdir("/etc/nginx"):
+        print("  (to open it from your own computer, re-run "
+              "sudo ./setup_server.sh once)")
+    print("  press Finish in the page when done – the player picks up the "
+          "new channels by itself (Ctrl-C cancels)")
     threading.Thread(target=idle_watch, daemon=True).start()
     try:
         httpd.serve_forever()

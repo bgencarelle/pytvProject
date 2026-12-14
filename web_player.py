@@ -42,7 +42,8 @@ import urllib.parse
 import captions
 import chrony_status
 import config
-from channel_manager import PAUSE_SENTINEL, TICK_HZ, ChannelManager
+from channel_manager import (CHANGED_STAMP, PAUSE_SENTINEL, TICK_HZ,
+                             ChannelManager)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 _CHUNK = 256 * 1024
@@ -351,8 +352,45 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         super().handle_error(request, client_address)
 
 
+class _Live:
+    """The channel manager, rebuilt when configure.py saves new channels
+    (it touches movies/.pytv-changed), so no restart is needed."""
+
+    def __init__(self, ch_mgr: ChannelManager) -> None:
+        self.mgr = ch_mgr
+        self._stamp = os.path.join(ch_mgr.root_dir, CHANGED_STAMP)
+        self._seen = self._mtime()
+        self._checked = time.monotonic()
+        self._lock = threading.Lock()
+
+    def _mtime(self) -> float:
+        try:
+            return os.stat(self._stamp).st_mtime
+        except OSError:
+            return 0.0
+
+    def get(self) -> ChannelManager:
+        now = time.monotonic()
+        if now - self._checked < 2:
+            return self.mgr
+        with self._lock:
+            self._checked = now
+            m = self._mtime()
+            if m != self._seen:
+                self._seen = m
+                try:
+                    self.mgr = ChannelManager(self.mgr.root_dir)
+                    print(f"Channels reloaded ({len(self.mgr.channels)} "
+                          f"channels)", flush=True)
+                except Exception as e:      # keep serving the old ones
+                    print(f"Channel reload failed: {e}", flush=True)
+        return self.mgr
+
+
 def serve(port: int, ch_mgr: ChannelManager, remote: bool,
           host: str = "") -> None:
+    live = _Live(ch_mgr)
+
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -362,7 +400,7 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
         def _route(self, head: bool):
             u = urllib.parse.urlparse(self.path)
             path = "/player" if u.path in ("/", "/index.html") else u.path
-            if handle(self, ch_mgr, path, head):
+            if handle(self, live.get(), path, head):
                 return
             if path == "/action" and remote:
                 act = action_from_query(urllib.parse.parse_qs(u.query))

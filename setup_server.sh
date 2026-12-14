@@ -319,13 +319,28 @@ $LISTEN_80
     server_tokens off;
     client_max_body_size 1k;
 
-    # the player only ever reads
-    if (\$request_method !~ ^(GET|HEAD)\$) { return 405; }
-
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy same-origin always;
 
+    # Channel setup page (configure.py): only there while configure.py runs,
+    # and only with the token in the link it prints.
+    location = /setup { return 301 /setup/\$is_args\$args; }
+    location /setup/ {
+        proxy_pass http://127.0.0.1:8190/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        client_max_body_size 4m;
+        error_page 502 504 = @setup_closed;
+    }
+    location @setup_closed {
+        default_type text/plain;
+        return 503 "The setup page is closed.  To open it, run on the server:\n    .venv/bin/python configure.py\n";
+    }
+
     location / {
+        # the player only ever reads
+        if (\$request_method !~ ^(GET|HEAD)\$) { return 405; }
         proxy_pass http://127.0.0.1:$PORT;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -539,7 +554,7 @@ if [ "$USE_NGINX" = true ]; then
 else
     echo "   player:   http://<this server's IP>:$PORT/"
 fi
-echo "   channels: .venv/bin/python configure.py  (as $RUN_USER; open its link through"
-echo "             ssh -L 8190:127.0.0.1:8190 $RUN_USER@<server>), then restart the service"
+echo "   channels: .venv/bin/python configure.py  (as $RUN_USER; open the link it prints"
+echo "             – https://<your site>/setup/... – and press Finish)"
 echo "   clock:    chronyc tracking   (System time should be well under 1 ms)"
 echo "================================================================"

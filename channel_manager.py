@@ -36,6 +36,7 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #                                              and height in % of the screen
 SETTINGS_FILE = "channel.json"
 GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
+CHANGED_STAMP = ".pytv-changed"        # touched by configure.py after saving
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
 
