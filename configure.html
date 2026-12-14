@@ -221,6 +221,8 @@ function renderFiles() {
       el('button', { textContent: 'card for all', disabled: !keys().length, title: 'Show this image on every channel\'s pause cards',
                      onclick: () => { for (const k of keys()) settingsOf(k).card = card; markDirty(); render(); status('Card set on every channel.'); } })));
   }
+  if (!L.videos.length && S.root === 0 && !L.path)
+    rows.unshift(el('div', { className: 'row muted', textContent: 'Your videos are somewhere else? Type their folder in “Go to folder” above, or press “home” or “whole computer”.' }));
   if (!rows.length) rows.push(el('div', { className: 'row muted', textContent: 'No folders, videos or images here.' }));
   $('files').replaceChildren(...rows);
 }

@@ -403,6 +403,10 @@ def listing(lib: Library, root: int, rel: str) -> dict:
         except OSError:
             continue
         if is_dir:
+            # bootstrap.sh's empty chan_NN folders are nothing to pick from
+            if d == lib.movies and CHAN_RE.match(ent.name) and not any(
+                    not n.startswith(".") for n in os.listdir(real)):
+                continue
             dirs.append(ent.name)
         elif VIDEO_RE.search(ent.name) and os.path.isfile(real):
             vids.append(_video_info(ent.name, real))
