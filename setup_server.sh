@@ -8,8 +8,8 @@
 #   * its own nginx site file (/etc/nginx/sites-available/pytv), never
 #     videoInterleaving's, and never "default_server" – give PyTV its own
 #     (sub)domain when both share a server;
-#   * its own port, 8180, on 127.0.0.1 only (videoInterleaving uses 8080,
-#     1978, 1980, 2323, 2324, 2423, 2424, 8888, 8890);
+#   * its own port, 8180 (videoInterleaving uses 8080, 1978, 1980, 2323,
+#     2324, 2423, 2424, 8888, 8890);
 #   * its own systemd unit (pytv-web) and logrotate file.
 #
 # Run bootstrap.sh first (as your normal user), then:
@@ -18,17 +18,27 @@
 #   bash setup_server.sh --domain tv.example.com --movies /srv/films
 #   bash setup_server.sh                                   # no domain: by IP
 #   bash setup_server.sh --no-nginx                        # service only
+#   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
 #   bash setup_server.sh --dry-run                         # show, change nothing
 #
 # Hardening (gentle – nothing that can lock you out):
 #   * the player runs as your user, not root, under systemd with
 #     NoNewPrivileges / ProtectSystem=full / PrivateTmp and friends;
-#   * it listens on 127.0.0.1 only; nginx is the only public entry, accepts
-#     GET/HEAD only and hides its version;
+#   * behind nginx it listens on 127.0.0.1 only; nginx is the public entry,
+#     accepts GET/HEAD only and hides its version.  With --no-nginx it
+#     listens on all interfaces, on its own port, like videoInterleaving's
+#     8080 stream;
 #   * remote control (/action) stays off;
-#   * ufw: if it is active, allows OpenSSH and "Nginx Full" (80/443) –
-#     no application ports.  If it is inactive it is left alone and the
-#     commands to turn it on are printed.
+#   * ufw: the same rules videoInterleaving's setup_app.sh and
+#     setup_nginx.sh add (Nginx Full and its ports), plus OpenSSH and
+#     PyTV's port.  Like videoInterleaving it only adds rules and never
+#     turns ufw on; if ufw is inactive the safe command to do so is printed;
+#   * fail2ban watches SSH (5 failed logins in 10 min → 1 h ban; a config
+#     you already have is left alone);
+#   * unattended-upgrades installs security updates automatically (an
+#     existing setting is left alone).
+#   Not done, because a mistake there can lock you out: SSH password /
+#   root-login changes.  Do those yourself once key login works.
 # Re-running is safe: certbot's SSL lines in the PyTV site are kept.
 
 # --- re-run as root (like videoInterleaving's setup_nginx.sh) ---
@@ -47,10 +57,11 @@ PORT=8180
 MOVIES="movies"
 DOMAINS=()
 USE_NGINX=true
+HARDEN=true
 DRY_RUN=false
 RUN_USER="${SUDO_USER:-}"
 
-usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,/^$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -62,6 +73,7 @@ while [ "$#" -gt 0 ]; do
         --movies=*)  MOVIES="${1#*=}"; shift ;;
         --user)      [ "$#" -ge 2 ] || usage 2; RUN_USER="$2"; shift 2 ;;
         --no-nginx)  USE_NGINX=false; shift ;;
+        --no-hardening) HARDEN=false; shift ;;
         --dry-run)   DRY_RUN=true; shift ;;
         -h|--help)   usage 0 ;;
         *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
@@ -146,11 +158,14 @@ if [ -n "$owner" ] && ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
     exit 1
 fi
 
+LISTEN_HOST=127.0.0.1
+[ "$USE_NGINX" = true ] || LISTEN_HOST=0.0.0.0
+
 HAVE_SYSTEMD=false
 [ -d /run/systemd/system ] && HAVE_SYSTEMD=true
 
 log_success "Project: $PROJECT_DIR"
-log_success "Runs as: $RUN_USER   port: 127.0.0.1:$PORT   movies: $MOVIES_DIR"
+log_success "Runs as: $RUN_USER   port: $LISTEN_HOST:$PORT   movies: $MOVIES_DIR"
 
 # --------------------------------------------------------------------------
 # 1. systemd service
@@ -169,7 +184,7 @@ StartLimitIntervalSec=0
 User=$RUN_USER
 WorkingDirectory=$PROJECT_DIR
 Environment=PYTHONUNBUFFERED=1
-ExecStart=$VENV_PY web_player.py --host 127.0.0.1 --port $PORT --movies $MOVIES_DIR --build
+ExecStart=$VENV_PY web_player.py --host $LISTEN_HOST --port $PORT --movies $MOVIES_DIR --build
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOG_FILE
@@ -349,17 +364,121 @@ EOF
 fi
 
 # --------------------------------------------------------------------------
-# 3. Firewall (gentle)
+# 3. Firewall – videoInterleaving's rules plus PyTV's port
 # --------------------------------------------------------------------------
+# Same list and same way as videoInterleaving (scripts/setup_app.sh and
+# scripts/setup_nginx.sh): add each rule that is missing, never enable ufw.
+# SSH is added too (OpenSSH profile, else 22/tcp), so turning ufw on later
+# cannot lock you out.
 if command -v ufw >/dev/null 2>&1; then
-    log_step "🔥 Firewall (ufw)"
-    if ufw status 2>/dev/null | grep -q "Status: active"; then
-        run ufw allow OpenSSH
-        if [ "$USE_NGINX" = true ]; then run ufw allow "Nginx Full"; fi
-        log_success "ufw active: SSH and web (80/443) allowed; port $PORT stays private"
+    log_step "🔥 Configuring Firewall..."
+
+    if ufw status 2>/dev/null | head -1 | grep -q "inactive"; then
+        UFW_ACTIVE=false
+        log_warning "UFW firewall is inactive"
     else
-        log_warning "ufw is installed but inactive.  To turn it on safely:"
-        echo "   sudo ufw allow OpenSSH && sudo ufw allow 'Nginx Full' && sudo ufw enable"
+        UFW_ACTIVE=true
+        log_success "UFW firewall is active"
+    fi
+
+    SSH_RULE="OpenSSH"            # ufw's profile, if openssh-server added one
+    ufw app info OpenSSH >/dev/null 2>&1 || SSH_RULE="22/tcp"
+
+    firewall_rules=(
+        "$SSH_RULE:SSH"
+        "Nginx Full:Nginx Full (80/443)"
+        "1978/tcp:videoInterleaving monitor (WEB mode)"
+        "1980/tcp:videoInterleaving monitor (ASCIIWEB mode)"
+        "2323/tcp:videoInterleaving ASCII telnet"
+        "2324/tcp:videoInterleaving ASCII monitor (ASCII mode)"
+        "2423/tcp:videoInterleaving ASCII-web (primary port)"
+        "2424/tcp:videoInterleaving ASCII websocket (ASCIIWEB mode)"
+        "8080/tcp:videoInterleaving web stream"
+        "8888/tcp:videoInterleaving monitor (LOCAL mode)"
+        "$PORT/tcp:PyTV player"
+    )
+
+    added_count=0
+    for rule_info in "${firewall_rules[@]}"; do
+        rule="${rule_info%%:*}"
+        desc="${rule_info#*:}"
+        if ufw show added 2>/dev/null | grep -qE "ufw allow '?$rule'?\$"; then
+            log_info "  $rule already allowed  # $desc"
+        elif [ "$DRY_RUN" = true ]; then
+            echo "[DRY-RUN] would run: ufw allow $rule  # $desc"
+        else
+            if ufw allow "$rule" >/dev/null 2>&1; then
+                added_count=$((added_count + 1))
+            else
+                log_warning "  could not add: ufw allow $rule  # $desc"
+            fi
+        fi
+    done
+    [ "$DRY_RUN" = true ] || log_success "Added $added_count firewall rule(s)"
+    if [ "$UFW_ACTIVE" = false ]; then
+        log_info "The rules apply once ufw is on:  sudo ufw enable"
+    fi
+    if [ "$USE_NGINX" = true ]; then
+        log_info "Port $PORT is allowed, but the player listens on 127.0.0.1 behind nginx"
+    fi
+fi
+
+# --------------------------------------------------------------------------
+# 4. fail2ban (SSH) and automatic security updates
+# --------------------------------------------------------------------------
+if [ "$HARDEN" = true ]; then
+    log_step "🛡️  fail2ban and security updates"
+    if ! command -v apt-get >/dev/null 2>&1; then
+        log_warning "No apt-get: skipping (install fail2ban and automatic updates yourself)"
+    else
+        NEED_PKGS=()
+        command -v fail2ban-client >/dev/null 2>&1 || NEED_PKGS+=(fail2ban)
+        # the journal backend (no auth.log, Debian 12+) needs python3-systemd
+        if [ ! -f /var/log/auth.log ]; then
+            dpkg -s python3-systemd >/dev/null 2>&1 || NEED_PKGS+=(python3-systemd)
+        fi
+        dpkg -s unattended-upgrades >/dev/null 2>&1 || NEED_PKGS+=(unattended-upgrades)
+        if [ "${#NEED_PKGS[@]}" -gt 0 ]; then
+            run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${NEED_PKGS[@]}"
+        fi
+
+        # fail2ban: SSH jail only.  Leave any jail config the user already has.
+        JAIL=/etc/fail2ban/jail.d/pytv.local
+        if [ -f /etc/fail2ban/jail.local ] && [ ! -f "$JAIL" ]; then
+            log_info "/etc/fail2ban/jail.local exists – leaving fail2ban as you set it"
+        else
+            # Debian 12+/Ubuntu 24.04 log SSH to the journal, not auth.log
+            F2B_BACKEND=auto
+            [ -f /var/log/auth.log ] || F2B_BACKEND=systemd
+            put_file "$JAIL" <<EOF
+# Written by pytvProject/setup_server.sh – re-run it to change.
+# Unban yourself:  sudo fail2ban-client set sshd unbanip <your IP>
+[sshd]
+enabled  = true
+backend  = $F2B_BACKEND
+maxretry = 5
+findtime = 10m
+bantime  = 1h
+ignoreip = 127.0.0.1/8 ::1
+EOF
+            if [ "$HAVE_SYSTEMD" = true ]; then
+                run systemctl enable --now fail2ban >/dev/null 2>&1 || true
+                run systemctl restart fail2ban || log_warning "fail2ban did not restart – see: journalctl -u fail2ban"
+            fi
+            log_success "fail2ban: SSH jail on (5 tries / 10 min → 1 h ban)"
+        fi
+
+        # unattended-upgrades: turn on the periodic run unless already set
+        AUTO=/etc/apt/apt.conf.d/20auto-upgrades
+        if [ -f "$AUTO" ] && grep -q 'Unattended-Upgrade "1"' "$AUTO"; then
+            log_success "Automatic security updates: already configured ($AUTO)"
+        else
+            put_file "$AUTO" <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+            log_success "Automatic security updates: on (security origin only, no reboots)"
+        fi
     fi
 fi
 
@@ -388,8 +507,7 @@ if [ "$USE_NGINX" = true ]; then
         echo "   player:   http://<this server's IP>/"
     fi
 else
-    echo "   player:   http://127.0.0.1:$PORT/  (from your computer:"
-    echo "             ssh -L 8081:127.0.0.1:$PORT $RUN_USER@<server>, then http://localhost:8081/)"
+    echo "   player:   http://<this server's IP>:$PORT/"
 fi
 echo "   clock:    chronyc tracking   (System time should be well under 1 ms)"
 echo "================================================================"

@@ -126,7 +126,7 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
 ```
 
 * `pytv-web` (systemd) runs `web_player.py` as your user on
-  `127.0.0.1:8180`, sandboxed (`NoNewPrivileges`, `ProtectSystem=full`, …),
+  `127.0.0.1:8180` (all interfaces with `--no-nginx`), sandboxed (`NoNewPrivileges`, `ProtectSystem=full`, …),
   restarts on failure, logs to `pytv-web.log` (rotated).
 * nginx site `/etc/nginx/sites-available/pytv` – its own file, never
   `default_server`; GET/HEAD only, version hidden, remote control off.
@@ -135,9 +135,17 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
 * Next to videoInterleaving: give PyTV its own (sub)domain.  It avoids
   videoInterleaving's ports (8080, 1978, 1980, 2323, 2324, 2423, 2424,
   8888, 8890) and never touches its site, service or log files.
-* ufw: if active, allows SSH and 80/443 only; if inactive, it prints the
-  safe way to turn it on.  `--no-nginx` sets up only the service (reach
-  it through an SSH tunnel); `--dry-run` shows everything first.
+* ufw: adds the same rules as videoInterleaving's setup scripts (Nginx
+  Full, 1978, 1980, 2323, 2324, 2423, 2424, 8080, 8888) plus OpenSSH and
+  PyTV's port (8180).  Like videoInterleaving it only adds rules, never
+  turns ufw on (`sudo ufw enable` does, once you've checked them).
+  `--no-nginx` sets up only the service, listening on all interfaces at
+  `http://<server>:8180/`; `--dry-run` shows everything first.
+* fail2ban guards SSH (5 failed logins in 10 min → 1 h ban; unban with
+  `sudo fail2ban-client set sshd unbanip <IP>`), and unattended-upgrades
+  installs security updates.  Existing settings for either are kept;
+  `--no-hardening` skips both.  SSH password/root-login settings are left
+  for you to change once key login works.
 
 ### Audio sync
 
