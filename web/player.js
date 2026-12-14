@@ -578,6 +578,52 @@ document.addEventListener('keydown', (e) => {
   if (a) { act(a); e.preventDefault(); }
 });
 
+// ── captions (.srt, parsed by the server – the same cues as the local player)
+const SUBS = new Map();            // cue URL → cues | null while loading
+const FONTS = new Map();           // font URL → CSS family name
+function capFont(url) {
+  if (!url) return null;
+  if (!FONTS.has(url)) {
+    const fam = 'pytv-caption-' + FONTS.size;
+    FONTS.set(url, fam);
+    new FontFace(fam, `url("${url}")`).load().then((f) => document.fonts.add(f)).catch(() => {});
+  }
+  return FONTS.get(url);
+}
+function loadSubs(url) {
+  if (!url || SUBS.has(url)) return;
+  SUBS.set(url, null);
+  fetch(url).then((r) => r.json()).then((j) => SUBS.set(url, j.cues || []))
+    .catch(() => SUBS.delete(url));
+}
+function cueAt(cues, t) {
+  let lo = 0, hi = cues.length;                  // first start > t
+  while (lo < hi) { const m = (lo + hi) >> 1; if (cues[m][0] <= t) lo = m + 1; else hi = m; }
+  for (let i = lo - 1; i >= 0 && t - cues[i][0] < 60; i--) if (t < cues[i][1]) return cues[i][2];
+  return '';
+}
+function drawCaptions() {
+  const el = $('caption');
+  let text = '';
+  if (S.phase === 'normal' && active._state === 'playing' && active.dataset.key) {
+    const [ch, idx] = active.dataset.key.split(':').map(Number);
+    const chan = chanOf(ch);
+    if (ch === S.ch && chan && chan.subs && chan.subs[idx]) {
+      loadSubs(chan.subs[idx]);
+      loadSubs(chan.subs[nextReal(chan, idx, +1)]);   // the next clip's, early
+      const cues = SUBS.get(chan.subs[idx]);
+      if (cues) text = cueAt(cues, active.currentTime);
+      const fam = capFont(chan.caption_font);
+      const ff = fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '';
+      if (el.style.fontFamily !== ff) el.style.fontFamily = ff;
+      const fs = `${chan.caption_size || 4.5}vh`;
+      if (el.style.fontSize !== fs) el.style.fontSize = fs;
+    }
+  }
+  if (el.textContent !== text) el.textContent = text;
+  el.classList.toggle('on', !!text);
+}
+
 // ── main loop & start-up ────────────────────────────────────────────────
 function tick() {
   const t = wallNow();
@@ -589,6 +635,7 @@ function tick() {
     if (t >= S.staticEnd && (ready || t > S.staticEnd + 3)) finishStatic();
   }
   if (S.phase === 'normal') enforce(t);
+  drawCaptions();
   drawOverlays(t);
   requestAnimationFrame(tick);
 }

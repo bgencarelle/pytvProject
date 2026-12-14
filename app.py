@@ -18,6 +18,7 @@ import config
 from channel_manager import ChannelManager, PAUSE_SENTINEL
 from display          import Display, FrameClock, get_font, text_image
 from overlays         import draw_overlay
+import captions
 from renderer         import render_frame
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
@@ -213,6 +214,27 @@ class TVEmulator:
         self._open_channel(self.curr_ch, overlay=False)
 
     # ── main loop ---------------------------------------------------------
+    def _draw_captions(self) -> None:
+        """The current .srt line over the video, timed by the schedule (the
+        video is locked to it), so it matches the browser player."""
+        chan = self.ch_mgr.channels.get(self.curr_ch)
+        path = self.curr_path
+        if not chan or not chan.captions or path in (None, PAUSE_SENTINEL, self.static_fp):
+            return
+        cues = captions.cues_for(path)
+        if not cues:
+            return
+        _, off = self._path_off(self.curr_ch, time.time())
+        text = captions.cue_at(cues, off)
+        if not text:
+            return
+        w, h = self.display.size
+        key = ("cap", text, chan.caption_font, chan.caption_size, w, h)
+        make = lambda: captions.caption_image(text, chan.caption_font,
+                                              chan.caption_size, w, h)
+        cw, chh = self.display.measure(key, make)
+        self.display.draw_image(key, make, (w - cw) // 2, h - chh - int(h * 0.06))
+
     def run(self):
         running = True
         while running:
@@ -288,6 +310,8 @@ class TVEmulator:
                 redraw = new_frame or self._dirty or show or self._overlay_shown
                 if redraw:
                     render_frame(self.display, self.player.frame)
+                    if self.phase == "normal":
+                        self._draw_captions()
 
             if show and redraw:
                 draw_overlay(

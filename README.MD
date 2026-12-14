@@ -73,6 +73,7 @@ Creates `movies/` with example channel folders; add your video files to `movies/
 ```bash
 .venv/bin/python configure.py                          # library = movies/
 .venv/bin/python configure.py --library ~/Videos       # more folders to pick from
+.venv/bin/python configure.py --fonts ~/my-fonts       # more caption fonts
 ```
 
 It prints a one-time link.  Browse the library, add files or whole folders
@@ -109,6 +110,14 @@ to change channels.  It closes itself after 30 idle minutes too.
   pause – stored as `channel.json` plus a `card.<ext>` link in the channel
   folder.  Pauses stay 3 s, so the schedule and sync are unchanged; the
   static between channels is the same for every channel.
+* **Captions:** a video's `.srt` (same name, next to it or in a `subs`
+  folder beside it; case, punctuation and words like `H264` may differ) is
+  shown as captions in both players, from the same parsed cues.  Per
+  channel: on/off, size (% of the screen height) and the font – from
+  `movies/fonts/`, a `--fonts` folder, or the system's fonts.  A chosen
+  font is copied into `movies/fonts/`, so every machine and browser uses
+  the same file (check the font's licence before serving it publicly).
+  `cc` marks videos that have captions.
 * Videos marked **slow start** keep their index at the end of the file;
   Safari then loads them slowly.  Fix them losslessly (no re-encode):
 

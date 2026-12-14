@@ -31,6 +31,9 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 # per-channel settings: chan folder/channel.json
 #   {"up_next": false}        no "Just played / Coming up next" on pause cards
 #   {"card": "card.png"}      pause cards show this image (file in the folder)
+#   {"captions": {"on": false}}               no .srt captions
+#   {"captions": {"font": "X.ttf", "size": 5}} caption font (in movies/fonts)
+#                                              and height in % of the screen
 SETTINGS_FILE = "channel.json"
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
@@ -61,6 +64,9 @@ class Channel:
     # per-channel settings (channel.json)
     up_next:      bool          = True
     card:         Optional[str] = None      # image shown on pause cards
+    captions:     bool          = True      # show .srt captions if found
+    caption_font: Optional[str] = None      # font file (movies/fonts/…)
+    caption_size: float         = 4.5       # % of the screen height
 
     # convenience – refreshed by offset()
     path:         Optional[str] = None
@@ -125,6 +131,17 @@ class ChannelManager:
             fp = os.path.join(dir_path, os.path.basename(card))
             if os.path.isfile(fp):
                 chan.card = fp
+        cap = st.get("captions") if isinstance(st.get("captions"), dict) else {}
+        chan.captions = bool(cap.get("on", True))
+        try:
+            chan.caption_size = min(20.0, max(1.0, float(cap.get("size", 4.5))))
+        except (TypeError, ValueError):
+            pass
+        font = cap.get("font")
+        if isinstance(font, str) and font:
+            fp = os.path.join(self.root_dir, "fonts", os.path.basename(font))
+            if os.path.isfile(fp):
+                chan.caption_font = fp
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:

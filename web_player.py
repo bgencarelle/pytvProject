@@ -39,6 +39,7 @@ import threading
 import time
 import urllib.parse
 
+import captions
 import chrony_status
 import config
 from channel_manager import PAUSE_SENTINEL, TICK_HZ, ChannelManager
@@ -51,6 +52,8 @@ mimetypes.add_type("video/x-matroska", ".mkv")
 mimetypes.add_type("video/quicktime", ".mov")
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("font/ttf", ".ttf")
+mimetypes.add_type("font/otf", ".otf")
 
 
 # ── schedule export ───────────────────────────────────────────────────────
@@ -58,12 +61,16 @@ HIDDEN_KEY = "-1"     # schedule key of a hidden channel (never in up/down)
 
 
 def _chan_json(chan, media_prefix: str) -> dict:
-    files, names = [], []
+    files, names, subs = [], [], []
     for fp in chan.files:
         if fp == PAUSE_SENTINEL:
             files.append(None)
             names.append(None)
+            subs.append(None)
         else:
+            has = chan.captions and captions.find_srt(fp) is not None
+            subs.append(f"/api/subs{media_prefix[6:]}/{urllib.parse.quote(os.path.basename(fp))}"
+                        if has else None)
             name = os.path.basename(fp)
             files.append(f"{media_prefix}/{urllib.parse.quote(name)}")
             # shown on cards: the video's own name, not a link's sort prefix
@@ -74,6 +81,10 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "start_us": chan.start_us,
         "total_us": chan.total_us,
         "up_next": chan.up_next,
+        "subs": subs,                     # cue URL per file (None: no captions)
+        "caption_font": (f"/fonts/{urllib.parse.quote(os.path.basename(chan.caption_font))}"
+                         if chan.caption_font else None),
+        "caption_size": chan.caption_size,
         "card": (f"{media_prefix}/{urllib.parse.quote(os.path.basename(chan.card))}"
                  if chan.card else None),
     }
@@ -153,6 +164,18 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _json(h, {"t": time.time()})
     if path == "/api/events":
         return _events(h)
+    if path.startswith("/fonts/"):                # caption fonts: movies/fonts
+        name = os.path.basename(urllib.parse.unquote(path[7:]))
+        fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, name)
+        if captions.FONT_RE.search(name) and os.path.isfile(fp):
+            return _file(h, fp, head, cache=True)
+        h.send_error(404, "Not found")
+        return True
+    if path.startswith("/api/subs/"):             # /api/subs/<ch>/<file>
+        path = "/media/" + path[len("/api/subs/"):]
+        subs = True
+    else:
+        subs = False
     if path.startswith("/media/"):
         parts = path.split("/", 3)                # '', media, ch, name
         chan = None
@@ -166,6 +189,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             # only the playlist's files and the card – no path traversal
             for fp in chan.files + ([chan.card] if chan.card else []):
                 if fp != PAUSE_SENTINEL and os.path.basename(fp) == name:
+                    if subs:
+                        return _json(h, {"cues": list(captions.cues_for(fp))})
                     return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True

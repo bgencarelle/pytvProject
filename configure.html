@@ -127,7 +127,9 @@ function loadState(st) {
   S.roots = st.roots;
   S.plan = {}; S.orig = {};
   S.settings = {};
-  for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = { up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true } };
+  for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
+    up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true },
+    captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null } };
   for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
   for (const [name, items] of Object.entries(st.hidden || {})) {
     S.plan['~' + name] = items.map(i => ({ ...i, keep: true }));
@@ -138,7 +140,29 @@ function loadState(st) {
 }
 
 const st_settings = st => st.settings || {};
-const settingsOf = k => S.settings[k] || (S.settings[k] = { up_next: true, card: null });
+const settingsOf = k => S.settings[k] || (S.settings[k] = { up_next: true, card: null, captions: { on: true, size: 4.5, font: null } });
+let FONTS = null;                  // { folder: [{file, name}], other: [{path, name}] }
+const fontValue = f => !f ? '' : f.folder ? 'f:' + f.folder : 'p:' + f.path;
+function fontFromValue(v) {
+  if (v.startsWith('f:')) return { folder: v.slice(2) };
+  if (v.startsWith('p:')) return { path: v.slice(2) };
+  return null;
+}
+function fontSelect(cap) {
+  const sel = el('select', { title: 'Caption font', onchange: e => { cap.font = fontFromValue(e.target.value); markDirty(); } });
+  sel.append(el('option', { value: '', textContent: 'Default font (DejaVu Sans / Arial)' }));
+  if (FONTS) {
+    const g1 = el('optgroup', { label: 'movies/fonts' }), g2 = el('optgroup', { label: 'Other fonts (copied into movies/fonts when saved)' });
+    for (const f of FONTS.folder) g1.append(el('option', { value: 'f:' + f.file, textContent: `${f.name} (${f.file})` }));
+    for (const f of FONTS.other) g2.append(el('option', { value: 'p:' + f.path, textContent: f.name, title: f.path }));
+    if (FONTS.folder.length) sel.append(g1);
+    if (FONTS.other.length) sel.append(g2);
+  } else {
+    sel.append(el('option', { value: fontValue(cap.font), textContent: cap.font ? (cap.font.folder || cap.font.path) : '…' }));
+  }
+  sel.value = fontValue(cap.font);
+  return sel;
+}
 
 // which channels already use a file (to make reuse visible)
 const usedIn = real => keys().filter(k => S.plan[k].some(e => e.real === real));
@@ -176,10 +200,11 @@ function renderFiles() {
       el('span', { className: 'name', textContent: v.name }),
       v.faststart === false ? el('span', { className: 'tag warn', textContent: 'slow start', title: 'Index at the end: Safari loads it slowly. Fix: python3 utilities/faststart.py --fix' }) : null,
       used.length ? el('span', { className: 'tag on', textContent: used.map(label).join(', '), title: 'Already in these channels' }) : null,
+      v.subs ? el('span', { className: 'tag', textContent: 'cc', title: 'Has an .srt file (captions)' }) : null,
       el('span', { className: 'muted', textContent: fmtSize(v.size) }),
       el('button', { textContent: here ? '✓' : '+', disabled: !canAdd || here,
                      title: canAdd ? `Add to channel ${to}` : 'Pick or create a channel first',
-                     onclick: () => addFile({ name: v.name, real: v.real, src: { root: S.root, rel } }) })));
+                     onclick: () => addFile({ name: v.name, real: v.real, subs: v.subs, src: { root: S.root, rel } }) })));
   }
   for (const im of L.images || []) {
     const rel = L.path ? L.path + '/' + im.name : im.name;
@@ -231,9 +256,20 @@ function renderChannels() {
                                     onchange: e => { st.up_next = e.target.checked; markDirty(); } }),
          ' “Just played / Coming up next” on pause cards'),
       el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black) – pick an image in the library' }),
-         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null)));
+         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null)),
+    el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap' },
+      el('label', {}, el('input', { type: 'checkbox', checked: st.captions.on,
+                                    onchange: e => { st.captions.on = e.target.checked; markDirty(); } }),
+         ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
+      fontSelect(st.captions),
+      el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
+                                             oninput: e => { st.captions.size = Number(e.target.value) || 4.5; markDirty(); } }), ' % of screen height'),
+      el('button', { textContent: 'same captions on all channels', onclick: () => {
+        for (const k of keys()) settingsOf(k).captions = { ...st.captions };
+        markDirty(); status('Caption settings copied to every channel.'); } })));
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: e.name }),
+    e.subs ? el('span', { className: 'tag', textContent: 'cc', title: 'Has an .srt file (captions)' }) : null,
     e.kind === 'file' ? el('span', { className: 'tag', textContent: 'stored here', title: 'A real file in the channel folder – it is never deleted. Move it yourself to take it out.' }) : null,
     e.kind === 'broken' ? el('span', { className: 'tag warn', textContent: 'missing', title: 'The library file is gone' }) : null,
     !e.keep ? el('span', { className: 'tag on', textContent: 'new' }) : null,
@@ -258,7 +294,7 @@ async function addFolder(rel) {
   try {
     const L = await api(`/api/list?root=${S.root}&path=${encodeURIComponent(rel)}`);
     let n = 0;
-    for (const v of L.videos) n += addFile({ name: v.name, real: v.real, src: { root: S.root, rel: rel + '/' + v.name } });
+    for (const v of L.videos) n += addFile({ name: v.name, real: v.real, subs: v.subs, src: { root: S.root, rel: rel + '/' + v.name } });
     status(`Added ${n} video(s) from ${rel} to channel ${label(S.ch)}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
   } catch (e) { status('⚠ ' + e.message); }
 }
@@ -320,13 +356,13 @@ function groupPlan() {
   if ($('gall1').checked) {
     const items = [];
     for (const f of T.folders) for (const v of f.videos)
-      items.push({ name: `${f.name} - ${v.name}`, real: v.real, src: srcOf(f, v) });
+      items.push({ name: `${f.name} - ${v.name}`, real: v.real, subs: v.subs, src: srcOf(f, v) });
     out.chans.push({ key: String(parseInt($('gall1ch').value, 10)), what: 'every video, folder order', items });
   }
   if ($('gall2').checked) {
     const items = [];
     for (const k of gkeys) for (const { f, v } of groups.get(k).items)
-      items.push({ name: `${padKey(k)} - ${f.name} - ${v.name}`, real: v.real, src: srcOf(f, v) });
+      items.push({ name: `${padKey(k)} - ${f.name} - ${v.name}`, real: v.real, subs: v.subs, src: srcOf(f, v) });
     out.chans.push({ key: String(parseInt($('gall2ch').value, 10)), what: 'every matched video, name order', items });
   }
   if ($('gperfolder').checked) {
@@ -335,7 +371,7 @@ function groupPlan() {
     const useNums = ns.every(n => n !== null) && new Set(ns).size === ns.length;
     const start = parseInt($('gfstart').value, 10);
     T.folders.forEach((f, i) => out.chans.push({ key: String(useNums ? start - 1 + ns[i] : start + i), what: f.name,
-      items: f.videos.map(v => ({ name: v.name, real: v.real, src: srcOf(f, v) })) }));
+      items: f.videos.map(v => ({ name: v.name, real: v.real, subs: v.subs, src: srcOf(f, v) })) }));
   }
   if ($('ghidden').checked) {
     const taken = new Set();
@@ -346,7 +382,7 @@ function groupPlan() {
       if (taken.has(name.toLowerCase())) name = slug(`${name}-${k}`);
       taken.add(name.toLowerCase());
       out.chans.push({ key: '~' + name, what: `${padKey(k)} (${g.items.length} of ${T.folders.length} folders)`,
-        items: g.items.map(({ f, v }) => ({ name: `${f.name} - ${v.name}`, real: v.real, src: srcOf(f, v) })) });
+        items: g.items.map(({ f, v }) => ({ name: `${f.name} - ${v.name}`, real: v.real, subs: v.subs, src: srcOf(f, v) })) });
     }
   }
   const nums = out.chans.filter(c => !isHidden(c.key)).map(c => Number(c.key));
@@ -386,7 +422,8 @@ function planBody() {
     : e.rename ? { root: e.src.root, rel: e.src.rel, name: e.name } : { root: e.src.root, rel: e.src.rel };
   for (const k of keys()) {
     const st = settingsOf(k);
-    settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel } };
+    settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
+                    captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font } };
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
@@ -420,6 +457,7 @@ addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
 (async () => {
   try {
     loadState(await api('/api/state'));
+    api('/api/fonts').then(f => { FONTS = f; renderChannels(); }).catch(() => {});
     await browse(0, '');
   } catch (e) {
     status('⚠ ' + e.message);

@@ -17,6 +17,14 @@ video.on { visibility: visible; }
   line-height: 1.25; background: #000;
 }
 .card.on { display: flex; }
+#caption {
+  position: fixed; left: 5%; right: 5%; bottom: 6vh; display: none;
+  text-align: center; white-space: pre-wrap; color: #fff; line-height: 1.15;
+  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+  text-shadow: 0 0 .08em #000, .06em .06em 0 #000, -.06em .06em 0 #000,
+               .06em -.06em 0 #000, -.06em -.06em 0 #000;
+}
+#caption.on { display: block; }
 .card.img { background-size: contain; background-position: center; background-repeat: no-repeat; }
 .card.img span { background: rgba(0,0,0,.67); padding: .4em .8em; }
 
