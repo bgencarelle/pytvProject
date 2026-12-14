@@ -181,6 +181,14 @@ pip install -r requirements.txt
 # Deactivate venv, runPytv.sh will activate it
 deactivate
 
+# GStreamer scans every installed plugin the first time it starts (or after
+# plugins change) and caches the result in ~/.cache/gstreamer-1.0.  Do that
+# now, so the first launch of PyTV starts quickly.  The scan prints warnings
+# about unrelated plugins; they are hidden here and do not matter.
+echo "Building GStreamer's plugin cache (can take a minute the first time)..."
+"$SYS_PYTHON" -c "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst; Gst.init(None)" \
+    > /dev/null 2>&1 || echo "Warning: GStreamer plugin scan failed; PyTV will retry on first launch."
+
 echo "Making runPytv.sh executable..."
 if [ -f "runPytv.sh" ]; then
     chmod +x runPytv.sh
