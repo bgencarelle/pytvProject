@@ -7,7 +7,8 @@ Endpoints
 /               → HTML page with buttons, overlay text, diagnostics, and link to /log
 /overlay        → JSON array of overlay text lines
 /diag, /data    → JSON object of diagnostic metrics
-/action?cmd=…   → inject control commands (next, prev, offset, toggle, quit)
+/action?cmd=…   → inject control commands (next, prev, offset, toggle,
+                   captions, quit)
 /log            → contents of runtime.log (if present)
 """
 
@@ -228,6 +229,9 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
 
         elif cmd == "toggle":
             EventManager.post({"type": "toggle_overlay"})
+
+        elif cmd == "captions":
+            EventManager.post({"type": "toggle_captions"})
 
         elif cmd == "quit":
             EventManager.post({"type": "quit"})

@@ -56,6 +56,8 @@ class EventManager:
             return {"type": "switch_channel", "to": dest}
         if key == "f":
             return {"type": "toggle_fullscreen"}
+        if key == "c":
+            return {"type": "toggle_captions"}
 
         # "1"/"2" shift the schedule by ±1 ms, "3"/"4" by ±100 ms
         if key == "1":

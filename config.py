@@ -91,6 +91,9 @@ TRANSITION_TYPE = "static"
 # ── Overlay durations ──────────────────────────────────────────────────────
 
 OVERLAY_DURATION      = 4.0   # seconds to show overlay after channel change
+# Captions (.srt) shown when a player starts; viewers switch them with "c".
+# movies/pytv.json {"captions_default": …} (set in configure.py) wins.
+CAPTIONS_DEFAULT      = True
 INFO_OVERLAY_DURATION = 8.0   # seconds to show overlay on “i”
 
 # ── Static‐transition defaults (blocky CRT snow + filtered hiss) ───────────

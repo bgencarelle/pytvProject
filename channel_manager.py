@@ -35,6 +35,7 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #   {"captions": {"font": "X.ttf", "size": 5}} caption font (in movies/fonts)
 #                                              and height in % of the screen
 SETTINGS_FILE = "channel.json"
+GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
 
@@ -87,9 +88,24 @@ class ChannelManager:
         self.channels: Dict[int, Channel] = {}
         self.hidden:   Dict[str, Channel] = {}     # folder name → channel
         self._discover()
+        # site-wide settings: movies/pytv.json (written by configure.py)
+        try:
+            with open(os.path.join(self.root_dir, GLOBAL_SETTINGS),
+                      encoding="utf-8") as f:
+                self.settings = json.load(f)
+        except (OSError, ValueError):
+            self.settings = {}
+        if not isinstance(self.settings, dict):
+            self.settings = {}
 
         self.min_ch = min(self.channels) if self.channels else None
         self.max_ch = max(self.channels) if self.channels else None
+
+    @property
+    def captions_default(self) -> bool:
+        """Do players start with captions shown?"""
+        return bool(self.settings.get("captions_default",
+                                      getattr(config, "CAPTIONS_DEFAULT", True)))
 
     # ----------------------------------------------------------- discovery
     def _discover(self) -> None:

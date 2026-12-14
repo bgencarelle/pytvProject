@@ -551,6 +551,11 @@ function act(a) {
       localStorage.setItem('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
       S.errEma = null;
       break;
+    case 'toggle_captions':
+      S.cc = !S.cc;
+      localStorage.setItem('pytv.captions', S.cc ? '1' : '0');   // this viewer's choice
+      toast(`Captions ${S.cc ? 'on' : 'off'}`);
+      break;
     case 'toggle_fullscreen':
       if (document.fullscreenElement) document.exitFullscreen();
       else document.documentElement.requestFullscreen().catch(() => {});
@@ -565,6 +570,7 @@ const KEYS = {
   ArrowLeft: { type: 'switch_channel', to: 'prev' },
   i: { type: 'toggle_overlay' },
   f: { type: 'toggle_fullscreen' },
+  c: { type: 'toggle_captions' },
   1: { type: 'adjust_offset', delta: +0.001 },
   2: { type: 'adjust_offset', delta: -0.001 },
   3: { type: 'adjust_offset', delta: +0.100 },
@@ -602,10 +608,17 @@ function cueAt(cues, t) {
   for (let i = lo - 1; i >= 0 && t - cues[i][0] < 60; i--) if (t < cues[i][1]) return cues[i][2];
   return '';
 }
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => el.classList.remove('on'), 1500);
+}
 function drawCaptions() {
   const el = $('caption');
   let text = '';
-  if (S.phase === 'normal' && active._state === 'playing' && active.dataset.key) {
+  if (S.cc && S.phase === 'normal' && active._state === 'playing' && active.dataset.key) {
     const [ch, idx] = active.dataset.key.split(':').map(Number);
     const chan = chanOf(ch);
     if (ch === S.ch && chan && chan.subs && chan.subs[idx]) {
@@ -659,6 +672,10 @@ async function main() {
   setInterval(() => syncClock().catch(() => {}), 60000);
 
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
+  // captions shown?  ?cc=1/0 in the link, else this viewer's last choice
+  // ("c"), else the site default (configure.py)
+  const ccq = qs.get('cc'), ccs = localStorage.getItem('pytv.captions');
+  S.cc = ccq !== null ? ccq !== '0' : ccs !== null ? ccs === '1' : S.sched.captions_default !== false;
   S.cards = Object.values(S.sched.channels)        // preload card images
     .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
   const want = named ? Number(hiddenKey) : Number(qch || S.sched.start_channel);

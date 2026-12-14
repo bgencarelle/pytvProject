@@ -28,7 +28,9 @@ stays 3 s, so the schedule – and sync – is unchanged.  The static between
 channels is the same for every channel (movies/static_video.mp4).
 
 Captions: a video's .srt (same name, next to it or in a "subs" folder) is
-shown as captions in both players.  Per channel: on/off, size, and the
+shown as captions in both players.  "Captions on at start" (site-wide,
+movies/pytv.json) decides whether players start with them shown; viewers
+switch them with the "c" key.  Per channel: on/off, size, and the
 font – from movies/fonts, a --fonts folder or the system; a font from
 elsewhere is copied into movies/fonts so all machines use the same file.
 
@@ -70,7 +72,7 @@ sys.path.insert(0, os.path.join(HERE, "utilities"))
 
 import config                                       # noqa: E402
 from channel_manager import (HIDDEN_DIR, HIDDEN_RE,  # noqa: E402
-                             SETTINGS_FILE, CARD_RE)
+                             SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
 
@@ -196,15 +198,37 @@ def state(lib: Library) -> dict:
         "roots": [{"id": i, "path": r,
                    "label": "movies" if i == 0 else os.path.basename(r) or r}
                   for i, r in enumerate(lib.roots)],
-        "channels": {str(ch): _items(lib, d)
-                     for ch, d in sorted(lib.chan_dirs().items())},
+        # empty chan_NN folders (bootstrap.sh makes 57) are not channels
+        "channels": {str(ch): items for ch, d in sorted(lib.chan_dirs().items())
+                     if (items := _items(lib, d))},
         "hidden": {name: _items(lib, d)
                    for name, d in sorted(lib.hidden_dirs().items())},
+        "site": _site(lib),
         "settings": {**{str(ch): _settings(lib, d)
                         for ch, d in lib.chan_dirs().items()},
                      **{"~" + name: _settings(lib, d)
                         for name, d in lib.hidden_dirs().items()}},
     }
+
+
+def _site(lib: Library) -> dict:
+    """Site-wide settings, movies/pytv.json."""
+    try:
+        with open(os.path.join(lib.movies, GLOBAL_SETTINGS), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    st = st if isinstance(st, dict) else {}
+    st.setdefault("captions_default", bool(getattr(config, "CAPTIONS_DEFAULT", True)))
+    return st
+
+
+def _write_site(lib: Library, new: dict) -> None:
+    st = _site(lib)
+    if "captions_default" in new:
+        st["captions_default"] = bool(new["captions_default"])
+    with open(os.path.join(lib.movies, GLOBAL_SETTINGS), "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=2)
 
 
 def _settings(lib: Library, d: str) -> dict:
@@ -424,8 +448,9 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
             os.rmdir(d)
             notes.append(f"{label}: removed (empty)")
         except OSError:
-            notes.append(f"{label}: no videos left; folder kept "
-                         "(it holds other files)")
+            if any(not n.startswith(".") for n in os.listdir(d)):
+                notes.append(f"{label}: no videos left; folder kept "
+                             "(it holds other files)")
 
 
 def apply(lib: Library, plan: dict) -> list[str]:
@@ -462,8 +487,11 @@ def apply(lib: Library, plan: dict) -> list[str]:
             os.rename(tmp, dst)
             notes.append(f"hidden {old}: renamed to {new}")
 
+    if isinstance(plan.get("site"), dict):
+        _write_site(lib, plan["site"])
     settings = plan.get("settings", {})
-    dirs = lib.chan_dirs()
+    dirs = {ch: d for ch, d in lib.chan_dirs().items()
+            if ch in want or any(True for _ in _videos(d))}   # skip empty ones
     for ch in sorted(set(dirs) | set(want)):
         _apply_one(lib, f"channel {ch}",
                    dirs.get(ch) or os.path.join(lib.movies, f"chan_{ch:02d}"),

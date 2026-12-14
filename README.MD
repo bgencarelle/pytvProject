@@ -22,6 +22,10 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 * **Deterministic sync** – playback is fully derived from the wall clock.  
 * **Multi-channel playlists** – auto-loads `movies/chan_NN` directories.  
 * **Pause-aware playlists** – `playlist_builder.py` inserts `__PAUSE__` sentinels.  
+* **Browser player** – the same channels, in sync, in any browser (`web_player.py`).  
+* **Channel setup page** – `configure.py`: pick videos per channel (one file can
+  be in many channels), hidden link-only channels, pause-card images, captions.  
+* **Captions** – `.srt` files shown in both players, font chosen per channel.  
 * **Web-based remote control** – `main.py` runs a `web_remote` server.  
 * **Dynamic time-shifting** – `adjust_offset` skews the whole timeline (not just a seek).  
 * **Extensible events** – central `EventManager.post()` API for new inputs.
@@ -66,7 +70,9 @@ sudo apt install libgl1 libegl1 libgles2 fonts-dejavu-core
 bash bootstrap.sh
 ```
 
-Creates `movies/` with example channel folders; add your video files to `movies/chan_*`.
+Creates `movies/` with empty channel folders (`chan_01` … `chan_57`); add
+your video files to them, or use the setup page below.  Empty folders are
+not channels.
 
 #### Choosing channels in a web page (optional)
 
@@ -104,7 +110,8 @@ to change channels.  It closes itself after 30 idle minutes too.
     number (`haru`).  Every video is still stored once.
 * **Hidden channels** (`movies/hidden/<name>/`) are never in channel
   up/down and the schedule doesn't list them: the browser player opens one
-  only by its link, `/player?ch=<name>`.  Rename them in the page.
+  only by its link, `/player?ch=<name>` (leaving it goes to the numbered
+  channels).  Rename them in the page.  The local player doesn't show them.
 * Per channel: **“Just played / Coming up next”** on pause cards on or off,
   and a **card image** (png/jpg/webp from the library) shown during the
   pause – stored as `channel.json` plus a `card.<ext>` link in the channel
@@ -117,7 +124,10 @@ to change channels.  It closes itself after 30 idle minutes too.
   `movies/fonts/`, a `--fonts` folder, or the system's fonts.  A chosen
   font is copied into `movies/fonts/`, so every machine and browser uses
   the same file (check the font's licence before serving it publicly).
-  `cc` marks videos that have captions.
+  `cc` marks videos that have captions.  **Captions on at start** (top of
+  the page, saved in `movies/pytv.json`) decides whether players start
+  with them shown; viewers switch them with **`c`** (a browser remembers its
+  viewer's choice; `?cc=1` / `?cc=0` in a link forces it).
 * Videos marked **slow start** keep their index at the end of the file;
   Safari then loads them slowly.  Fix them losslessly (no re-encode):
 
@@ -128,12 +138,11 @@ to change channels.  It closes itself after 30 idle minutes too.
 
 ### 3. Configure
 
-Edit `config.py` to set your birth time:
-
-```python
-import time
-REFERENCE_START_TIME = time.time()
-```
+`config.py` holds the settings.  The schedule's "birth" is a fixed moment –
+`_REF_WALL` (1978-11-17 07:11) read in `REFERENCE_TZ` (America/New_York);
+every machine that should play together needs the same values, so change
+them on all of them or none.  Other useful settings: `MOVIES_PATH` (env
+`PYTV_MOVIES_PATH`), `FULLSCREEN`, `START_CHANNEL`, `CAPTIONS_DEFAULT`.
 
 ### 4. Run
 
@@ -168,8 +177,14 @@ bash runKiosk.sh                            # server + full-screen Chromium (Pi)
 While `main.py` runs, the player is also at `http://host:8080/player`.
 Set `WEB_REMOTE_BROADCAST = True` (or use `runKiosk.sh`, which passes
 `--remote`) to let the web remote control browser players – leave it off
-on public sites.  Browsers play MP4 (H.264/AAC) and WebM; MKV/AVI/FLV
-files generally need converting.
+on public sites.  Browsers play MP4 and MOV (H.264 with AAC or PCM audio)
+and WebM; MKV/AVI/FLV files generally need converting.
+
+Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
+channel, `?cc=1|0` captions on/off, `?debug` sync diagnostics,
+`?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
+*Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
+clips they already have.
 
 ### On a server (VPS), behind nginx
 
@@ -361,13 +376,18 @@ VPS (e.g. 2 vCPU) is the closest stand-in for a Raspberry Pi.
 
 `← / → / Space` — change channel  
 `i` — toggle info overlay  
+`c` — captions on / off  
 `f` — toggle fullscreen  
-`q / Esc` — quit
+`q / Esc` — quit (local player)
+
+Web remote: `/action?cmd=next|prev|toggle|captions|quit` and
+`/action?cmd=offset&ms=±N`.
 
 ### Advanced sync controls
 
 `1 / 2` — adjust time offset ±1 ms  
 `3 / 4` — adjust time offset ±100 ms  
+`5 / 6` — browser only: audio bias ±1 ms (see *Audio sync*)  
 
 (These modify `self.time_offset` in **app.py**, skewing this instance relative to `REFERENCE_START_TIME`.)
 

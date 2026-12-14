@@ -149,6 +149,8 @@ class TVEmulator:
         self.tid            = 0
         self.overlay_expire = time.time() + config.OVERLAY_DURATION
         self.force_overlay  = False
+        self.show_captions  = self.ch_mgr.captions_default   # "c" switches
+        self._cc_toast      = 0.0                             # "Captions on/off" until
         self._overlay_shown = False
         self._pause_key     = None
         if not hasattr(config, "SHOW_OVERLAYS"):
@@ -219,7 +221,17 @@ class TVEmulator:
         video is locked to it), so it matches the browser player."""
         chan = self.ch_mgr.channels.get(self.curr_ch)
         path = self.curr_path
-        if not chan or not chan.captions or path in (None, PAUSE_SENTINEL, self.static_fp):
+        w, h = self.display.size
+        if time.time() < self._cc_toast:            # brief "Captions on/off"
+            msg = f"Captions {'on' if self.show_captions else 'off'}"
+            size = h // 24
+            key = ("cctoast", msg, size)
+            make = lambda: text_image(msg, get_font(size), (0, 255, 0),
+                                      pad=(size // 2, size // 4))
+            tw, _ = self.display.measure(key, make)
+            self.display.draw_image(key, make, (w - tw) // 2, 10)
+        if not self.show_captions or not chan or not chan.captions \
+                or path in (None, PAUSE_SENTINEL, self.static_fp):
             return
         cues = captions.cues_for(path)
         if not cues:
@@ -228,7 +240,6 @@ class TVEmulator:
         text = captions.cue_at(cues, off)
         if not text:
             return
-        w, h = self.display.size
         key = ("cap", text, chan.caption_font, chan.caption_size, w, h)
         make = lambda: captions.caption_image(text, chan.caption_font,
                                               chan.caption_size, w, h)
@@ -248,6 +259,10 @@ class TVEmulator:
                     running = False
                 elif t == "toggle_overlay":
                     self.force_overlay ^= True
+                elif t == "toggle_captions":
+                    self.show_captions = not self.show_captions
+                    self._cc_toast = time.time() + 1.5
+                    self._dirty = True
                 elif t == "switch_channel":
                     dest = act["to"]
                     if dest == "next":

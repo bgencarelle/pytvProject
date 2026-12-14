@@ -25,6 +25,11 @@ video.on { visibility: visible; }
                .06em -.06em 0 #000, -.06em -.06em 0 #000;
 }
 #caption.on { display: block; }
+#toast {
+  position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: none;
+  font-size: 4.2vh; padding: 0.15em 0.5em; background: rgba(0,0,0,.7);
+}
+#toast.on { display: block; }
 .card.img { background-size: contain; background-position: center; background-repeat: no-repeat; }
 .card.img span { background: rgba(0,0,0,.67); padding: .4em .8em; }
 

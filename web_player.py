@@ -112,6 +112,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "static_cutoff_hz": getattr(config, "STATIC_CUTOFF_HZ", 2000.0),
         "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.1),
         "overlay_duration": config.OVERLAY_DURATION,
+        "captions_default": ch_mgr.captions_default,
         "fps": config.FPS,
         "channels": chans,
     }
@@ -327,6 +328,8 @@ def action_from_query(qs: dict) -> dict | None:
         return {"type": "switch_channel", "to": "prev"}
     if cmd == "toggle":
         return {"type": "toggle_overlay"}
+    if cmd == "captions":
+        return {"type": "toggle_captions"}
     if cmd == "offset":
         try:
             return {"type": "adjust_offset",

@@ -42,6 +42,7 @@
 <body>
 <header>
   <h1>PyTV channels</h1>
+  <label title="Whether players start with captions shown – viewers switch them with the “c” key"><input type="checkbox" id="ccdefault"> Captions on at start</label>
   <span id="dirty" class="muted"></span>
   <button id="save">Save</button>
   <button id="finish" class="primary">Finish &amp; close</button>
@@ -125,6 +126,7 @@ function markDirty(v = true) { S.dirty = v; $('dirty').textContent = v ? 'unsave
 
 function loadState(st) {
   S.roots = st.roots;
+  $('ccdefault').checked = st.site ? st.site.captions_default !== false : true;
   S.plan = {}; S.orig = {};
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
@@ -429,7 +431,7 @@ function planBody() {
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
     } else channels[k] = S.plan[k].map(entry);
   }
-  return { channels, hidden, renames, settings };
+  return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked } };
 }
 async function save(finish) {
   if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;
@@ -450,6 +452,7 @@ async function save(finish) {
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
 }
+$('ccdefault').onchange = () => markDirty();
 $('save').onclick = () => save(false);
 $('finish').onclick = () => save(true);
 addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
