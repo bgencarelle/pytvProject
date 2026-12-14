@@ -49,7 +49,8 @@ Safety:
     link opens from any computer while configure.py runs; at any other
     time that address just says the setup page is closed;
   * every request needs the random token in the printed link;
-  * only files inside the library folders can be linked;
+  * besides movies/ and any --library folders, the page can browse your
+    home folder and the whole computer (--library-only turns that off);
   * it exits by itself after --idle-minutes (default 30) without use.
 """
 from __future__ import annotations
@@ -84,13 +85,26 @@ MAX_CHANNEL = 999
 
 
 # ── paths ──────────────────────────────────────────────────────────────────
+# never listed when browsing the whole computer: not files anyone keeps
+# videos in, and some are huge or endless
+SYSTEM_DIRS = {"/proc", "/sys", "/dev", "/run"}
+
+
 class Library:
-    def __init__(self, movies: str, extra: list[str], font_dirs: list[str] = ()):
+    def __init__(self, movies: str, extra: list[str], font_dirs: list[str] = (),
+                 browse_all: bool = True):
         self.movies = os.path.realpath(movies)
         self.font_dirs = [os.path.realpath(p) for p in font_dirs]
         self._other_fonts = None
-        roots = [self.movies] + [os.path.realpath(p) for p in extra]
-        self.roots = list(dict.fromkeys(roots))       # unique, keep order
+        labels = {self.movies: "movies"}
+        for p in extra:
+            labels.setdefault(os.path.realpath(p), os.path.basename(
+                os.path.realpath(p)) or p)
+        if browse_all:
+            labels.setdefault(os.path.realpath(os.path.expanduser("~")), "home")
+            labels.setdefault("/", "whole computer")
+        self.roots = list(labels)                     # unique, keep order
+        self.labels = [labels[r] for r in self.roots]
 
     @staticmethod
     def _inside(path: str, root: str) -> bool:
@@ -113,6 +127,24 @@ class Library:
         if not self.allowed(real):
             raise ValueError("outside the library")
         return real
+
+    def goto(self, path: str) -> tuple[int, str]:
+        """A typed folder path → (root, rel) of the narrowest library folder
+        holding it; a file's own folder."""
+        real = os.path.realpath(os.path.expanduser(path.strip() or "~"))
+        if os.path.isfile(real):
+            real = os.path.dirname(real)
+        if not os.path.isdir(real):
+            raise ValueError(f"no such folder: {path}")
+        best = None
+        for i, r in enumerate(self.roots):
+            if self._inside(real, r) and (best is None or
+                                          len(r) > len(self.roots[best])):
+                best = i
+        if best is None:
+            raise ValueError("outside the library")
+        rel = os.path.relpath(real, self.roots[best])
+        return best, "" if rel == "." else rel
 
     def locate(self, real: str) -> dict | None:
         """Real path → {root, rel} for the page, if inside the library."""
@@ -196,8 +228,7 @@ def _items(lib: Library, d: str) -> list[dict]:
 def state(lib: Library) -> dict:
     return {
         "movies": lib.movies,
-        "roots": [{"id": i, "path": r,
-                   "label": "movies" if i == 0 else os.path.basename(r) or r}
+        "roots": [{"id": i, "path": r, "label": lib.labels[i]}
                   for i, r in enumerate(lib.roots)],
         # empty chan_NN folders (bootstrap.sh makes 57) are not channels
         "channels": {str(ch): items for ch, d in sorted(lib.chan_dirs().items())
@@ -339,8 +370,8 @@ def tree(lib: Library, root: int, rel: str) -> dict:
     folders = []
     for ent in sorted(os.scandir(d), key=lambda e: e.name.lower()):
         real_dir = os.path.realpath(ent.path)
-        if ent.name.startswith(".") or not os.path.isdir(real_dir) \
-                or not lib.allowed(real_dir):
+        if ent.name.startswith(".") or real_dir in SYSTEM_DIRS \
+                or not os.path.isdir(real_dir) or not lib.allowed(real_dir):
             continue
         vids = []
         for name in sorted(os.listdir(real_dir), key=str.lower):
@@ -350,6 +381,8 @@ def tree(lib: Library, root: int, rel: str) -> dict:
                 vids.append(_video_info(name, real))
         if vids:
             folders.append({"name": ent.name, "videos": vids})
+    if not lib._inside(d, lib.roots[root]):     # a link led elsewhere
+        root = lib.goto(d)[0]
     rel = os.path.relpath(d, lib.roots[root])
     return {"root": root, "path": "" if rel == "." else rel, "folders": folders}
 
@@ -363,15 +396,21 @@ def listing(lib: Library, root: int, rel: str) -> dict:
         if ent.name.startswith("."):
             continue
         real = os.path.realpath(ent.path)
-        if not lib.allowed(real):
+        if not lib.allowed(real) or real in SYSTEM_DIRS:
             continue
-        if os.path.isdir(real):
+        try:
+            is_dir = os.path.isdir(real)
+        except OSError:
+            continue
+        if is_dir:
             dirs.append(ent.name)
         elif VIDEO_RE.search(ent.name) and os.path.isfile(real):
             vids.append(_video_info(ent.name, real))
         elif CARD_RE.search(ent.name) and os.path.isfile(real):
             imgs.append({"name": ent.name, "real": real,
                          "size": os.path.getsize(real)})
+    if not lib._inside(d, lib.roots[root]):     # a link led elsewhere
+        root = lib.goto(d)[0]
     rel = os.path.relpath(d, lib.roots[root])
     return {"root": root, "path": "" if rel == "." else rel,
             "dirs": dirs, "videos": vids, "images": imgs}
@@ -606,6 +645,10 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                     return self._send(200, tree(
                         lib, int(q.get("root", ["0"])[0]),
                         q.get("path", [""])[0]))
+                if u.path == "/api/goto":
+                    q = urllib.parse.parse_qs(u.query)
+                    return self._send(200, listing(
+                        lib, *lib.goto(q.get("path", [""])[0])))
                 if u.path == "/api/list":
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, listing(
@@ -653,7 +696,9 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
         print(f"  (or on this machine:  http://{shown}:{port}/?t={token})")
     else:
         print(f"Channel setup:  http://{shown}:{port}/?t={token}")
-    print(f"  library: {', '.join(lib.roots)}")
+    print(f"  library: {', '.join(r for r in lib.roots if r != '/')}"
+          + (" – and any other folder on this computer" if "/" in lib.roots
+             else ""))
     if not site and shown == "127.0.0.1" and os.path.isdir("/etc/nginx"):
         print("  (to open it from your own computer, re-run "
               "sudo ./setup_server.sh once)")
@@ -675,6 +720,9 @@ def main() -> int:
                     help="folder with the chan_<n> folders")
     ap.add_argument("--library", action="append", default=[],
                     help="another folder to choose videos from (repeatable)")
+    ap.add_argument("--library-only", action="store_true",
+                    help="offer only movies/ and --library folders, not "
+                         "your home folder and the whole computer")
     ap.add_argument("--fonts", action="append", default=[],
                     help="a folder of .ttf/.otf fonts to choose caption fonts "
                          "from (repeatable; movies/fonts and the system's "
@@ -693,7 +741,7 @@ def main() -> int:
     for p in a.fonts:
         if not os.path.isdir(p):
             sys.exit(f"Fonts folder not found: {p}")
-    serve(Library(movies, a.library, a.fonts), a.host, a.port, a.idle_minutes)
+    serve(Library(movies, a.library, a.fonts, not a.library_only), a.host, a.port, a.idle_minutes)
     return 0
 
 

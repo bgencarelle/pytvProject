@@ -51,6 +51,8 @@
   <section>
     <h2>Library</h2>
     <div class="bar chips" id="roots"></div>
+    <form class="bar" id="gotoform"><input id="goto" placeholder="Go to folder, e.g. /mnt/storage/fromlinbackup or ~/Videos" style="flex:1">
+      <button>Go</button></form>
     <div class="bar crumbs" id="crumbs"></div>
     <div id="group">
       <strong>Make channels from the sub-folders of <span id="gfolder"></span></strong>
@@ -281,10 +283,20 @@ function renderChannels() {
 }
 function render() { renderRoots(); renderCrumbs(); renderFiles(); renderChannels(); }
 
+$('gotoform').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  try {
+    show(await api(`api/goto?path=${encodeURIComponent($('goto').value)}`));
+    status('');
+  } catch (e) { status('⚠ ' + e.message); }
+});
+function show(L) {
+  S.list = L; S.root = L.root; S.path = L.path; render();
+  $('goto').value = S.roots[S.root].path.replace(/\/$/, '') + (S.path ? '/' + S.path : '') || '/';
+}
 async function browse(root, path) {
   try {
-    S.list = await api(`api/list?root=${root}&path=${encodeURIComponent(path)}`);
-    S.root = root; S.path = S.list.path; render();
+    show(await api(`api/list?root=${root}&path=${encodeURIComponent(path)}`));
   } catch (e) { status('⚠ ' + e.message); }
 }
 function addFile(f) {

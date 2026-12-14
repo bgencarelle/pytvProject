@@ -77,12 +77,15 @@ not channels.
 #### Choosing channels in a web page (optional)
 
 ```bash
-.venv/bin/python configure.py                          # library = movies/
-.venv/bin/python configure.py --library ~/Videos       # more folders to pick from
+.venv/bin/python configure.py                          # browse anywhere
+.venv/bin/python configure.py --library ~/Videos       # a shortcut button
+.venv/bin/python configure.py --library-only           # only movies/ (+ --library)
 .venv/bin/python configure.py --fonts ~/my-fonts       # more caption fonts
 ```
 
-It prints a one-time link.  Browse the library, add files or whole folders
+It prints a one-time link.  Browse – the buttons jump to `movies`, your
+home folder or the whole computer, and **Go to folder** takes a typed or
+pasted path (`~/Videos`, `/mnt/storage/…`) – then add files or whole folders
 to channels – **the same file can be in any number of channels** – then
 press **Finish & close**: changes are saved, playlists rebuilt, and the
 page shuts down (the program exits; nothing keeps listening).  Run it again
@@ -94,7 +97,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   deleted or moved.  Order within a channel is alphabetical, as before.
 * Links to files inside `movies/` are relative, so copying the whole folder
   (`rsync -a movies/ pi:pytvProject/movies/`) keeps them working on another
-  machine.  Files from a `--library` outside `movies/` are linked by
+  machine.  Files outside `movies/` are linked by
   absolute path – the other machine needs them at the same path.
 * On a server set up with `setup_server.sh` it prints a link like
   `https://itow.example.com/setup/?t=…` – open it from any computer.  The
