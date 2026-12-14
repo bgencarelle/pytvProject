@@ -135,10 +135,11 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
 * Next to videoInterleaving: give PyTV its own (sub)domain.  It avoids
   videoInterleaving's ports (8080, 1978, 1980, 2323, 2324, 2423, 2424,
   8888, 8890) and never touches its site, service or log files.
-* ufw: adds the same rules as videoInterleaving's setup scripts (Nginx
-  Full, 1978, 1980, 2323, 2324, 2423, 2424, 8080, 8888) plus OpenSSH and
-  PyTV's port (8180).  Like videoInterleaving it only adds rules, never
-  turns ufw on (`sudo ufw enable` does, once you've checked them).
+* ufw: installed if missing, given the same rules as videoInterleaving's
+  setup scripts (Nginx Full, 1978, 1980, 2323, 2324, 2423, 2424, 8080,
+  8888) plus SSH on every port sshd listens on and PyTV's port (8180),
+  then turned on.  `--no-ufw-enable` only adds the rules (as
+  videoInterleaving does); `--no-ufw` leaves the firewall alone.
   `--no-nginx` sets up only the service, listening on all interfaces at
   `http://<server>:8180/`; `--dry-run` shows everything first.
 * fail2ban guards SSH (5 failed logins in 10 min → 1 h ban; unban with
@@ -235,10 +236,13 @@ forces the system clock (kiosks), `?clock=server` forces the measured
 offset.  Press `i` to see which source is in use and the server's chrony
 state.
 
-**Machines that must stay in sync need the same `REFERENCE_TZ`** in
-`config.py` (or env `PYTV_REFERENCE_TZ`).  Left unset, the birth time is
-read in each machine's own time zone, so a UTC server and a Pi at home
-would run schedules hours apart.
+**The birth time is read in a fixed zone**, `REFERENCE_TZ =
+"America/New_York"` in `config.py`, as videoInterleaving does with its
+`BIRTH_TZ`.  So a UTC server, a Mac and a Pi all run the same schedule
+whatever their own time zone.  Machines that must stay in sync need the
+same value; env `PYTV_REFERENCE_TZ` overrides it, and `local` reads it in
+the machine's own zone (which shifts every channel whose loop length does
+not divide an hour – e.g. an 86 s playlist by 2 s between UTC and UTC−7).
 
 ---
 

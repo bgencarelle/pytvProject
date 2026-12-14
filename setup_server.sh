@@ -19,6 +19,7 @@
 #   bash setup_server.sh                                   # no domain: by IP
 #   bash setup_server.sh --no-nginx                        # service only
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
+#   bash setup_server.sh --no-ufw-enable                   # add ufw rules, leave it off
 #   bash setup_server.sh --dry-run                         # show, change nothing
 #
 # Hardening (gentle – nothing that can lock you out):
@@ -29,10 +30,11 @@
 #     listens on all interfaces, on its own port, like videoInterleaving's
 #     8080 stream;
 #   * remote control (/action) stays off;
-#   * ufw: the same rules videoInterleaving's setup_app.sh and
-#     setup_nginx.sh add (Nginx Full and its ports), plus OpenSSH and
-#     PyTV's port.  Like videoInterleaving it only adds rules and never
-#     turns ufw on; if ufw is inactive the safe command to do so is printed;
+#   * ufw: installed if missing; the same rules videoInterleaving's
+#     setup_app.sh and setup_nginx.sh add (Nginx Full and its ports), plus
+#     SSH (every port sshd listens on) and PyTV's port; then turned on.
+#     --no-ufw-enable only adds the rules (as videoInterleaving does),
+#     --no-ufw leaves the firewall alone;
 #   * fail2ban watches SSH (5 failed logins in 10 min → 1 h ban; a config
 #     you already have is left alone);
 #   * unattended-upgrades installs security updates automatically (an
@@ -58,6 +60,8 @@ MOVIES="movies"
 DOMAINS=()
 USE_NGINX=true
 HARDEN=true
+UFW_SETUP=true
+UFW_ENABLE=true
 DRY_RUN=false
 RUN_USER="${SUDO_USER:-}"
 
@@ -74,6 +78,8 @@ while [ "$#" -gt 0 ]; do
         --user)      [ "$#" -ge 2 ] || usage 2; RUN_USER="$2"; shift 2 ;;
         --no-nginx)  USE_NGINX=false; shift ;;
         --no-hardening) HARDEN=false; shift ;;
+        --no-ufw)    UFW_SETUP=false; shift ;;
+        --no-ufw-enable) UFW_ENABLE=false; shift ;;
         --dry-run)   DRY_RUN=true; shift ;;
         -h|--help)   usage 0 ;;
         *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
@@ -364,29 +370,45 @@ EOF
 fi
 
 # --------------------------------------------------------------------------
-# 3. Firewall – videoInterleaving's rules plus PyTV's port
+# 3. Firewall (ufw) – videoInterleaving's rules plus PyTV's port
 # --------------------------------------------------------------------------
-# Same list and same way as videoInterleaving (scripts/setup_app.sh and
-# scripts/setup_nginx.sh): add each rule that is missing, never enable ufw.
-# SSH is added too (OpenSSH profile, else 22/tcp), so turning ufw on later
-# cannot lock you out.
-if command -v ufw >/dev/null 2>&1; then
+# The rule list is videoInterleaving's (scripts/setup_app.sh and
+# scripts/setup_nginx.sh) plus SSH and PyTV's port.  Unlike
+# videoInterleaving this also installs ufw if it is missing and turns it on
+# (--no-ufw-enable: only add the rules).  SSH is allowed on every port sshd
+# listens on before ufw is turned on, so your session is not cut off.
+if [ "$UFW_SETUP" = true ]; then
     log_step "🔥 Configuring Firewall..."
 
-    if ufw status 2>/dev/null | head -1 | grep -q "inactive"; then
-        UFW_ACTIVE=false
-        log_warning "UFW firewall is inactive"
-    else
+    if ! command -v ufw >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+            run env DEBIAN_FRONTEND=noninteractive apt-get install -y -q ufw
+        else
+            log_warning "ufw is not installed and there is no apt-get: firewall skipped"
+        fi
+    fi
+fi
+if [ "$UFW_SETUP" = true ] && command -v ufw >/dev/null 2>&1; then
+    if ufw status 2>/dev/null | head -1 | grep -q "Status: active"; then
         UFW_ACTIVE=true
         log_success "UFW firewall is active"
+    else
+        UFW_ACTIVE=false
+        log_warning "UFW firewall is inactive"
     fi
 
-    SSH_RULE="OpenSSH"            # ufw's profile, if openssh-server added one
-    ufw app info OpenSSH >/dev/null 2>&1 || SSH_RULE="22/tcp"
+    # every port sshd listens on (sshd's config, then what is listening)
+    SSH_PORTS="$( { sshd -T 2>/dev/null | awk '$1=="port"{print $2}';
+                   ss -Htlnp 2>/dev/null | awk '/"sshd"/{n=split($4,a,":"); print a[n]}'; } |
+                 sort -un | tr '\n' ' ')"
+    [ -n "${SSH_PORTS// /}" ] || SSH_PORTS="22"
+    WEB_RULE="Nginx Full"         # ufw profile nginx installs; else the ports
+    ufw app info "Nginx Full" >/dev/null 2>&1 || WEB_RULE="80,443/tcp"
 
-    firewall_rules=(
-        "$SSH_RULE:SSH"
-        "Nginx Full:Nginx Full (80/443)"
+    firewall_rules=()
+    for p in $SSH_PORTS; do firewall_rules+=("$p/tcp:SSH"); done
+    firewall_rules+=(
+        "$WEB_RULE:Nginx Full (80/443)"
         "1978/tcp:videoInterleaving monitor (WEB mode)"
         "1980/tcp:videoInterleaving monitor (ASCIIWEB mode)"
         "2323/tcp:videoInterleaving ASCII telnet"
@@ -399,6 +421,7 @@ if command -v ufw >/dev/null 2>&1; then
     )
 
     added_count=0
+    SSH_OK=true
     for rule_info in "${firewall_rules[@]}"; do
         rule="${rule_info%%:*}"
         desc="${rule_info#*:}"
@@ -406,17 +429,24 @@ if command -v ufw >/dev/null 2>&1; then
             log_info "  $rule already allowed  # $desc"
         elif [ "$DRY_RUN" = true ]; then
             echo "[DRY-RUN] would run: ufw allow $rule  # $desc"
+        elif ufw allow "$rule" >/dev/null 2>&1; then
+            added_count=$((added_count + 1))
         else
-            if ufw allow "$rule" >/dev/null 2>&1; then
-                added_count=$((added_count + 1))
-            else
-                log_warning "  could not add: ufw allow $rule  # $desc"
-            fi
+            log_warning "  could not add: ufw allow $rule  # $desc"
+            [ "$desc" = "SSH" ] && SSH_OK=false
         fi
     done
-    [ "$DRY_RUN" = true ] || log_success "Added $added_count firewall rule(s)"
+    [ "$DRY_RUN" = true ] || log_success "Added $added_count firewall rule(s); SSH on: $SSH_PORTS"
+
     if [ "$UFW_ACTIVE" = false ]; then
-        log_info "The rules apply once ufw is on:  sudo ufw enable"
+        if [ "$UFW_ENABLE" != true ]; then
+            log_info "Rules added; ufw left off (--no-ufw-enable).  Turn on:  sudo ufw enable"
+        elif [ "$SSH_OK" != true ]; then
+            log_error "SSH rule failed – NOT turning ufw on, so you are not locked out"
+        else
+            run ufw --force enable
+            log_success "ufw is on (default: deny incoming, allow outgoing)"
+        fi
     fi
     if [ "$USE_NGINX" = true ]; then
         log_info "Port $PORT is allowed, but the player listens on 127.0.0.1 behind nginx"
