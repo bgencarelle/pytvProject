@@ -14,13 +14,11 @@ import gi  # silence version warning
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
-import pygame
-from pygame.locals import *
-
 import config
 from channel_manager import ChannelManager, PAUSE_SENTINEL
-from overlays         import draw_overlay, get_font
-from renderer         import render_frame, gst_format_for
+from display          import Display, FrameClock, get_font, text_image
+from overlays         import draw_overlay
+from renderer         import render_frame
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
 
@@ -47,13 +45,13 @@ def _pause_card_key(ch_mgr: ChannelManager, ch: int, ref_time: float):
     return (ch, bisect.bisect_right(chan.start_us, rel_us) - 1)
 
 
-def _draw_pause_card(surface: pygame.Surface,
+def _draw_pause_card(display: Display,
                      ch_mgr: ChannelManager,
                      ch: int,
                      ref_time: float) -> None:
     """Full-screen black with centred green programme titles."""
-    w, h = surface.get_size()
-    surface.fill((0, 0, 0))
+    w, h = display.size
+    display.begin()
 
     chan = ch_mgr.channels.get(ch)
     if not chan or not chan.total_us:
@@ -76,16 +74,13 @@ def _draw_pause_card(surface: pygame.Surface,
         nxt = (nxt + 1) % n
     next_fn = os.path.basename(files[nxt])
 
-    font  = get_font(h // 24)
-    green = (0, 255, 0)
+    size  = h // 24
     lines = ["Just played:", prev_fn, "", "Coming up next:", next_fn]
-    total = len(lines) * font.get_linesize()
-    y     = (h - total) // 2
-    for ln in lines:
-        txt = font.render(ln, True, green)
-        x   = (w - txt.get_width()) // 2
-        surface.blit(txt, (x, y))
-        y += font.get_linesize()
+    key   = ("pause", tuple(lines), size)
+    make  = lambda: text_image(lines, get_font(size), (0, 255, 0),
+                               (0, 0, 0, 0), center=True)
+    tw, th = display.measure(key, make)
+    display.draw_image(key, make, (w - tw) // 2, (h - th) // 2)
 
 
 # ── main application ───────────────────────────────────────────────────────
@@ -94,17 +89,16 @@ class TVEmulator:
         Gst.init(None)
 
         # window ----------------------------------------------------------
-        # Only the SDL subsystems we use.  pygame.init() would also open the
-        # audio device via the mixer (all audio goes through GStreamer), which
-        # costs CPU and can block ALSA on a Raspberry Pi.
-        if getattr(config, "HEADLESS", False):
-            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-            config.FULLSCREEN = False           # render at WINDOWED_SIZE
-        pygame.display.init()
-        pygame.font.init()
+        # GLFW + ModernGL, as in videoInterleaving.  Headless: off-screen GL
+        # at WINDOWED_SIZE.
+        headless = getattr(config, "HEADLESS", False)
+        if headless:
+            config.FULLSCREEN = False
+        self.display = Display(config.FULLSCREEN, config.WINDOWED_SIZE,
+                               headless=headless)
         self.player = VideoPlayer()
-        self._set_mode()
-        self.clock = pygame.time.Clock()
+        self.clock = FrameClock()
+        self._dirty = True
 
         # core state ------------------------------------------------------
         self.ch_mgr    = ChannelManager(config.MOVIES_PATH)
@@ -131,23 +125,6 @@ class TVEmulator:
             config.SHOW_OVERLAYS = False
 
         self._open_channel(self.curr_ch)
-
-    # ── display ---------------------------------------------------------
-    def _set_mode(self):
-        """(Re)create the window and point GStreamer at its size/format."""
-        flags = pygame.FULLSCREEN if config.FULLSCREEN else 0
-        size  = (0, 0) if config.FULLSCREEN else config.WINDOWED_SIZE
-        render_size = getattr(config, "RENDER_SIZE", None)
-        if render_size:
-            # Draw at a lower resolution and let SDL's renderer (GPU where
-            # available) upscale to the display.
-            flags |= pygame.SCALED
-            size = render_size
-        self.screen = pygame.display.set_mode(size, flags)
-        pygame.mouse.set_visible(False)
-        fmt, self._direct = gst_format_for(self.screen)
-        self.player.set_target(*self.screen.get_size(), fmt)
-        self._dirty = True
 
     # ── path/offset --------------------------------------------------------
     def _path_off(self, ch: int, when: float):
@@ -209,11 +186,9 @@ class TVEmulator:
     # ── main loop ---------------------------------------------------------
     def run(self):
         running = True
-        pygame.mouse.set_visible(False)
         while running:
-            # --- inside TVEmulator.run() main loop --------------------------------
-            for e in pygame.event.get():
-                EventManager.handle(e, self.phase, self.curr_ch, self.ch_mgr)
+            for key in self.display.keys():
+                EventManager.handle(key, self.phase, self.curr_ch, self.ch_mgr)
 
             # NEW: drain external queue (non-blocking)
             while (act := EventManager.poll()):
@@ -232,8 +207,9 @@ class TVEmulator:
                 elif t == "toggle_fullscreen":
                     if getattr(config, "HEADLESS", False):
                         continue                # no real display to toggle
-                    config.FULLSCREEN ^= True
-                    self._set_mode()
+                    self.display.toggle_fullscreen()
+                    config.FULLSCREEN = self.display.fullscreen
+                    self._dirty = True
                 elif t == "adjust_offset":
                     # 1) bump the global skew
                     self.time_offset += act.get("delta", 0.0)
@@ -266,12 +242,14 @@ class TVEmulator:
             new_frame = self.player.poll()
             show = self.force_overlay or (time.time() < self.overlay_expire)
 
-            if self.curr_path == PAUSE_SENTINEL:
+            # (during a static burst the static video plays, even if the
+            # channel we left was on a pause card)
+            if self.phase == "normal" and self.curr_path == PAUSE_SENTINEL:
                 key = _pause_card_key(self.ch_mgr, self.curr_ch,
                                       self.ref_time + self.time_offset)
                 if key != self._pause_key or self._dirty or show or self._overlay_shown:
                     self._pause_key = key
-                    _draw_pause_card(self.screen, self.ch_mgr, self.curr_ch,
+                    _draw_pause_card(self.display, self.ch_mgr, self.curr_ch,
                                      self.ref_time + self.time_offset)
                     redraw = True
                 else:
@@ -280,27 +258,28 @@ class TVEmulator:
                 self._pause_key = None
                 redraw = new_frame or self._dirty or show or self._overlay_shown
                 if redraw:
-                    render_frame(self.screen, self.player.frame, self._direct)
+                    render_frame(self.display, self.player.frame)
 
-            if show:
+            if show and redraw:
                 draw_overlay(
-                    self.screen,
+                    self.display,
                     self.curr_ch if self.phase == "normal" else self.next_ch,
                     self.ch_mgr,
                     self.ref_time,
                     time.time() - self.static_start if self.phase == "static" else 0.0,
                     self.phase == "static",
                     self.time_offset,
+                    self.clock.ms(),
                 )
             self._overlay_shown = show
             self._dirty = False
 
             if redraw:
-                pygame.display.flip()
+                self.display.present()
             self.clock.tick(config.FPS)
 
         self.player.close()
-        pygame.quit()
+        self.display.close()
 
 
 if __name__ == "__main__":

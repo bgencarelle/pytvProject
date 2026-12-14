@@ -68,9 +68,6 @@ case "$(uname -s)" in
      echo "Installing GStreamer dependencies..."
      brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav pygobject3
 
-     echo "Installing Pygame (SDL) dependencies..."
-     brew install sdl2 sdl2_image sdl2_mixer sdl2_ttf
-
      echo "Installing chrony (keeps the clock in sync across devices)..."
      brew install chrony
 
@@ -96,8 +93,8 @@ case "$(uname -s)" in
      echo "Installing GStreamer dependencies..."
      sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 
-     echo "Installing Pygame (SDL) dependencies..."
-     sudo apt-get install -y libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0
+     echo "Installing display (OpenGL) libraries and a monospace font..."
+     sudo apt-get install -y libgl1 libegl1 libgles2 fonts-dejavu-core
 
      echo "Installing Python venv and pip..."
      sudo apt-get install -y python3-venv python3-pip
@@ -115,7 +112,7 @@ case "$(uname -s)" in
 
    *)
      echo "ERROR: Unsupported operating system: $(uname -s)."
-     echo "Please install the GStreamer and SDL2 dependencies manually."
+     echo "Please install the GStreamer and OpenGL dependencies manually."
      exit 1
      ;;
 esac
@@ -146,7 +143,7 @@ echo "Channel directories created."
 
 VENV_DIR=".venv"
 
-GI_CHECK="import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst"
+GI_CHECK="import gi; gi.require_version('Gst', '1.0'); gi.require_version('GstVideo', '1.0'); from gi.repository import Gst, GstVideo"
 
 if ! "$SYS_PYTHON" -c "$GI_CHECK" &> /dev/null; then
     echo "ERROR: $SYS_PYTHON cannot load GStreamer's Python bindings (gi)."

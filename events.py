@@ -2,14 +2,14 @@
 """
 events.py  – central hub
 
-• Translates raw Pygame events to high-level action dicts.
+• Translates key presses (names from display.py, e.g. "right", "q", "1")
+  to high-level action dicts.
 • Exposes a thread-safe queue so *any* external source can inject
   the same actions (GPIO, web API, HID, etc.).
 """
 
 from __future__ import annotations
 import queue
-from pygame.locals import *
 
 Action = dict      # alias for readability
 
@@ -17,11 +17,11 @@ Action = dict      # alias for readability
 class EventManager:
     _fifo: "queue.Queue[Action]" = queue.Queue()      # global, thread-safe
 
-    # ── SDL / keyboard path ────────────────────────────────────────────
+    # ── keyboard path ──────────────────────────────────────────────────
     @classmethod
-    def handle(cls, event, phase, current_ch, ch_mgr) -> None:
-        """Translate one Pygame event → action and enqueue it."""
-        act = cls._translate_pygame(event, phase, current_ch, ch_mgr)
+    def handle(cls, key: str, phase, current_ch, ch_mgr) -> None:
+        """Translate one key name → action and enqueue it."""
+        act = cls._translate_key(key, phase, current_ch, ch_mgr)
         if act:
             cls._fifo.put(act)
 
@@ -45,31 +45,26 @@ class EventManager:
 
     # ── internal translator ───────────────────────────────────────────
     @staticmethod
-    def _translate_pygame(event, phase, current_ch, ch_mgr) -> Action | None:
-        if event.type == QUIT:
+    def _translate_key(key, phase, current_ch, ch_mgr) -> Action | None:
+        if key in ("quit", "escape", "q"):
             return {"type": "quit"}
+        if key == "i":
+            return {"type": "toggle_overlay"}
+        if phase == "normal" and key in ("right", "space", "left"):
+            dest = ch_mgr.next(current_ch) if key in ("right", "space") \
+                  else ch_mgr.prev(current_ch)
+            return {"type": "switch_channel", "to": dest}
+        if key == "f":
+            return {"type": "toggle_fullscreen"}
 
-        if event.type == KEYDOWN:
-            if event.key in (K_ESCAPE, K_q):
-                return {"type": "quit"}
-            if event.key == K_i:
-                return {"type": "toggle_overlay"}
-            if phase == "normal" and event.key in (K_RIGHT, K_SPACE, K_LEFT):
-                dest = ch_mgr.next(current_ch) if event.key in (K_RIGHT, K_SPACE) \
-                      else ch_mgr.prev(current_ch)
-                return {"type": "switch_channel", "to": dest}
-            if event.key == K_f:
-                return {"type": "toggle_fullscreen"}
-
-            # “1” bumps us +3 ms, “2” bumps us –3 ms
-            if event.key == K_1:
-                return {"type": "adjust_offset", "delta": +0.001}
-            if event.key == K_2:
-                return {"type": "adjust_offset", "delta": -0.001}
-            if event.key == K_3:
-                return {"type": "adjust_offset", "delta": +0.100}
-            if event.key == K_4:
-                return {"type": "adjust_offset", "delta": -0.100}
-
+        # "1"/"2" shift the schedule by ±1 ms, "3"/"4" by ±100 ms
+        if key == "1":
+            return {"type": "adjust_offset", "delta": +0.001}
+        if key == "2":
+            return {"type": "adjust_offset", "delta": -0.001}
+        if key == "3":
+            return {"type": "adjust_offset", "delta": +0.100}
+        if key == "4":
+            return {"type": "adjust_offset", "delta": -0.100}
 
         return None

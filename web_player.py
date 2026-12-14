@@ -2,7 +2,7 @@
 """
 web_player.py – serve the browser player (web/) and everything it needs.
 
-The browser player follows the same rules as the local pygame player:
+The browser player follows the same rules as the local player:
   • the schedule (playlists, µs start times, REFERENCE_START_TIME) comes
     from *this* Python process via /api/schedule – one source of truth;
   • /api/time lets each browser measure its clock offset to this server;
@@ -17,7 +17,7 @@ Routes
   /api/events             Server-Sent Events: remote-control actions
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
 
-Standalone (no pygame / GStreamer needed – e.g. a VPS or the web version):
+Standalone (no local display / GStreamer needed – e.g. a VPS or the web version):
     python3 web_player.py [--port 8080] [--movies DIR] [--remote]
 --remote enables /action?cmd=… to control every connected browser (kiosk
 use).  Leave it off for public sites.

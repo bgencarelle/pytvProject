@@ -2,11 +2,11 @@
 """
 GStreamer VideoPlayer, tuned for low-end hardware.
 
-GStreamer does the heavy lifting in C on its own threads: decode, colour
-conversion, scaling *and* letter-/pillar-boxing straight to the size and
-pixel layout of the pygame display surface.  The Python main loop then only
-has to copy one finished frame into the screen – no numpy, no
-pygame.transform.scale, no per-frame Python callbacks.
+GStreamer decodes in C on its own threads and hands over frames at their
+native size, normally in the decoder's own I420 layout (no CPU colour
+conversion or scaling).  display.py uploads them as textures and the GPU
+converts, scales and letter-boxes – the same split as videoInterleaving.
+No per-frame Python callbacks.
 
 Wall-clock lock
 The pipeline runs on the system REALTIME clock (the same clock as
@@ -16,7 +16,7 @@ the whole clip – no free-running drift.  This is the same rule the browser
 player (web/player.js) applies, which is what keeps the two in sync.
 
 API
-• set_target(w, h, fmt)      output size + GStreamer raw format (e.g. "BGRx")
+• set_format(fmt)            GStreamer raw format for frames ("I420" / "RGBA")
 • open(path, offset, accurate=True, at=None)   offset is due at wall time *at*
 • poll()                     → True if a new frame arrived since last call
 • frame                      → latest frame as a Gst.Sample (or None)
@@ -51,7 +51,7 @@ def _set_if_exists(elem, prop: str, value) -> None:
 
 
 class VideoPlayer:
-    def __init__(self, width: int = 640, height: int = 480, fmt: str = "BGRx"):
+    def __init__(self, fmt: str | None = None):
         Gst.init(None)
         self.player = Gst.ElementFactory.make("playbin", "player")
 
@@ -82,32 +82,22 @@ class VideoPlayer:
         self._bus     = self.player.get_bus()
         self.path     = ""
         self.frame: Gst.Sample | None = None
-        self.width = self.height = 0
-        self.fmt = fmt
-        self.set_target(width, height, fmt)
+        self.set_format(fmt or getattr(config, "VIDEO_FORMAT", "I420"))
 
     # ── pipeline construction ─────────────────────────────────────────
     def _build_video_bin(self) -> Gst.Bin:
         """
-        [videoconvertscale] ! capsfilter ! appsink
-        (falls back to videoscale ! videoconvert on GStreamer < 1.22)
+        videoconvert ! capsfilter ! appsink
+        (videoconvert passes I420 straight through; it only works when a
+        decoder outputs something else, e.g. NV12 or 10-bit)
         """
         threads  = int(getattr(config, "GST_THREADS", 0) or os.cpu_count() or 1)
-        method   = getattr(config, "VIDEO_SCALE_METHOD", 1)   # 0 nearest, 1 bilinear
 
         vbin  = Gst.Bin.new("vbin")
-        chain = []
-        cs = Gst.ElementFactory.make("videoconvertscale", "cs")
-        if cs is not None:
-            chain.append(cs)
-        else:
-            chain += [Gst.ElementFactory.make("videoscale", "vscale"),
-                      Gst.ElementFactory.make("videoconvert", "vconv")]
-        for el in chain:
-            _set_if_exists(el, "n-threads", threads)
-            _set_if_exists(el, "method", method)
-            _set_if_exists(el, "add-borders", True)   # letterbox, keep DAR
-            _set_if_exists(el, "dither", 0)           # cheaper conversion
+        conv  = Gst.ElementFactory.make("videoconvert", "vconv")
+        _set_if_exists(conv, "n-threads", threads)
+        _set_if_exists(conv, "dither", 0)             # cheaper conversion
+        chain = [conv]
 
         self._capsf = Gst.ElementFactory.make("capsfilter", "vcaps")
         sink = Gst.ElementFactory.make("appsink", "vsink")
@@ -141,14 +131,11 @@ class VideoPlayer:
         _set_if_exists(el, "drift-tolerance", int(tol_ms * 1000))       # µs
         _set_if_exists(el, "discont-wait", 0)                           # act now
 
-    def set_target(self, width: int, height: int, fmt: str | None = None) -> None:
-        """Ask GStreamer for frames of exactly this size / raw format."""
-        self.width, self.height = int(width), int(height)
-        if fmt:
-            self.fmt = fmt
+    def set_format(self, fmt: str) -> None:
+        """Ask GStreamer for frames in this raw format, at native size."""
+        self.fmt = fmt
         self._capsf.set_property("caps", Gst.Caps.from_string(
-            f"video/x-raw,format={self.fmt},width={self.width},"
-            f"height={self.height},pixel-aspect-ratio=1/1"))
+            f"video/x-raw,format={self.fmt}"))
         self.frame = None
 
     # ── public ────────────────────────────────────────────────────────
@@ -220,10 +207,6 @@ class VideoPlayer:
             return False
         samp = self._sink.emit("try-pull-sample", 0)
         if samp is None:
-            return False
-        s = samp.get_caps().get_structure(0)
-        # Drop frames from before a size change (renegotiation in flight).
-        if s.get_int("width")[1] != self.width or s.get_int("height")[1] != self.height:
             return False
         self.frame = samp
         return True

@@ -55,6 +55,10 @@ def main() -> None:
     ap.add_argument("--switch-every", type=float, default=6.0,
                     help="seconds between channel changes (0 = never)")
     ap.add_argument("--channel", type=int, default=1, help="start channel")
+    ap.add_argument("--gl", action="store_true",
+                    help="also draw with off-screen OpenGL (EGL).  On a machine "
+                         "without a GPU that is software rendering, so CPU "
+                         "numbers then include work a real GPU would do")
     ap.add_argument("--overlay", action="store_true", help="keep info overlay on")
     ap.add_argument("--cores", type=int, default=0,
                     help="restrict to the first N CPU cores (simulate weak HW)")
@@ -92,8 +96,8 @@ def main() -> None:
     config.START_CHANNEL = a.channel
     if a.overlay:
         config.SHOW_OVERLAYS = True
+    config.HEADLESS_GL   = a.gl
 
-    import pygame
     import app as app_mod
     from events import EventManager
 
@@ -135,7 +139,14 @@ def main() -> None:
         return r
     tv.player.open = player_open
 
-    orig_flip = pygame.display.flip
+    # the frame is shown by display.present() (GL) or pygame.display.flip()
+    # (older versions) – count either
+    if hasattr(tv, "display"):
+        flip_owner, flip_name = tv.display, "present"
+    else:
+        import pygame
+        flip_owner, flip_name = pygame.display, "flip"
+    orig_flip = getattr(flip_owner, flip_name)
     def flip():
         flips[0] += 1
         orig_flip()
@@ -156,7 +167,7 @@ def main() -> None:
             have = tv.player.get_position_sec()
             if have > 0:
                 drift_ms.append((have - want) * 1000)
-    pygame.display.flip = flip
+    setattr(flip_owner, flip_name, flip)
 
     def driver():
         t0 = time.monotonic()

@@ -1,14 +1,13 @@
 """
 overlays.py
 
-Pygame overlay renderer for the fake-TV emulator.
+Overlay renderer for the fake-TV emulator (Pillow text, drawn by display.py).
 """
 
 from __future__ import annotations
 
 import os
 import time
-import pygame
 import config
 from channel_manager import PAUSE_SENTINEL
 
@@ -27,18 +26,24 @@ if not hasattr(config, "STATIC_BURST_SEC"):
 
 
 
-# ── font / surface caches ──────────────────────────────────────────────────
-# pygame.font.SysFont() searches the system font list and loads the file from
-# disk; doing that every frame is very expensive on low-end hardware.
-_FONTS: dict[int, pygame.font.Font] = {}
-_BADGES: dict[tuple, pygame.Surface] = {}
+# ── fonts ──────────────────────────────────────────────────────────────────
+# Monospace Pillow fonts, cached by size (display.get_font).  Text is drawn
+# into small images that the display keeps as textures, keyed by content, so
+# unchanged text is not re-rendered.
+from display import get_font, line_height, text_image   # noqa: E402
 
 
-def get_font(size: int) -> pygame.font.Font:
-    f = _FONTS.get(size)
-    if f is None:
-        f = _FONTS[size] = pygame.font.SysFont("monospace", size)
-    return f
+def _boxed(display, text: str, font, pt: int, color, x, y, anchor="tl"):
+    """Draw *text* on a translucent box; returns its (w, h)."""
+    key = ("box", text, pt, color)
+    make = lambda: text_image(text, font, color, BG, pad=(pt // 6, pt // 10))
+    w, h = display.measure(key, make)
+    if anchor[1] == "r":
+        x -= w
+    if anchor[0] == "b":
+        y -= h
+    display.draw_image(key, make, x, y)
+    return w, h
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -74,33 +79,24 @@ def _next_real(index: int, files: list[str]) -> int:
 
 # ── main entry point ───────────────────────────────────────────────────────
 def draw_overlay(
-    surface: pygame.Surface,
+    display,
     ch_num: int,
     ch_mgr,
     ref_time: float,
     static_elapsed: float,
     transitioning: bool,
     offset: float,
+    run_ms: int = 0,
 ) -> None:
-    sw, sh = surface.get_width(), surface.get_height()
+    sw, sh = display.size
     tiny_pt, small_pt, large_pt = _compute_font_sizes(sh)
     FT = get_font(tiny_pt)
     FS = get_font(small_pt)
     FL = get_font(large_pt)
 
-    # ── channel badge (always; cached – it only changes with the channel) ─
-    key  = (ch_num, large_pt)
-    chbg = _BADGES.get(key)
-    if chbg is None:
-        chsurf = FL.render(f"CH {ch_num:02d}", True, GREEN)
-        chbg   = pygame.Surface(
-            (chsurf.get_width() + large_pt // 3, chsurf.get_height() + large_pt // 5),
-            pygame.SRCALPHA,
-        )
-        chbg.fill(BG)
-        chbg.blit(chsurf, (large_pt // 6, large_pt // 10))
-        _BADGES[key] = chbg
-    surface.blit(chbg, (sw - chbg.get_width() - 10, 10))
+    # ── channel badge (always) ───────────────────────────────────────────
+    _, badge_h = _boxed(display, f"CH {ch_num:02d}", FL, large_pt, GREEN,
+                        sw - 10, 10, "tr")
 
     if not config.SHOW_OVERLAYS:
         return
@@ -110,35 +106,20 @@ def draw_overlay(
     effective_ref = ref_time + offset
 
     # ── wall clock ───────────────────────────────────────────────────────
-    run_ms       = pygame.time.get_ticks()
     run_m, run_s = divmod(run_ms // 1000, 60)
     off_ms       = offset * 1000.0
     clock_txt    = (
         f"{time.strftime('%H:%M:%S')}  +{run_m:02d}:{run_s:02d}  "
         f"Δ{off_ms:+.0f} ms"
     )
-    clocksurf    = FS.render(clock_txt, True, YEL)
-    clockbg      = pygame.Surface(
-        (clocksurf.get_width() + small_pt // 3, clocksurf.get_height() + small_pt // 5),
-        pygame.SRCALPHA,
-    )
-    clockbg.fill(BG)
-    clockbg.blit(clocksurf, (small_pt // 6, small_pt // 10))
-    surface.blit(clockbg, (10, 10))
+    _, clock_h = _boxed(display, clock_txt, FS, small_pt, YEL, 10, 10)
 
     # ── CPU load ─────────────────────────────────────────────────────────
     try:
         cpu_pct = os.getloadavg()[0] / os.cpu_count() * 100
     except Exception:
         cpu_pct = 0.0
-    cpusurf = FS.render(f"CPU {cpu_pct:.0f}%", True, RED)
-    cpubg   = pygame.Surface(
-        (cpusurf.get_width() + small_pt // 3, cpusurf.get_height() + small_pt // 5),
-        pygame.SRCALPHA,
-    )
-    cpubg.fill(BG)
-    cpubg.blit(cpusurf, (small_pt // 6, small_pt // 10))
-    surface.blit(cpubg, (10, 10 + clockbg.get_height() + 5))
+    _boxed(display, f"CPU {cpu_pct:.0f}%", FS, small_pt, RED, 10, 10 + clock_h + 5)
 
     # ── playlist panel ──────────────────────────────────────────────────
     lines: list[str] = []
@@ -188,17 +169,10 @@ def draw_overlay(
         )
 
     # draw the side panel
-    widest = max(FT.size(t)[0] for t in lines)
-    pbg    = pygame.Surface(
-        (widest + 20, len(lines) * (FT.get_linesize() + 2) + 10),
-        pygame.SRCALPHA,
-    )
-    pbg.fill(BG)
-    y = 5
-    for t in lines:
-        pbg.blit(FT.render(t, True, WHITE), (10, y))
-        y += FT.get_linesize() + 2
-    surface.blit(pbg, (sw - pbg.get_width() - 10, 10 + chbg.get_height() + 10))
+    key  = ("panel", tuple(lines), tiny_pt)
+    make = lambda: text_image(lines, FT, WHITE, BG, pad=(10, 5), line_gap=2)
+    pw, _ = display.measure(key, make)
+    display.draw_image(key, make, sw - pw - 10, 10 + badge_h + 10)
 
     # ── bottom-right timestamp ────────────────────────────────────────────
     if transitioning:
@@ -207,12 +181,4 @@ def draw_overlay(
         # recompute off here to pick up the latest offset immediately
         off = ch_mgr.offset(ch_num, now, effective_ref)
         ttxt = _fmt_hmsf(off, config.FPS)
-
-    tssurf = FS.render(ttxt, True, WHITE)
-    tsbg   = pygame.Surface(
-        (tssurf.get_width() + small_pt // 3, tssurf.get_height() + small_pt // 5),
-        pygame.SRCALPHA,
-    )
-    tsbg.fill(BG)
-    tsbg.blit(tssurf, (small_pt // 6, small_pt // 10))
-    surface.blit(tsbg, (sw - tsbg.get_width() - 10, sh - tsbg.get_height() - 10))
+    _boxed(display, ttxt, FS, small_pt, WHITE, sw - 10, sh - 10, "br")

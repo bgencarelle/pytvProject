@@ -13,6 +13,7 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 * **Enforcer (`app.py`)** — main loop that compares the *correct* state to the current player state each frame.  
 * **“Dumb” player (`video_player.py`)** — obeys whatever the Enforcer tells it; its PTS clock is irrelevant.  
 * **Synchronized UI (`overlays.py`)** — queries the Scheduler so overlays always show the mathematically correct time.
+* **Display (`display.py`)** — a GLFW window drawn with ModernGL, the same stack as videoInterleaving (no pygame).
 
 ---
 
@@ -34,7 +35,9 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 #### Python packages (see `requirements.txt`)
 
 ```
-pygame
+moderngl    # display: GLFW window + ModernGL, as in videoInterleaving
+glfw
+pillow      # overlay text
 numpy
 av
 psutil
@@ -46,7 +49,6 @@ psutil
 
 ```bash
 brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav pygobject3
-brew install sdl2 sdl2_image sdl2_mixer sdl2_ttf
 ```
 
 **Linux (Debian/Ubuntu)**
@@ -55,7 +57,7 @@ brew install sdl2 sdl2_image sdl2_mixer sdl2_ttf
 sudo apt install python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav
-sudo apt install libsdl2-2.0-0 libsdl2-image-2.0-0 libsdl2-mixer-2.0-0 libsdl2-ttf-2.0-0
+sudo apt install libgl1 libegl1 libgles2 fonts-dejavu-core
 ```
 
 ### 2. Bootstrap
@@ -206,6 +208,27 @@ would run schedules hours apart.
 
 ---
 
+## Display
+
+`display.py` opens a GLFW window and draws with ModernGL, as
+videoInterleaving does.  GStreamer hands over each frame at its native size
+in the decoder's own I420 layout; the GPU converts it to RGB, scales it and
+letter-boxes it (honouring non-square pixels, e.g. 4:3 SD).  Overlay and
+pause-card text is drawn with Pillow into small cached textures.
+
+* Context: desktop OpenGL 3.3 core (macOS, PCs), else OpenGL ES 3.x over
+  EGL (Raspberry Pi 4/5 and other Mesa boards).  Older GPUs that only have
+  GLES 2 (Raspberry Pi 3 and earlier) are not supported.
+* Needs a desktop session (X11 or Wayland) – e.g. Raspberry Pi OS desktop,
+  or a labwc kiosk like videoInterleaving's.  Booting to the text console
+  without any display server is not supported.
+* Fullscreen uses the monitor's current mode; the resolution is never
+  changed.  `VSYNC` (config) waits for the display refresh.
+* `VIDEO_FORMAT = "RGBA"` makes GStreamer convert colours on the CPU
+  instead, if a driver ever mis-renders I420.
+
+---
+
 ## Headless / VPS testing & benchmarks
 
 PyTV can run without a display or sound card (servers, VPS, CI):
@@ -213,6 +236,10 @@ PyTV can run without a display or sound card (servers, VPS, CI):
 ```bash
 PYTV_HEADLESS=1 bash runPytv.sh       # off-screen; control it via the web remote on :8080
 ```
+
+Headless, frames are decoded and timed but not drawn.  `PYTV_HEADLESS_GL=1`
+also draws them with an off-screen OpenGL context (EGL) to test the drawing
+code – without a GPU that is software rendering and costs CPU.
 
 `utilities/` has tools to measure performance without your real films
 (test videos need ffmpeg, which `bootstrap.sh` installs):
@@ -227,6 +254,8 @@ bash utilities/bench_compare.sh               # origin/main vs. working tree, as
 blocking time, sync drift, the error of each displayed frame against the
 schedule, and memory.  `python3 utilities/test_schedule_conformance.py`
 checks the browser and Python schedulers agree (needs `node`).
+`--gl` adds off-screen OpenGL drawing (see above: on a machine without a GPU
+its CPU cost is software rendering, which a real GPU does for free).
 `--cores N` restricts it to N cores to approximate weaker hardware; an ARM
 VPS (e.g. 2 vCPU) is the closest stand-in for a Raspberry Pi.
 

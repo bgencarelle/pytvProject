@@ -32,6 +32,11 @@ AUDIO_SYNC_TOLERANCE_MS = 2.0
 # GStreamer audio output element ("autoaudiosink", "alsasink", "pulsesink"…)
 AUDIO_SINK = "fakesink" if HEADLESS else "autoaudiosink"
 
+# Headless: also draw every frame with an off-screen OpenGL context (EGL).
+# Off by default – on a server that is software rendering on the CPU, and
+# nobody sees it.  Turn on to test the drawing code (PYTV_HEADLESS_GL=1).
+HEADLESS_GL = os.environ.get("PYTV_HEADLESS_GL", "") not in ("", "0")
+
 # Reference start time ("birth") for synchronized playback.
 # The wall-clock time below is interpreted in REFERENCE_TZ.  With None it is
 # read in *this machine's* local zone (the original behaviour) – which means
@@ -58,14 +63,15 @@ WINDOWED_SIZE = (800, 600)
 
 # ── Performance (low-end hardware) ─────────────────────────────────────────
 
-# Render at this (w, h) and let SDL upscale to the display, e.g. (1280, 720)
-# on a Raspberry Pi driving a 1080p/4K screen.  None = native resolution.
-RENDER_SIZE = None
+# Frames go to the GPU at native size; it converts, scales and letter-boxes.
+# "I420" is what decoders output (no CPU colour conversion); "RGBA" makes
+# GStreamer convert on the CPU instead.
+VIDEO_FORMAT = "I420"
 
-# GStreamer scaler: 0 = nearest (cheapest), 1 = bilinear, 2+ = higher quality
-VIDEO_SCALE_METHOD = 1
+# Wait for the display's refresh when showing a frame (no tearing)
+VSYNC = True
 
-# Threads for GStreamer colour-convert/scale (0 = one per CPU core)
+# Threads for GStreamer colour conversion when it is needed (0 = one per core)
 GST_THREADS = 0
 
 # Deinterlace interlaced sources (costly on CPU; off by default)
