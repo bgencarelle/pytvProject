@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>PyTV – channels</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #2a7de1; --warn: #c77700; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; gap: .6rem; align-items: center; padding: .6rem 1rem; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 1.05rem; margin: 0 auto 0 0; }
+  main { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+  section { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+  section h2 { font-size: .95rem; margin: 0; padding: .5rem 1rem; border-bottom: 1px solid var(--line); display: flex; gap: .5rem; align-items: center; }
+  .bar { display: flex; flex-wrap: wrap; gap: .3rem; padding: .5rem 1rem; border-bottom: 1px solid var(--line); align-items: center; }
+  .list { overflow: auto; flex: 1; }
+  .row { display: flex; align-items: center; gap: .5rem; padding: .3rem 1rem; border-bottom: 1px solid var(--line); }
+  .row .name { flex: 1; overflow-wrap: anywhere; }
+  .row.dir .name { cursor: pointer; font-weight: 600; }
+  .muted { opacity: .6; font-size: .85em; }
+  .tag { font-size: .75em; padding: 0 .35em; border-radius: .3em; border: 1px solid var(--line); white-space: nowrap; }
+  .tag.warn { color: var(--warn); border-color: var(--warn); }
+  .tag.on { color: var(--accent); border-color: var(--accent); }
+  button { font: inherit; padding: .25rem .6rem; border-radius: .35rem; border: 1px solid var(--line); background: transparent; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  .chips button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .crumbs a { cursor: pointer; text-decoration: underline; }
+  #status { padding: .4rem 1rem; border-top: 1px solid var(--line); min-height: 2em; white-space: pre-wrap; }
+  #done { display: none; padding: 3rem; text-align: center; }
+  @media (max-width: 760px) { main { grid-template-columns: 1fr; } section { border-right: 0; border-bottom: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>PyTV channels</h1>
+  <span id="dirty" class="muted"></span>
+  <button id="save">Save</button>
+  <button id="finish" class="primary">Finish &amp; close</button>
+</header>
+<main id="app">
+  <section>
+    <h2>Library</h2>
+    <div class="bar chips" id="roots"></div>
+    <div class="bar crumbs" id="crumbs"></div>
+    <div class="list" id="files"></div>
+  </section>
+  <section>
+    <h2>Channels <button id="addch" title="New channel">+ channel</button></h2>
+    <div class="bar chips" id="chans"></div>
+    <div class="bar" id="chbar"></div>
+    <div class="list" id="entries"></div>
+  </section>
+</main>
+<div id="done"><h2>Saved and closed.</h2><p>The configuration page is gone. Run <code>configure.py</code> again to change channels.</p><p id="donenotes" class="muted"></p></div>
+<div id="status"></div>
+
+<script>
+'use strict';
+// token: from the link once, then kept for this tab only and hidden from the URL bar
+const TOKEN = new URLSearchParams(location.search).get('t') || sessionStorage.getItem('pytv.t') || '';
+sessionStorage.setItem('pytv.t', TOKEN);
+history.replaceState(null, '', location.pathname);
+
+const $ = id => document.getElementById(id);
+const S = { roots: [], plan: {}, ch: null, root: 0, path: '', list: null, dirty: false };
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined
+    ? { headers: { 'X-Token': TOKEN } }
+    : { method: 'POST', headers: { 'X-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function status(msg) { $('status').textContent = msg; }
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (v !== undefined) e[k] = v;
+  }
+  e.append(...kids.filter(k => k !== null && k !== undefined));
+  return e;
+}
+const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
+const byName = (a, b) => a.name.localeCompare(b.name);
+const chNums = () => Object.keys(S.plan).map(Number).sort((a, b) => a - b);
+function markDirty(v = true) { S.dirty = v; $('dirty').textContent = v ? 'unsaved changes' : ''; }
+
+function loadState(st) {
+  S.roots = st.roots;
+  S.plan = {};
+  for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
+  if (S.ch === null || !(S.ch in S.plan)) S.ch = chNums()[0] ?? null;
+  markDirty(false);
+}
+
+// which channels already use a file (to make reuse visible)
+function usedIn(real) {
+  return chNums().filter(ch => S.plan[ch].some(e => e.real === real));
+}
+
+function renderRoots() {
+  $('roots').replaceChildren(...S.roots.map(r =>
+    el('button', { className: r.id === S.root ? 'sel' : '', title: r.path, textContent: r.label,
+                   onclick: () => browse(r.id, '') })));
+}
+function renderCrumbs() {
+  const parts = S.path ? S.path.split('/') : [];
+  const kids = [el('a', { textContent: S.roots[S.root]?.label || '', onclick: () => browse(S.root, '') })];
+  parts.forEach((p, i) => kids.push(' / ', el('a', { textContent: p, onclick: () => browse(S.root, parts.slice(0, i + 1).join('/')) })));
+  $('crumbs').replaceChildren(...kids);
+}
+function renderFiles() {
+  const L = S.list, rows = [];
+  if (!L) return;
+  const canAdd = S.ch !== null;
+  if (L.path) rows.push(el('div', { className: 'row dir' },
+    el('span', { className: 'name', textContent: '..', onclick: () => browse(S.root, L.path.split('/').slice(0, -1).join('/')) })));
+  for (const d of L.dirs) {
+    const rel = L.path ? L.path + '/' + d : d;
+    rows.push(el('div', { className: 'row dir' },
+      el('span', { className: 'name', textContent: '📁 ' + d, onclick: () => browse(S.root, rel) }),
+      el('button', { textContent: '+ all', disabled: !canAdd, title: canAdd ? `Add every video in this folder to channel ${S.ch}` : 'Pick or create a channel first',
+                     onclick: () => addFolder(rel) })));
+  }
+  for (const v of L.videos) {
+    const rel = L.path ? L.path + '/' + v.name : v.name;
+    const used = usedIn(v.real);
+    const here = used.includes(S.ch);
+    rows.push(el('div', { className: 'row' },
+      el('span', { className: 'name', textContent: v.name }),
+      v.faststart === false ? el('span', { className: 'tag warn', textContent: 'slow start', title: 'Index at the end: Safari loads it slowly. Fix: python3 utilities/faststart.py --fix' }) : null,
+      used.length ? el('span', { className: 'tag on', textContent: 'ch ' + used.join(', '), title: 'Already in these channels' }) : null,
+      el('span', { className: 'muted', textContent: fmtSize(v.size) }),
+      el('button', { textContent: here ? '✓' : '+', disabled: !canAdd || here,
+                     title: canAdd ? `Add to channel ${S.ch}` : 'Pick or create a channel first',
+                     onclick: () => addFile({ name: v.name, real: v.real, src: { root: S.root, rel } }) })));
+  }
+  if (!rows.length) rows.push(el('div', { className: 'row muted', textContent: 'No folders or videos here.' }));
+  $('files').replaceChildren(...rows);
+}
+function renderChannels() {
+  $('chans').replaceChildren(...chNums().map(ch =>
+    el('button', { className: ch === S.ch ? 'sel' : '', textContent: ch + ` (${S.plan[ch].length})`,
+                   onclick: () => { S.ch = ch; render(); } })));
+  if (S.ch === null) {
+    $('chbar').replaceChildren(el('span', { className: 'muted', textContent: 'No channels yet – press “+ channel”.' }));
+    $('entries').replaceChildren();
+    return;
+  }
+  const items = [...S.plan[S.ch]].sort(byName);
+  $('chbar').replaceChildren(
+    el('strong', { textContent: `Channel ${S.ch}` }),
+    el('span', { className: 'muted', textContent: ' – plays in this (alphabetical) order ' }),
+    el('button', { textContent: 'Remove channel', onclick: removeChannel }));
+  $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
+    el('span', { className: 'name', textContent: e.name }),
+    e.kind === 'file' ? el('span', { className: 'tag', textContent: 'stored here', title: 'A real file in the channel folder – it is never deleted. Move it yourself to take it out.' }) : null,
+    e.kind === 'broken' ? el('span', { className: 'tag warn', textContent: 'missing', title: 'The library file is gone' }) : null,
+    !e.keep ? el('span', { className: 'tag on', textContent: 'new' }) : null,
+    el('button', { textContent: '✕', disabled: e.kind === 'file', title: e.kind === 'file' ? 'Real file – move it yourself' : 'Remove from this channel',
+                   onclick: () => { S.plan[S.ch] = S.plan[S.ch].filter(x => x !== e); markDirty(); render(); } })))
+    : [el('div', { className: 'row muted', textContent: 'Empty – add videos from the library.' })]));
+}
+function render() { renderRoots(); renderCrumbs(); renderFiles(); renderChannels(); }
+
+async function browse(root, path) {
+  try {
+    S.list = await api(`/api/list?root=${root}&path=${encodeURIComponent(path)}`);
+    S.root = root; S.path = S.list.path; render();
+  } catch (e) { status('⚠ ' + e.message); }
+}
+function addFile(f) {
+  if (S.ch === null || S.plan[S.ch].some(e => e.real === f.real)) return 0;
+  S.plan[S.ch].push({ ...f, kind: 'link', keep: false });
+  markDirty(); render(); return 1;
+}
+async function addFolder(rel) {
+  try {
+    const L = await api(`/api/list?root=${S.root}&path=${encodeURIComponent(rel)}`);
+    let n = 0;
+    for (const v of L.videos) n += addFile({ name: v.name, real: v.real, src: { root: S.root, rel: rel + '/' + v.name } });
+    status(`Added ${n} video(s) from ${rel} to channel ${S.ch}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
+  } catch (e) { status('⚠ ' + e.message); }
+}
+function removeChannel() {
+  const real = S.plan[S.ch].filter(e => e.kind === 'file').length;
+  if (!confirm(`Remove channel ${S.ch}?` + (real ? `\n${real} real file(s) stored in its folder stay where they are.` : ''))) return;
+  S.plan[S.ch] = S.plan[S.ch].filter(e => e.kind === 'file');
+  if (!S.plan[S.ch].length) delete S.plan[S.ch];
+  S.ch = chNums()[0] ?? null; markDirty(); render();
+}
+$('addch').onclick = () => {
+  const next = chNums().length ? Math.max(...chNums()) + 1 : 1;
+  const v = prompt('Channel number', next);
+  if (v === null) return;
+  const n = parseInt(v, 10);
+  if (!(n >= 0 && n <= 999)) return status('⚠ Channel numbers go from 0 to 999');
+  if (!(n in S.plan)) S.plan[n] = [];
+  S.ch = n; markDirty(); render();
+};
+
+function planBody() {
+  const channels = {};
+  for (const ch of chNums()) {
+    channels[ch] = S.plan[ch].map(e => e.keep ? { keep: e.name } : { root: e.src.root, rel: e.src.rel });
+  }
+  return { channels };
+}
+async function save(finish) {
+  if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;
+  $('save').disabled = $('finish').disabled = true;
+  status(finish ? 'Saving and closing…' : 'Saving (rebuilding playlists)…');
+  try {
+    const r = await api(finish ? '/api/finish' : '/api/save', planBody());
+    if (finish) {
+      $('app').style.display = 'none'; document.querySelector('header').style.display = 'none';
+      $('done').style.display = 'block';
+      $('donenotes').textContent = r.notes.join('\n');
+      sessionStorage.removeItem('pytv.t');
+      status('Restart the player to use the new channels (sudo systemctl restart pytv-web on the server).');
+      return;
+    }
+    loadState(r.state); render();
+    status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : '') + '\nRestart the player to use the new channels.');
+  } catch (e) { status('⚠ ' + e.message); }
+  $('save').disabled = $('finish').disabled = false;
+}
+$('save').onclick = () => save(false);
+$('finish').onclick = () => save(true);
+addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
+
+(async () => {
+  try {
+    loadState(await api('/api/state'));
+    await browse(0, '');
+  } catch (e) {
+    status('⚠ ' + e.message);
+  }
+})();
+</script>
+</body>
+</html>

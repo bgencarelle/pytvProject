@@ -539,5 +539,7 @@ if [ "$USE_NGINX" = true ]; then
 else
     echo "   player:   http://<this server's IP>:$PORT/"
 fi
+echo "   channels: .venv/bin/python configure.py  (as $RUN_USER; open its link through"
+echo "             ssh -L 8190:127.0.0.1:8190 $RUN_USER@<server>), then restart the service"
 echo "   clock:    chronyc tracking   (System time should be well under 1 ms)"
 echo "================================================================"

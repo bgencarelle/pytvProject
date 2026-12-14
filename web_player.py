@@ -28,6 +28,7 @@ web_remote.py on the same port.
 from __future__ import annotations
 
 import argparse
+import email.utils
 import http.server
 import json
 import mimetypes
@@ -165,10 +166,26 @@ def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
         h.send_error(404, "Not found")
         return True
     with f:
-        size = os.fstat(f.fileno()).st_size
+        st = os.fstat(f.fileno())
+        size = st.st_size
+        # validators: let browsers (Safari above all, which refetches a lot)
+        # reuse what they already have instead of downloading clips again
+        etag = f'"{size:x}-{st.st_mtime_ns:x}"'
+        last_mod = email.utils.formatdate(st.st_mtime, usegmt=True)
+        cache_ctl = "public, max-age=3600" if cache else "no-cache"
+        if _not_modified(h, etag, st.st_mtime):
+            h.send_response(304)
+            h.send_header("ETag", etag)
+            h.send_header("Last-Modified", last_mod)
+            h.send_header("Cache-Control", cache_ctl)
+            h.end_headers()
+            return True
         start, end = 0, size - 1
         rng = h.headers.get("Range", "")
         partial = rng.startswith("bytes=") and "," not in rng
+        if_range = h.headers.get("If-Range")
+        if partial and if_range and if_range.strip() not in (etag, last_mod):
+            partial = False                        # changed: send it whole
         if partial:
             a, _, b = rng[6:].strip().partition("-")
             try:
@@ -193,7 +210,9 @@ def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
         h.send_header("Content-Length", str(end - start + 1))
         if partial:
             h.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        h.send_header("Cache-Control", "max-age=3600" if cache else "no-cache")
+        h.send_header("ETag", etag)
+        h.send_header("Last-Modified", last_mod)
+        h.send_header("Cache-Control", cache_ctl)
         h.end_headers()
         if head:
             return True
@@ -209,6 +228,21 @@ def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
         except (BrokenPipeError, ConnectionResetError):
             pass                                   # browser cancelled/seeked
     return True
+
+
+def _not_modified(h, etag: str, mtime: float) -> bool:
+    """Conditional GET: does the browser's copy still match?"""
+    inm = h.headers.get("If-None-Match")
+    if inm is not None:
+        tags = [t.strip() for t in inm.split(",")]
+        return "*" in tags or etag in tags or f"W/{etag}" in tags
+    ims = h.headers.get("If-Modified-Since")
+    if ims:
+        try:
+            return int(mtime) <= email.utils.parsedate_to_datetime(ims).timestamp()
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return False
 
 
 def _events(h) -> bool:

@@ -42,7 +42,10 @@ UHD = {4: [("testsrc2", "3840x2160", 30, "", 880)]}
 
 
 def _ffmpeg(args: list[str]) -> None:
-    cmd = ["ffmpeg", "-loglevel", "error", "-y", *args]
+    # +faststart: index (moov) before the data, so browsers – Safari above
+    # all – can start playing and seek without first fetching the file's end
+    cmd = ["ffmpeg", "-loglevel", "error", "-y", *args[:-1],
+           "-movflags", "+faststart", args[-1]]
     print("  $", " ".join(cmd[3:]))
     subprocess.run(cmd, check=True)
 

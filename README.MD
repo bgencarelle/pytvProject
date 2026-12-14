@@ -68,6 +68,39 @@ bash bootstrap.sh
 
 Creates `movies/` with example channel folders; add your video files to `movies/chan_*`.
 
+#### Choosing channels in a web page (optional)
+
+```bash
+.venv/bin/python configure.py                          # library = movies/
+.venv/bin/python configure.py --library ~/Videos       # more folders to pick from
+```
+
+It prints a one-time link.  Browse the library, add files or whole folders
+to channels – **the same file can be in any number of channels** – then
+press **Finish & close**: changes are saved, playlists rebuilt, and the
+page shuts down (the program exits; nothing keeps listening).  Run it again
+to change channels.  It closes itself after 30 idle minutes too.
+
+* Channels stay `movies/chan_NN` folders; an added video is a link
+  (symlink) to the library file, so nothing is copied and both players work
+  as before.  Files really stored in a channel folder are shown but never
+  deleted or moved.  Order within a channel is alphabetical, as before.
+* Links to files inside `movies/` are relative, so copying the whole folder
+  (`rsync -a movies/ pi:pytvProject/movies/`) keeps them working on another
+  machine.  Files from a `--library` outside `movies/` are linked by
+  absolute path – the other machine needs them at the same path.
+* It listens on 127.0.0.1 and every request needs the link's token.  On a
+  server, tunnel it: `ssh -L 8190:127.0.0.1:8190 you@server`, then open the
+  link on your computer.  Afterwards restart the player
+  (`sudo systemctl restart pytv-web` on the server).
+* Videos marked **slow start** keep their index at the end of the file;
+  Safari then loads them slowly.  Fix them losslessly (no re-encode):
+
+```bash
+.venv/bin/python utilities/faststart.py               # list them
+.venv/bin/python utilities/faststart.py --fix         # rewrite them, index first
+```
+
 ### 3. Configure
 
 Edit `config.py` to set your birth time:
