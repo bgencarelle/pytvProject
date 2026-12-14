@@ -50,28 +50,48 @@ mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("video/x-matroska", ".mkv")
 mimetypes.add_type("video/quicktime", ".mov")
 mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("image/webp", ".webp")
 
 
 # ── schedule export ───────────────────────────────────────────────────────
-def schedule_json(ch_mgr: ChannelManager) -> dict:
-    """Everything the browser needs to apply the scheduling rule itself."""
+HIDDEN_KEY = "-1"     # schedule key of a hidden channel (never in up/down)
+
+
+def _chan_json(chan, media_prefix: str) -> dict:
+    files, names = [], []
+    for fp in chan.files:
+        if fp == PAUSE_SENTINEL:
+            files.append(None)
+            names.append(None)
+        else:
+            name = os.path.basename(fp)
+            files.append(f"{media_prefix}/{urllib.parse.quote(name)}")
+            # shown on cards: the video's own name, not a link's sort prefix
+            names.append(os.path.basename(os.path.realpath(fp)))
+    return {
+        "files": files, "names": names,
+        "durations_us": chan.durations_us,
+        "start_us": chan.start_us,
+        "total_us": chan.total_us,
+        "up_next": chan.up_next,
+        "card": (f"{media_prefix}/{urllib.parse.quote(os.path.basename(chan.card))}"
+                 if chan.card else None),
+    }
+
+
+def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
+    """Everything the browser needs to apply the scheduling rule itself.
+
+    Hidden channels are left out unless *hidden* names one (a direct link,
+    /player?ch=<name>); then only that one is added, flagged "hidden"."""
     chans = {}
     for ch, chan in sorted(ch_mgr.channels.items()):
-        files, names = [], []
-        for fp in chan.files:
-            if fp == PAUSE_SENTINEL:
-                files.append(None)
-                names.append(None)
-            else:
-                name = os.path.basename(fp)
-                files.append(f"/media/{ch}/{urllib.parse.quote(name)}")
-                names.append(name)
-        chans[str(ch)] = {
-            "files": files, "names": names,
-            "durations_us": chan.durations_us,
-            "start_us": chan.start_us,
-            "total_us": chan.total_us,
-        }
+        chans[str(ch)] = _chan_json(chan, f"/media/{ch}")
+    found = ch_mgr.find_hidden(hidden) if hidden else None
+    if found:
+        name, chan = found
+        chans[HIDDEN_KEY] = dict(_chan_json(chan, f"/media/~{name}"),
+                                 hidden=True, label=name)
     return {
         "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
         "reference_tz": getattr(config, "REFERENCE_TZ", None),
@@ -125,7 +145,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         name = os.path.basename(path[5:])
         return _file(h, os.path.join(WEB_DIR, name), head)
     if path == "/api/schedule":
-        return _json(h, schedule_json(ch_mgr))
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+        return _json(h, schedule_json(ch_mgr, q.get("hidden", [""])[0]))
     if path == "/api/time":
         if "sync" in urllib.parse.urlparse(h.path).query:
             return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()})
@@ -134,14 +155,18 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _events(h)
     if path.startswith("/media/"):
         parts = path.split("/", 3)                # '', media, ch, name
+        chan = None
         if len(parts) == 4 and parts[2].isdigit():
             chan = ch_mgr.channels.get(int(parts[2]))
+        elif len(parts) == 4 and parts[2].startswith("~"):
+            found = ch_mgr.find_hidden(urllib.parse.unquote(parts[2][1:]))
+            chan = found[1] if found else None
+        if chan:
             name = urllib.parse.unquote(parts[3])
-            if chan:
-                # only files that are in the playlist – no path traversal
-                for fp in chan.files:
-                    if fp != PAUSE_SENTINEL and os.path.basename(fp) == name:
-                        return _file(h, fp, head, cache=True)
+            # only the playlist's files and the card – no path traversal
+            for fp in chan.files + ([chan.card] if chan.card else []):
+                if fp != PAUSE_SENTINEL and os.path.basename(fp) == name:
+                    return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True
     return False

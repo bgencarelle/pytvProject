@@ -21,6 +21,21 @@ How channels are stored – nothing new for the players to learn:
 
 Order within a channel is alphabetical, as before.
 
+Per channel the page also sets whether pause cards show "Just played /
+Coming up next", and a card image shown during the pause (stored as
+channel.json plus a card.<ext> link in the channel folder).  The pause
+stays 3 s, so the schedule – and sync – is unchanged.  The static between
+channels is the same for every channel (movies/static_video.mp4).
+
+Hidden channels (movies/hidden/<name>/) work the same way but are left out
+of channel up/down: the browser player opens one only by its link,
+/player?ch=<name>.  Their names are edited in the page.
+
+"Make channels from these folders" builds channels from a folder of
+sub-folders in one go – e.g. interviews kept as one folder per question:
+one channel with every video in question order, one in interviewee order,
+and a hidden channel per interviewee; every video is still stored once.
+
 Safety:
   * listens on 127.0.0.1 by default.  On a server, reach it through SSH:
         ssh -L 8190:127.0.0.1:8190 you@server
@@ -48,6 +63,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "utilities"))
 
 import config                                       # noqa: E402
+from channel_manager import (HIDDEN_DIR, HIDDEN_RE,  # noqa: E402
+                             SETTINGS_FILE, CARD_RE)
 from faststart import is_faststart                  # noqa: E402
 
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
@@ -92,6 +109,13 @@ class Library:
                 return {"root": i, "rel": os.path.relpath(real, r)}
         return None
 
+    def hidden_dirs(self) -> dict[str, str]:
+        d = os.path.join(self.movies, HIDDEN_DIR)
+        if not os.path.isdir(d):
+            return {}
+        return {e.name: e.path for e in os.scandir(d)
+                if HIDDEN_RE.match(e.name) and e.is_dir(follow_symlinks=False)}
+
     def chan_dirs(self) -> dict[int, str]:
         out = {}
         for ent in os.scandir(self.movies):
@@ -108,35 +132,126 @@ def _videos(d: str):
 
 
 # ── state / listing ────────────────────────────────────────────────────────
+def _items(lib: Library, d: str) -> list[dict]:
+    items = []
+    for name, fp in _videos(d):
+        link = os.path.islink(fp)
+        real = os.path.realpath(fp)
+        ok = os.path.isfile(real)
+        items.append({
+            "name": name,
+            "kind": ("link" if ok else "broken") if link else "file",
+            "real": real,
+            "src": lib.locate(real),
+        })
+    return items
+
+
 def state(lib: Library) -> dict:
-    chans = {}
-    for ch, d in sorted(lib.chan_dirs().items()):
-        items = []
-        for name, fp in _videos(d):
-            link = os.path.islink(fp)
-            real = os.path.realpath(fp)
-            ok = os.path.isfile(real)
-            items.append({
-                "name": name,
-                "kind": ("link" if ok else "broken") if link else "file",
-                "real": real,
-                "src": lib.locate(real),
-            })
-        chans[str(ch)] = items
     return {
         "movies": lib.movies,
         "roots": [{"id": i, "path": r,
                    "label": "movies" if i == 0 else os.path.basename(r) or r}
                   for i, r in enumerate(lib.roots)],
-        "channels": chans,
+        "channels": {str(ch): _items(lib, d)
+                     for ch, d in sorted(lib.chan_dirs().items())},
+        "hidden": {name: _items(lib, d)
+                   for name, d in sorted(lib.hidden_dirs().items())},
+        "settings": {**{str(ch): _settings(lib, d)
+                        for ch, d in lib.chan_dirs().items()},
+                     **{"~" + name: _settings(lib, d)
+                        for name, d in lib.hidden_dirs().items()}},
     }
+
+
+def _settings(lib: Library, d: str) -> dict:
+    """A channel folder's channel.json, with its card resolved."""
+    try:
+        with open(os.path.join(d, SETTINGS_FILE), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    card = None
+    name = st.get("card")
+    if isinstance(name, str) and CARD_RE.search(name):
+        fp = os.path.join(d, os.path.basename(name))
+        real = os.path.realpath(fp)
+        if os.path.isfile(real):
+            card = {"name": os.path.basename(name), "real": real,
+                    "src": lib.locate(real)}
+    return {"up_next": bool(st.get("up_next", True)), "card": card}
+
+
+def _write_settings(lib: Library, d: str, st: dict) -> None:
+    """Write channel.json and the card link for folder *d*.
+
+    st = {"up_next": bool, "card": None | {"keep": name} | {"root", "rel"}}"""
+    old = _settings(lib, d)
+    card = st.get("card")
+    name = None
+    if card and "keep" in card:
+        name = old["card"]["name"] if old["card"] else None
+    elif card:
+        real = lib.resolve(int(card["root"]), str(card["rel"]))
+        if not (os.path.isfile(real) and CARD_RE.search(real)):
+            raise ValueError(f"not a card image: {card['rel']}")
+        name = "card" + os.path.splitext(real)[1].lower()
+    # drop the old card link if it is replaced or removed (real files stay)
+    if old["card"] and old["card"]["name"] != name or card and "keep" not in card:
+        fp = os.path.join(d, old["card"]["name"]) if old["card"] else None
+        if fp and os.path.islink(fp):
+            os.remove(fp)
+    if card and "keep" not in card:
+        fp = os.path.join(d, name)
+        if os.path.lexists(fp):
+            if not os.path.islink(fp):
+                raise ValueError(f"{fp} is a real file – move it first")
+            os.remove(fp)
+        os.symlink(_link_target(lib, real, d), fp)
+    up_next = bool(st.get("up_next", True))
+    sf = os.path.join(d, SETTINGS_FILE)
+    if up_next and not name:
+        if os.path.isfile(sf):
+            os.remove(sf)                          # defaults: no file needed
+        return
+    data = {"up_next": up_next}
+    if name:
+        data["card"] = name
+    with open(sf, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+
+
+def _video_info(name: str, real: str) -> dict:
+    return {"name": name, "real": real, "size": os.path.getsize(real),
+            "faststart": is_faststart(real)}
+
+
+def tree(lib: Library, root: int, rel: str) -> dict:
+    """The videos in each sub-folder of a folder (one level), for grouping."""
+    d = lib.resolve(root, rel)
+    folders = []
+    for ent in sorted(os.scandir(d), key=lambda e: e.name.lower()):
+        real_dir = os.path.realpath(ent.path)
+        if ent.name.startswith(".") or not os.path.isdir(real_dir) \
+                or not lib.allowed(real_dir):
+            continue
+        vids = []
+        for name in sorted(os.listdir(real_dir), key=str.lower):
+            real = os.path.realpath(os.path.join(real_dir, name))
+            if (VIDEO_RE.search(name) and not name.startswith(".")
+                    and os.path.isfile(real) and lib.allowed(real)):
+                vids.append(_video_info(name, real))
+        if vids:
+            folders.append({"name": ent.name, "videos": vids})
+    rel = os.path.relpath(d, lib.roots[root])
+    return {"root": root, "path": "" if rel == "." else rel, "folders": folders}
 
 
 def listing(lib: Library, root: int, rel: str) -> dict:
     d = lib.resolve(root, rel)
     if not os.path.isdir(d):
         raise ValueError("not a folder")
-    dirs, vids = [], []
+    dirs, vids, imgs = [], [], []
     for ent in sorted(os.scandir(d), key=lambda e: e.name.lower()):
         if ent.name.startswith("."):
             continue
@@ -146,12 +261,13 @@ def listing(lib: Library, root: int, rel: str) -> dict:
         if os.path.isdir(real):
             dirs.append(ent.name)
         elif VIDEO_RE.search(ent.name) and os.path.isfile(real):
-            vids.append({"name": ent.name, "real": real,
-                         "size": os.path.getsize(real),
-                         "faststart": is_faststart(real)})
+            vids.append(_video_info(ent.name, real))
+        elif CARD_RE.search(ent.name) and os.path.isfile(real):
+            imgs.append({"name": ent.name, "real": real,
+                         "size": os.path.getsize(real)})
     rel = os.path.relpath(d, lib.roots[root])
     return {"root": root, "path": "" if rel == "." else rel,
-            "dirs": dirs, "videos": vids}
+            "dirs": dirs, "videos": vids, "images": imgs}
 
 
 # ── applying a plan ────────────────────────────────────────────────────────
@@ -161,64 +277,122 @@ def _link_target(lib: Library, real: str, chan_dir: str) -> str:
     return real
 
 
+def _link_name(name: str, real: str) -> str:
+    """A safe link name that keeps the library file's extension."""
+    name = name.replace("/", "-").replace("\\", "-").strip().lstrip(".")
+    stem = os.path.splitext(name)[0] if VIDEO_RE.search(name) else name
+    stem = stem[:200] or "video"
+    return stem + os.path.splitext(real)[1]
+
+
+def _apply_one(lib: Library, label: str, d: str, entries: list,
+               notes: list, settings: dict | None = None) -> None:
+    """Make folder *d* hold exactly *entries* (links); real files stay."""
+    keep = {e["keep"] for e in entries if "keep" in e}
+    add, names = [], {}
+    for e in entries:
+        if "keep" in e:
+            continue
+        real = lib.resolve(int(e["root"]), str(e["rel"]))
+        if not (os.path.isfile(real) and VIDEO_RE.search(real)):
+            raise ValueError(f"not a video: {e['rel']}")
+        add.append(real)
+        if e.get("name"):
+            names[real] = _link_name(str(e["name"]), real)
+
+    have = {}                                      # real path → name
+    if os.path.isdir(d):
+        for name, fp in _videos(d):
+            real = os.path.realpath(fp)
+            if not os.path.islink(fp):
+                have[real] = name
+                if name not in keep:
+                    notes.append(f"{label}: {name} is a real file in the "
+                                 "folder – left in place")
+            elif name in keep or (real in add and real not in have
+                                  and names.get(real, name) == name):
+                have[real] = name
+            else:
+                os.remove(fp)                      # only ever links
+
+    new = [r for r in dict.fromkeys(add) if r not in have]
+    if new:
+        os.makedirs(d, exist_ok=True)
+    for real in new:
+        base, ext = os.path.splitext(names.get(real) or os.path.basename(real))
+        name, n = base + ext, 2
+        while os.path.lexists(os.path.join(d, name)):
+            name, n = f"{base} ({n}){ext}", n + 1
+        os.symlink(_link_target(lib, real, d), os.path.join(d, name))
+
+    if os.path.isdir(d) and any(True for _ in _videos(d)):
+        if settings is not None:
+            _write_settings(lib, d, settings)
+    elif os.path.isdir(d):
+        # no videos left: remove what this tool wrote (playlist, settings,
+        # card link) and the folder, if nothing else is in it
+        for f in ("playlist.json", SETTINGS_FILE):
+            if os.path.isfile(os.path.join(d, f)):
+                os.remove(os.path.join(d, f))
+        for name in os.listdir(d):
+            fp = os.path.join(d, name)
+            if CARD_RE.search(name) and os.path.islink(fp):
+                os.remove(fp)
+        try:
+            os.rmdir(d)
+            notes.append(f"{label}: removed (empty)")
+        except OSError:
+            notes.append(f"{label}: no videos left; folder kept "
+                         "(it holds other files)")
+
+
 def apply(lib: Library, plan: dict) -> list[str]:
-    """plan = {"<ch>": [{"keep": name} | {"root": i, "rel": path}, …]}"""
-    notes = []
+    """plan = {"channels": {"<n>": entries}, "hidden": {"<name>": entries},
+               "renames": {"<old hidden name>": "<new>"},
+               "settings": {"<n>" | "~<name>": {"up_next": bool,
+                            "card": None | {"keep": 1} | {"root", "rel"}}}}
+    entries = [{"keep": name} | {"root": i, "rel": path[, "name": n]}, …]
+
+    "name" sets the link's file name (it decides the order in the channel);
+    without it the library file's own name is used."""
+    notes: list[str] = []
     want: dict[int, list] = {}
-    for k, entries in plan.items():
+    for k, entries in plan.get("channels", {}).items():
         ch = int(k)
         if not (0 <= ch <= MAX_CHANNEL):
             raise ValueError(f"channel {ch} out of range")
         want[ch] = entries
+    hidden_want = plan.get("hidden", {})
+    for name in list(hidden_want) + list(plan.get("renames", {}).values()):
+        if not HIDDEN_RE.match(name):
+            raise ValueError(f"hidden channel name {name!r}: use letters, "
+                             "digits, - and _ (up to 40)")
 
+    # renames of hidden channels first (the folder keeps its links)
+    hroot = os.path.join(lib.movies, HIDDEN_DIR)
+    for old, new in plan.get("renames", {}).items():
+        src, dst = os.path.join(hroot, old), os.path.join(hroot, new)
+        if old != new and HIDDEN_RE.match(old) and os.path.isdir(src):
+            if os.path.lexists(dst) and old.lower() != new.lower():
+                raise ValueError(f"hidden channel {new} already exists")
+            tmp = src + ".renaming"
+            os.rename(src, tmp)                    # also works for a case change
+            os.rename(tmp, dst)
+            notes.append(f"hidden {old}: renamed to {new}")
+
+    settings = plan.get("settings", {})
     dirs = lib.chan_dirs()
     for ch in sorted(set(dirs) | set(want)):
-        entries = want.get(ch, [])
-        d = dirs.get(ch) or os.path.join(lib.movies, f"chan_{ch:02d}")
-        keep = {e["keep"] for e in entries if "keep" in e}
-        add = []
-        for e in entries:
-            if "keep" in e:
-                continue
-            real = lib.resolve(int(e["root"]), str(e["rel"]))
-            if not (os.path.isfile(real) and VIDEO_RE.search(real)):
-                raise ValueError(f"not a video: {e['rel']}")
-            add.append(real)
-
-        have = {}                                  # real path → name
-        if os.path.isdir(d):
-            for name, fp in _videos(d):
-                real = os.path.realpath(fp)
-                if not os.path.islink(fp):
-                    have[real] = name
-                    if name not in keep:
-                        notes.append(f"channel {ch}: {name} is a real file "
-                                     "in the folder – left in place")
-                elif name in keep or real in add and real not in have:
-                    have[real] = name
-                else:
-                    os.remove(fp)                  # only ever links
-
-        new = [r for r in dict.fromkeys(add) if r not in have]
-        if new:
-            os.makedirs(d, exist_ok=True)
-        for real in new:
-            base, ext = os.path.splitext(os.path.basename(real))
-            name, n = base + ext, 2
-            while os.path.lexists(os.path.join(d, name)):
-                name, n = f"{base} ({n}){ext}", n + 1
-            os.symlink(_link_target(lib, real, d), os.path.join(d, name))
-
-        if os.path.isdir(d) and not any(True for _ in _videos(d)):
-            pl = os.path.join(d, "playlist.json")
-            if os.path.isfile(pl):
-                os.remove(pl)
-            try:
-                os.rmdir(d)
-                notes.append(f"channel {ch}: removed (empty)")
-            except OSError:
-                notes.append(f"channel {ch}: no videos left; folder kept "
-                             "(it holds other files)")
+        _apply_one(lib, f"channel {ch}",
+                   dirs.get(ch) or os.path.join(lib.movies, f"chan_{ch:02d}"),
+                   want.get(ch, []), notes, settings.get(str(ch)))
+    hdirs = lib.hidden_dirs()
+    for name in sorted(set(hdirs) | set(hidden_want)):
+        _apply_one(lib, f"hidden {name}", hdirs.get(name) or
+                   os.path.join(hroot, name), hidden_want.get(name, []), notes,
+                   settings.get("~" + name))
+    if os.path.isdir(hroot) and not os.listdir(hroot):
+        os.rmdir(hroot)
 
     from playlist_builder import build_all_playlists
     build_all_playlists(lib.movies)
@@ -287,6 +461,11 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                                           ctype="text/html; charset=utf-8")
                 if u.path == "/api/state":
                     return self._send(200, state(lib))
+                if u.path == "/api/tree":
+                    q = urllib.parse.parse_qs(u.query)
+                    return self._send(200, tree(
+                        lib, int(q.get("root", ["0"])[0]),
+                        q.get("path", [""])[0]))
                 if u.path == "/api/list":
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, listing(
@@ -308,7 +487,7 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                 n = int(self.headers.get("Content-Length", "0"))
                 plan = json.loads(self.rfile.read(min(n, 4 << 20)) or b"{}")
                 with lock:
-                    notes = apply(lib, plan.get("channels", {}))
+                    notes = apply(lib, plan)
                     st = state(lib)
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return self._send(400, {"error": str(e)})

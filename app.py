@@ -45,16 +45,44 @@ def _pause_card_key(ch_mgr: ChannelManager, ch: int, ref_time: float):
     return (ch, bisect.bisect_right(chan.start_us, rel_us) - 1)
 
 
+def _card_image(fp: str, w: int, h: int):
+    """The card image scaled to fit the screen (aspect kept), as RGBA."""
+    from PIL import Image
+    try:
+        img = Image.open(fp)
+        img.load()
+    except Exception:                              # unreadable: no card
+        return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+    img = img.convert("RGBA")
+    s = min(w / img.width, h / img.height)
+    return img.resize((max(1, round(img.width * s)), max(1, round(img.height * s))),
+                      Image.LANCZOS)
+
+
 def _draw_pause_card(display: Display,
                      ch_mgr: ChannelManager,
                      ch: int,
                      ref_time: float) -> None:
-    """Full-screen black with centred green programme titles."""
+    """Full-screen black (or the channel's card image) with centred green
+    programme titles (unless the channel turned them off)."""
     w, h = display.size
     display.begin()
 
     chan = ch_mgr.channels.get(ch)
     if not chan or not chan.total_us:
+        return
+
+    if chan.card:
+        try:
+            mtime = os.path.getmtime(chan.card)
+        except OSError:
+            mtime = None
+        if mtime is not None:
+            ckey = ("card", chan.card, mtime, w, h)
+            cw, chh = display.measure(ckey, lambda: _card_image(chan.card, w, h))
+            display.draw_image(ckey, lambda: _card_image(chan.card, w, h),
+                               (w - cw) // 2, (h - chh) // 2)
+    if not chan.up_next:
         return
 
     rel_us = int((time.time() - ref_time) * 1_000_000) % chan.total_us
@@ -66,19 +94,20 @@ def _draw_pause_card(display: Display,
     prev = (idx - 1) % n
     while files[prev] == PAUSE_SENTINEL:
         prev = (prev - 1) % n
-    prev_fn = os.path.basename(files[prev])
+    prev_fn = os.path.basename(os.path.realpath(files[prev]))   # link → own name
 
     # next real clip
     nxt = (idx + 1) % n
     while files[nxt] == PAUSE_SENTINEL:
         nxt = (nxt + 1) % n
-    next_fn = os.path.basename(files[nxt])
+    next_fn = os.path.basename(os.path.realpath(files[nxt]))
 
     size  = h // 24
     lines = ["Just played:", prev_fn, "", "Coming up next:", next_fn]
-    key   = ("pause", tuple(lines), size)
+    bg    = (0, 0, 0, 170) if chan.card else (0, 0, 0, 0)   # legible on a card
+    key   = ("pause", tuple(lines), size, bg)
     make  = lambda: text_image(lines, get_font(size), (0, 255, 0),
-                               (0, 0, 0, 0), center=True)
+                               bg, pad=(size // 2, size // 3), center=True)
     tw, th = display.measure(key, make)
     display.draw_image(key, make, (w - tw) // 2, (h - th) // 2)
 

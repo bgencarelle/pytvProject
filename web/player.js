@@ -131,7 +131,11 @@ window.pytvLocate = locate;
 
 const effRef = () => S.sched.ref + S.timeOffset;
 const chanOf = (ch) => S.sched.channels[String(ch)];
-const chanList = () => Object.keys(S.sched.channels).map(Number).sort((a, b) => a - b);
+// channel up/down cycles through the numbered channels only; a hidden one
+// (opened by its link, /player?ch=<name>) is never in the cycle
+const chanList = () => Object.keys(S.sched.channels)
+  .filter((k) => !S.sched.channels[k].hidden).map(Number).sort((a, b) => a - b);
+const chanLabel = (ch) => chanOf(ch)?.label || String(ch).padStart(2, '0');
 
 function nextReal(chan, idx, step) {
   const n = chan.files.length;
@@ -461,7 +465,15 @@ function showPause(chan, idx) {
     el.dataset.key = k;
     const prev = chan.names[nextReal(chan, idx, -1)];
     const next = chan.names[nextReal(chan, idx, +1)];
-    el.textContent = `Just played:\n${prev}\n\nComing up next:\n${next}`;
+    // per channel: a card image, and/or the "coming up next" titles
+    el.style.backgroundImage = chan.card ? `url("${chan.card}")` : '';
+    el.classList.toggle('img', !!chan.card);
+    el.replaceChildren();
+    if (chan.up_next !== false) {
+      const t = document.createElement('span');
+      t.textContent = `Just played:\n${prev}\n\nComing up next:\n${next}`;
+      el.append(t);
+    }
   }
   el.classList.add('on');
 }
@@ -490,14 +502,14 @@ window.pytvStats = errStats;
 function drawOverlays(t) {
   const ch = S.phase === 'static' ? S.nextCh : S.ch;
   const badge = $('badge');
-  badge.textContent = `CH ${String(ch).padStart(2, '0')}`;
+  badge.textContent = `CH ${chanLabel(ch)}`;
   badge.classList.toggle('on', S.info || t < S.overlayUntil);
 
   const info = $('info');
   info.classList.toggle('on', S.info);
   if (!S.info) return;
   const chan = chanOf(ch);
-  const lines = [`Channel ${String(ch).padStart(2, '0')}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`];
+  const lines = [`Channel ${chanLabel(ch)}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`];
   if (chan) {
     const [idx, offUs] = locate(chan, t, effRef());
     const name = chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
@@ -591,12 +603,18 @@ async function start() {
 async function main() {
   for (let i = 0; i < 200; i++) reanchor();
   setInterval(reanchor, 250);
-  S.sched = await (await fetch('/api/schedule', { cache: 'no-store' })).json();
+  const qs = new URLSearchParams(location.search);
+  const qch = (qs.get('ch') || '').trim();
+  const named = qch && !/^\d+$/.test(qch);          // ?ch=<name>: a hidden channel
+  S.sched = await (await fetch('/api/schedule' + (named ? '?hidden=' + encodeURIComponent(qch) : ''),
+                               { cache: 'no-store' })).json();
   await syncClock();
   setInterval(() => syncClock().catch(() => {}), 60000);
 
-  const qs = new URLSearchParams(location.search);
-  const want = Number(qs.get('ch') || S.sched.start_channel);
+  const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
+  S.cards = Object.values(S.sched.channels)        // preload card images
+    .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
+  const want = named ? Number(hiddenKey) : Number(qch || S.sched.start_channel);
   S.ch = chanOf(want) ? want : chanList()[0];
   S.overlayUntil = wallNow() + S.sched.overlay_duration;
   vids.forEach((v) => {

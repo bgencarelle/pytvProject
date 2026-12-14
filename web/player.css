@@ -17,6 +17,8 @@ video.on { visibility: visible; }
   line-height: 1.25; background: #000;
 }
 .card.on { display: flex; }
+.card.img { background-size: contain; background-position: center; background-repeat: no-repeat; }
+.card.img span { background: rgba(0,0,0,.67); padding: .4em .8em; }
 
 #badge {
   position: fixed; top: 10px; right: 10px; display: none;

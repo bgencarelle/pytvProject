@@ -110,6 +110,14 @@ def build_all_playlists(root: str | None = None) -> None:
             files, durs = _build_channel(ent.path)
             _write_playlist(ent.path, files, durs)
 
+    hidden = os.path.join(root, "hidden")          # link-only channels
+    if os.path.isdir(hidden):
+        for ent in sorted(os.scandir(hidden), key=lambda e: e.name):
+            if ent.is_dir() and not ent.name.startswith("."):
+                print(f"· Hidden channel {ent.name} ({ent.path})")
+                files, durs = _build_channel(ent.path)
+                _write_playlist(ent.path, files, durs)
+
 
 # ── CLI entry-point ────────────────────────────────────────────────────────
 def _cli() -> None:

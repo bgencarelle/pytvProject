@@ -24,6 +24,15 @@ PAUSE_BASE_US  = 3_000_000             # nominal 3-second card
 # ── regex helpers ────────────────────────────────────────────────────────
 _VIDEO_RE = re.compile(r"\.(?:mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
 _CHAN_RE  = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
+# hidden channels: movies/hidden/<name>/ – reachable only by name (a direct
+# link in the browser player), never by channel up/down
+HIDDEN_DIR = "hidden"
+HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+# per-channel settings: chan folder/channel.json
+#   {"up_next": false}        no "Just played / Coming up next" on pause cards
+#   {"card": "card.png"}      pause cards show this image (file in the folder)
+SETTINGS_FILE = "channel.json"
+CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
 
 # ── duration probe ───────────────────────────────────────────────────────
@@ -49,6 +58,10 @@ class Channel:
     start_us:     List[int] = field(default_factory=list)   # cumulative
     total_us:     int      = 0
 
+    # per-channel settings (channel.json)
+    up_next:      bool          = True
+    card:         Optional[str] = None      # image shown on pause cards
+
     # convenience – refreshed by offset()
     path:         Optional[str] = None
     duration_us:  int          = 0
@@ -66,6 +79,7 @@ class ChannelManager:
     def __init__(self, root_dir: str | None = None) -> None:
         self.root_dir = os.path.abspath(root_dir or config.MOVIES_PATH)
         self.channels: Dict[int, Channel] = {}
+        self.hidden:   Dict[str, Channel] = {}     # folder name → channel
         self._discover()
 
         self.min_ch = min(self.channels) if self.channels else None
@@ -82,9 +96,38 @@ class ChannelManager:
                 chan   = self._load_channel(ent.path)
                 if chan.files:
                     self.channels[ch_num] = chan
+        hidden_root = os.path.join(self.root_dir, HIDDEN_DIR)
+        if os.path.isdir(hidden_root):
+            for ent in sorted(os.scandir(hidden_root), key=lambda e: e.name):
+                if ent.is_dir() and HIDDEN_RE.match(ent.name):
+                    chan = self._load_channel(ent.path)
+                    if chan.files:
+                        self.hidden[ent.name] = chan
+
+    def find_hidden(self, name: str) -> tuple[str, Channel] | None:
+        """Hidden channel by name, ignoring case."""
+        for k, chan in self.hidden.items():
+            if k.lower() == name.lower():
+                return k, chan
+        return None
 
     # ----------------------------------------------------------- load one
     def _load_channel(self, dir_path: str) -> Channel:
+        chan = self._load_playlist(dir_path)
+        try:
+            with open(os.path.join(dir_path, SETTINGS_FILE), encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = {}
+        chan.up_next = bool(st.get("up_next", True))
+        card = st.get("card")
+        if isinstance(card, str) and CARD_RE.search(card):
+            fp = os.path.join(dir_path, os.path.basename(card))
+            if os.path.isfile(fp):
+                chan.card = fp
+        return chan
+
+    def _load_playlist(self, dir_path: str) -> Channel:
         cache_fp = os.path.join(dir_path, "playlist.json")
 
         # 1. cached JSON

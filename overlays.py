@@ -137,12 +137,12 @@ def draw_overlay(
         lines.append(f"Position      {_fmt_hms(pin)}")
 
         idx     = chan.files.index(chan.path)
-        cur_fp  = "PAUSE" if chan.path == PAUSE_SENTINEL else os.path.basename(chan.path)
+        cur_fp  = "PAUSE" if chan.path == PAUSE_SENTINEL else os.path.basename(os.path.realpath(chan.path))
         cur_len = durations[idx]
         remain  = max(0.0, cur_len - (off - sum(durations[:idx])))
 
         nxt_idx = _next_real(idx, chan.files)
-        nxt_fp  = os.path.basename(chan.files[nxt_idx])
+        nxt_fp  = os.path.basename(os.path.realpath(chan.files[nxt_idx]))
 
         lines += [
             f"Current  {cur_fp}",
@@ -158,7 +158,7 @@ def draw_overlay(
             if fp == PAUSE_SENTINEL:
                 continue
             until = start - pin if start >= pin else total_dur - pin + start
-            lines.append(f"{os.path.basename(fp)}  in {_fmt_hms(until)}")
+            lines.append(f"{os.path.basename(os.path.realpath(fp))}  in {_fmt_hms(until)}")
     else:
         lines.append("No videos – static loop")
 

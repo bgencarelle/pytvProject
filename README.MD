@@ -93,6 +93,22 @@ to change channels.  It closes itself after 30 idle minutes too.
   server, tunnel it: `ssh -L 8190:127.0.0.1:8190 you@server`, then open the
   link on your computer.  Afterwards restart the player
   (`sudo systemctl restart pytv-web` on the server).
+* **Make channels from these folders…** (shown in a folder of folders)
+  builds channels in one go.  For interviews kept as one folder per
+  question (`Marker 01/01_haru_….mov`, …):
+  * channel 1: every video in question order; channel 2: every video in
+    interviewee order (the leading number of each file name, `01_`, is the
+    interviewee – the pattern is editable);
+  * a **hidden channel** per interviewee, named after the word after the
+    number (`haru`).  Every video is still stored once.
+* **Hidden channels** (`movies/hidden/<name>/`) are never in channel
+  up/down and the schedule doesn't list them: the browser player opens one
+  only by its link, `/player?ch=<name>`.  Rename them in the page.
+* Per channel: **“Just played / Coming up next”** on pause cards on or off,
+  and a **card image** (png/jpg/webp from the library) shown during the
+  pause – stored as `channel.json` plus a `card.<ext>` link in the channel
+  folder.  Pauses stay 3 s, so the schedule and sync are unchanged; the
+  static between channels is the same for every channel.
 * Videos marked **slow start** keep their index at the end of the file;
   Safari then loads them slowly.  Fix them losslessly (no re-encode):
 

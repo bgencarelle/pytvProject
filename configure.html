@@ -29,6 +29,12 @@
   .chips button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
   .crumbs a { cursor: pointer; text-decoration: underline; }
   #status { padding: .4rem 1rem; border-top: 1px solid var(--line); min-height: 2em; white-space: pre-wrap; }
+  #group { display: none; padding: .6rem 1rem; border-bottom: 1px solid var(--line); background: #8881; }
+  #group label { display: block; margin: .3rem 0; }
+  #group input[type=number] { width: 5em; }
+  #group input[type=text], #hname { width: 12em; font-family: ui-monospace, monospace; }
+  .chips button.hidden { border-style: dashed; }
+  #gpreview { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: .85em; margin: .4rem 0; }
   #done { display: none; padding: 3rem; text-align: center; }
   @media (max-width: 760px) { main { grid-template-columns: 1fr; } section { border-right: 0; border-bottom: 1px solid var(--line); } }
 </style>
@@ -45,16 +51,35 @@
     <h2>Library</h2>
     <div class="bar chips" id="roots"></div>
     <div class="bar crumbs" id="crumbs"></div>
+    <div id="group">
+      <strong>Make channels from the sub-folders of <span id="gfolder"></span></strong>
+      <label><input type="checkbox" id="gall1" checked> Every video, in folder order (e.g. by question) → channel
+        <input type="number" id="gall1ch" min="0" max="999" value="1"></label>
+      <label><input type="checkbox" id="gall2" checked> Every video, in name order (e.g. by interviewee) → channel
+        <input type="number" id="gall2ch" min="0" max="999" value="2"></label>
+      <label><input type="checkbox" id="ghidden" checked> A hidden channel per name – only reachable by its link, names editable afterwards</label>
+      <label><input type="checkbox" id="gperfolder"> One channel per folder, starting at
+        <input type="number" id="gfstart" min="0" max="999" value="11">
+        <span class="muted">(a folder's own number picks its channel when every folder has one: “Marker 07” → 7th)</span></label>
+      <label><span class="muted">The name is the part of each file name matched by</span>
+        <input type="text" id="gre" value="^(\d+)_" spellcheck="false">
+        <span class="muted">– default: the leading number, “01_” in “01_haru_….mov”; the hidden channel is called after the word that follows (“haru”).</span></label>
+      <div id="gpreview" class="muted"></div>
+      <button id="gapply" class="primary">Add these channels</button>
+      <button id="gclose">Cancel</button>
+      <span class="muted">Every video is stored once; channels link to it. Channels with these numbers or names are replaced (real files in them stay).</span>
+    </div>
     <div class="list" id="files"></div>
   </section>
   <section>
-    <h2>Channels <button id="addch" title="New channel">+ channel</button></h2>
+    <h2>Channels <button id="addch" title="New numbered channel">+ channel</button>
+      <button id="addhidden" title="New hidden channel, reachable only by its link">+ hidden</button></h2>
     <div class="bar chips" id="chans"></div>
     <div class="bar" id="chbar"></div>
     <div class="list" id="entries"></div>
   </section>
 </main>
-<div id="done"><h2>Saved and closed.</h2><p>The configuration page is gone. Run <code>configure.py</code> again to change channels.</p><p id="donenotes" class="muted"></p></div>
+<div id="done"><h2>Saved and closed.</h2><p>The configuration page is gone. Run <code>configure.py</code> again to change channels.</p><p id="donenotes" class="muted" style="white-space:pre-wrap"></p></div>
 <div id="status"></div>
 
 <script>
@@ -65,7 +90,11 @@ sessionStorage.setItem('pytv.t', TOKEN);
 history.replaceState(null, '', location.pathname);
 
 const $ = id => document.getElementById(id);
-const S = { roots: [], plan: {}, ch: null, root: 0, path: '', list: null, dirty: false };
+// plan keys: "<n>" for numbered channels, "~<name>" for hidden ones
+const S = { roots: [], plan: {}, settings: {}, orig: {}, ch: null, root: 0, path: '', list: null, dirty: false };
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+const isHidden = k => k.startsWith('~');
+const hname = k => k.slice(1);
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined
@@ -86,21 +115,33 @@ function el(tag, attrs = {}, ...kids) {
 }
 const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
 const byName = (a, b) => a.name.localeCompare(b.name);
-const chNums = () => Object.keys(S.plan).map(Number).sort((a, b) => a - b);
+function keys() {
+  const ks = Object.keys(S.plan);
+  return [...ks.filter(k => !isHidden(k)).sort((a, b) => a - b), ...ks.filter(isHidden).sort((a, b) => a.localeCompare(b))];
+}
+const label = k => isHidden(k) ? '🔒 ' + hname(k) : k;
+const hiddenTaken = (name, except) => keys().some(k => isHidden(k) && k !== except && hname(k).toLowerCase() === name.toLowerCase());
 function markDirty(v = true) { S.dirty = v; $('dirty').textContent = v ? 'unsaved changes' : ''; }
 
 function loadState(st) {
   S.roots = st.roots;
-  S.plan = {};
+  S.plan = {}; S.orig = {};
+  S.settings = {};
+  for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = { up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true } };
   for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
-  if (S.ch === null || !(S.ch in S.plan)) S.ch = chNums()[0] ?? null;
+  for (const [name, items] of Object.entries(st.hidden || {})) {
+    S.plan['~' + name] = items.map(i => ({ ...i, keep: true }));
+    S.orig['~' + name] = name;
+  }
+  if (S.ch === null || !(S.ch in S.plan)) S.ch = keys()[0] ?? null;
   markDirty(false);
 }
 
+const st_settings = st => st.settings || {};
+const settingsOf = k => S.settings[k] || (S.settings[k] = { up_next: true, card: null });
+
 // which channels already use a file (to make reuse visible)
-function usedIn(real) {
-  return chNums().filter(ch => S.plan[ch].some(e => e.real === real));
-}
+const usedIn = real => keys().filter(k => S.plan[k].some(e => e.real === real));
 
 function renderRoots() {
   $('roots').replaceChildren(...S.roots.map(r =>
@@ -111,19 +152,20 @@ function renderCrumbs() {
   const parts = S.path ? S.path.split('/') : [];
   const kids = [el('a', { textContent: S.roots[S.root]?.label || '', onclick: () => browse(S.root, '') })];
   parts.forEach((p, i) => kids.push(' / ', el('a', { textContent: p, onclick: () => browse(S.root, parts.slice(0, i + 1).join('/')) })));
+  if (S.list && S.list.dirs.length) kids.push(el('button', { textContent: 'Make channels from these folders…', style: 'margin-left:auto', onclick: openGroup }));
   $('crumbs').replaceChildren(...kids);
 }
 function renderFiles() {
   const L = S.list, rows = [];
   if (!L) return;
-  const canAdd = S.ch !== null;
+  const canAdd = S.ch !== null, to = canAdd ? label(S.ch) : '';
   if (L.path) rows.push(el('div', { className: 'row dir' },
     el('span', { className: 'name', textContent: '..', onclick: () => browse(S.root, L.path.split('/').slice(0, -1).join('/')) })));
   for (const d of L.dirs) {
     const rel = L.path ? L.path + '/' + d : d;
     rows.push(el('div', { className: 'row dir' },
       el('span', { className: 'name', textContent: '📁 ' + d, onclick: () => browse(S.root, rel) }),
-      el('button', { textContent: '+ all', disabled: !canAdd, title: canAdd ? `Add every video in this folder to channel ${S.ch}` : 'Pick or create a channel first',
+      el('button', { textContent: '+ all', disabled: !canAdd, title: canAdd ? `Add every video in this folder to channel ${to}` : 'Pick or create a channel first',
                      onclick: () => addFolder(rel) })));
   }
   for (const v of L.videos) {
@@ -133,29 +175,63 @@ function renderFiles() {
     rows.push(el('div', { className: 'row' },
       el('span', { className: 'name', textContent: v.name }),
       v.faststart === false ? el('span', { className: 'tag warn', textContent: 'slow start', title: 'Index at the end: Safari loads it slowly. Fix: python3 utilities/faststart.py --fix' }) : null,
-      used.length ? el('span', { className: 'tag on', textContent: 'ch ' + used.join(', '), title: 'Already in these channels' }) : null,
+      used.length ? el('span', { className: 'tag on', textContent: used.map(label).join(', '), title: 'Already in these channels' }) : null,
       el('span', { className: 'muted', textContent: fmtSize(v.size) }),
       el('button', { textContent: here ? '✓' : '+', disabled: !canAdd || here,
-                     title: canAdd ? `Add to channel ${S.ch}` : 'Pick or create a channel first',
+                     title: canAdd ? `Add to channel ${to}` : 'Pick or create a channel first',
                      onclick: () => addFile({ name: v.name, real: v.real, src: { root: S.root, rel } }) })));
   }
-  if (!rows.length) rows.push(el('div', { className: 'row muted', textContent: 'No folders or videos here.' }));
+  for (const im of L.images || []) {
+    const rel = L.path ? L.path + '/' + im.name : im.name;
+    const card = { name: im.name, real: im.real, src: { root: S.root, rel } };
+    rows.push(el('div', { className: 'row' },
+      el('span', { className: 'name', textContent: '🖼 ' + im.name }),
+      el('span', { className: 'muted', textContent: fmtSize(im.size) }),
+      el('button', { textContent: 'card', disabled: !canAdd, title: canAdd ? `Show this image on channel ${to}'s pause cards` : 'Pick or create a channel first',
+                     onclick: () => { settingsOf(S.ch).card = card; markDirty(); render(); } }),
+      el('button', { textContent: 'card for all', disabled: !keys().length, title: 'Show this image on every channel\'s pause cards',
+                     onclick: () => { for (const k of keys()) settingsOf(k).card = card; markDirty(); render(); status('Card set on every channel.'); } })));
+  }
+  if (!rows.length) rows.push(el('div', { className: 'row muted', textContent: 'No folders, videos or images here.' }));
   $('files').replaceChildren(...rows);
 }
+function renameHidden(input) {
+  const name = input.value.trim(), old = S.ch;
+  if (name === hname(old)) return;
+  if (!NAME_RE.test(name)) { status('⚠ Names: letters, digits, - and _ (up to 40), starting with a letter or digit'); input.value = hname(old); return; }
+  if (hiddenTaken(name, old)) { status(`⚠ There is already a hidden channel “${name}”`); input.value = hname(old); return; }
+  const k = '~' + name;
+  S.plan[k] = S.plan[old]; delete S.plan[old];
+  if (old in S.settings) { S.settings[k] = S.settings[old]; delete S.settings[old]; }
+  if (old in S.orig) { S.orig[k] = S.orig[old]; delete S.orig[old]; }
+  S.ch = k; markDirty(); render();
+}
 function renderChannels() {
-  $('chans').replaceChildren(...chNums().map(ch =>
-    el('button', { className: ch === S.ch ? 'sel' : '', textContent: ch + ` (${S.plan[ch].length})`,
-                   onclick: () => { S.ch = ch; render(); } })));
+  $('chans').replaceChildren(...keys().map(k =>
+    el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''), textContent: label(k) + ` (${S.plan[k].length})`,
+                   title: isHidden(k) ? 'Hidden: not in channel up/down; open with /player?ch=' + hname(k) : '',
+                   onclick: () => { S.ch = k; render(); } })));
   if (S.ch === null) {
-    $('chbar').replaceChildren(el('span', { className: 'muted', textContent: 'No channels yet – press “+ channel”.' }));
+    $('chbar').replaceChildren(el('span', { className: 'muted', textContent: 'No channels yet – press “+ channel”, or “Make channels from these folders…” in a folder of folders.' }));
     $('entries').replaceChildren();
     return;
   }
   const items = [...S.plan[S.ch]].sort(byName);
-  $('chbar').replaceChildren(
-    el('strong', { textContent: `Channel ${S.ch}` }),
+  const bar = isHidden(S.ch)
+    ? [el('strong', { textContent: 'Hidden channel ' }),
+       el('input', { id: 'hname', value: hname(S.ch), title: 'Rename: letters, digits, - and _', onchange: e => renameHidden(e.target) }),
+       el('span', { className: 'muted', textContent: ` link: …/player?ch=${hname(S.ch)} ` })]
+    : [el('strong', { textContent: `Channel ${S.ch}` })];
+  const st = settingsOf(S.ch);
+  $('chbar').replaceChildren(...bar,
     el('span', { className: 'muted', textContent: ' – plays in this (alphabetical) order ' }),
-    el('button', { textContent: 'Remove channel', onclick: removeChannel }));
+    el('button', { textContent: 'Remove channel', onclick: removeChannel }),
+    el('div', { style: 'flex-basis:100%;display:flex;gap:.8rem;align-items:center;flex-wrap:wrap' },
+      el('label', {}, el('input', { type: 'checkbox', checked: st.up_next,
+                                    onchange: e => { st.up_next = e.target.checked; markDirty(); } }),
+         ' “Just played / Coming up next” on pause cards'),
+      el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black) – pick an image in the library' }),
+         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null)));
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: e.name }),
     e.kind === 'file' ? el('span', { className: 'tag', textContent: 'stored here', title: 'A real file in the channel folder – it is never deleted. Move it yourself to take it out.' }) : null,
@@ -183,32 +259,140 @@ async function addFolder(rel) {
     const L = await api(`/api/list?root=${S.root}&path=${encodeURIComponent(rel)}`);
     let n = 0;
     for (const v of L.videos) n += addFile({ name: v.name, real: v.real, src: { root: S.root, rel: rel + '/' + v.name } });
-    status(`Added ${n} video(s) from ${rel} to channel ${S.ch}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
+    status(`Added ${n} video(s) from ${rel} to channel ${label(S.ch)}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
   } catch (e) { status('⚠ ' + e.message); }
 }
 function removeChannel() {
   const real = S.plan[S.ch].filter(e => e.kind === 'file').length;
-  if (!confirm(`Remove channel ${S.ch}?` + (real ? `\n${real} real file(s) stored in its folder stay where they are.` : ''))) return;
+  if (!confirm(`Remove channel ${label(S.ch)}?` + (real ? `\n${real} real file(s) stored in its folder stay where they are.` : ''))) return;
   S.plan[S.ch] = S.plan[S.ch].filter(e => e.kind === 'file');
   if (!S.plan[S.ch].length) delete S.plan[S.ch];
-  S.ch = chNums()[0] ?? null; markDirty(); render();
+  S.ch = keys()[0] ?? null; markDirty(); render();
 }
 $('addch').onclick = () => {
-  const next = chNums().length ? Math.max(...chNums()) + 1 : 1;
-  const v = prompt('Channel number', next);
+  const nums = keys().filter(k => !isHidden(k)).map(Number);
+  const v = prompt('Channel number', nums.length ? Math.max(...nums) + 1 : 1);
   if (v === null) return;
   const n = parseInt(v, 10);
   if (!(n >= 0 && n <= 999)) return status('⚠ Channel numbers go from 0 to 999');
-  if (!(n in S.plan)) S.plan[n] = [];
-  S.ch = n; markDirty(); render();
+  if (!(String(n) in S.plan)) S.plan[n] = [];
+  S.ch = String(n); markDirty(); render();
+};
+$('addhidden').onclick = () => {
+  const v = prompt('Name of the hidden channel (its link is …/player?ch=<name>)', '');
+  if (v === null) return;
+  const name = v.trim();
+  if (!NAME_RE.test(name)) return status('⚠ Names: letters, digits, - and _ (up to 40), starting with a letter or digit');
+  if (hiddenTaken(name)) return status(`⚠ There is already a hidden channel “${name}”`);
+  S.plan['~' + name] = []; S.ch = '~' + name; markDirty(); render();
+};
+
+// ── make channels from sub-folders (e.g. by question and by interviewee) ──
+let G = null;
+async function openGroup() {
+  $('group').style.display = 'block';
+  $('gfolder').textContent = (S.roots[S.root]?.label || '') + (S.path ? '/' + S.path : '');
+  $('gpreview').textContent = 'Reading folders…';
+  try {
+    G = { tree: await api(`/api/tree?root=${S.root}&path=${encodeURIComponent(S.path)}`) };
+    groupPreview();
+  } catch (e) { $('gpreview').textContent = '⚠ ' + e.message; }
+}
+const slug = t => t.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 40);
+function groupPlan() {
+  const T = G.tree, out = { chans: [], unmatched: [], error: '', names: 0 };
+  const srcOf = (f, v) => ({ root: T.root, rel: (T.path ? T.path + '/' : '') + f.name + '/' + v.name });
+  let re;
+  try { re = new RegExp($('gre').value); } catch (e) { out.error = 'Pattern: ' + e.message; return out; }
+  // group by name across folders
+  const groups = new Map();
+  for (const f of T.folders) for (const v of f.videos) {
+    const m = v.name.match(re);
+    if (!m) { out.unmatched.push(f.name + '/' + v.name); continue; }
+    const key = m[1] ?? m[0];
+    if (!groups.has(key)) groups.set(key, { word: v.name.slice(m.index + m[0].length).split(/[_.\s]/)[0], items: [] });
+    groups.get(key).items.push({ f, v });
+  }
+  const gkeys = [...groups.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  out.names = gkeys.length;
+  const width = Math.max(0, ...gkeys.filter(k => /^\d+$/.test(k)).map(k => k.length));
+  const padKey = k => /^\d+$/.test(k) ? k.padStart(width, '0') : k;
+  if ($('gall1').checked) {
+    const items = [];
+    for (const f of T.folders) for (const v of f.videos)
+      items.push({ name: `${f.name} - ${v.name}`, real: v.real, src: srcOf(f, v) });
+    out.chans.push({ key: String(parseInt($('gall1ch').value, 10)), what: 'every video, folder order', items });
+  }
+  if ($('gall2').checked) {
+    const items = [];
+    for (const k of gkeys) for (const { f, v } of groups.get(k).items)
+      items.push({ name: `${padKey(k)} - ${f.name} - ${v.name}`, real: v.real, src: srcOf(f, v) });
+    out.chans.push({ key: String(parseInt($('gall2ch').value, 10)), what: 'every matched video, name order', items });
+  }
+  if ($('gperfolder').checked) {
+    const lastNum = t => { const m = t.match(/(\d+)(?!.*\d)/); return m ? parseInt(m[1], 10) : null; };
+    const ns = T.folders.map(f => lastNum(f.name));
+    const useNums = ns.every(n => n !== null) && new Set(ns).size === ns.length;
+    const start = parseInt($('gfstart').value, 10);
+    T.folders.forEach((f, i) => out.chans.push({ key: String(useNums ? start - 1 + ns[i] : start + i), what: f.name,
+      items: f.videos.map(v => ({ name: v.name, real: v.real, src: srcOf(f, v) })) }));
+  }
+  if ($('ghidden').checked) {
+    const taken = new Set();
+    for (const k of gkeys) {
+      const g = groups.get(k);
+      let name = slug(g.word) || slug(k) || 'channel';
+      if (!/^[A-Za-z0-9]/.test(name)) name = 'x' + name;
+      if (taken.has(name.toLowerCase())) name = slug(`${name}-${k}`);
+      taken.add(name.toLowerCase());
+      out.chans.push({ key: '~' + name, what: `${padKey(k)} (${g.items.length} of ${T.folders.length} folders)`,
+        items: g.items.map(({ f, v }) => ({ name: `${f.name} - ${v.name}`, real: v.real, src: srcOf(f, v) })) });
+    }
+  }
+  const nums = out.chans.filter(c => !isHidden(c.key)).map(c => Number(c.key));
+  if (nums.some(c => !(c >= 0 && c <= 999))) out.error = 'Channel numbers go from 0 to 999';
+  else if (new Set(nums).size !== nums.length) out.error = 'Two of these channels have the same number – change one';
+  return out;
+}
+function groupPreview() {
+  if (!G) return;
+  const P = groupPlan(), lines = [];
+  if (P.error) { $('gpreview').textContent = '⚠ ' + P.error; $('gapply').disabled = true; return; }
+  lines.push(`${G.tree.folders.length} folders, ${P.names} names`);
+  for (const c of P.chans) lines.push(`  ${label(c.key).padEnd(24)} ${c.items.length} videos – ${c.what}`);
+  if (P.unmatched.length) lines.push(`${P.unmatched.length} file(s) not matching the pattern (left out of the name channels):`, ...P.unmatched.slice(0, 20).map(x => '  ' + x));
+  $('gpreview').textContent = lines.join('\n');
+  $('gapply').disabled = !P.chans.length;
+}
+for (const id of ['gall1', 'gall1ch', 'gall2', 'gall2ch', 'ghidden', 'gperfolder', 'gfstart', 'gre']) $(id).addEventListener('input', groupPreview);
+$('gclose').onclick = () => { $('group').style.display = 'none'; G = null; };
+$('gapply').onclick = () => {
+  const P = groupPlan();
+  if (P.error) return;
+  for (const c of P.chans) {
+    const k = isHidden(c.key) ? (keys().find(x => isHidden(x) && x.toLowerCase() === c.key.toLowerCase()) || c.key) : c.key;
+    const kept = (S.plan[k] || []).filter(e => e.kind === 'file');
+    S.plan[k] = [...kept, ...c.items.map(it => ({ ...it, kind: 'link', keep: false, rename: true }))];
+  }
+  S.ch = P.chans[0].key;
+  $('group').style.display = 'none'; G = null;
+  markDirty(); render();
+  status(`Added ${P.chans.length} channels – press Save or Finish to write them.`);
 };
 
 function planBody() {
-  const channels = {};
-  for (const ch of chNums()) {
-    channels[ch] = S.plan[ch].map(e => e.keep ? { keep: e.name } : { root: e.src.root, rel: e.src.rel });
+  const channels = {}, hidden = {}, renames = {}, settings = {};
+  const entry = e => e.keep ? { keep: e.name }
+    : e.rename ? { root: e.src.root, rel: e.src.rel, name: e.name } : { root: e.src.root, rel: e.src.rel };
+  for (const k of keys()) {
+    const st = settingsOf(k);
+    settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel } };
+    if (isHidden(k)) {
+      hidden[hname(k)] = S.plan[k].map(entry);
+      if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
+    } else channels[k] = S.plan[k].map(entry);
   }
-  return { channels };
+  return { channels, hidden, renames, settings };
 }
 async function save(finish) {
   if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;
