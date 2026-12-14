@@ -18,7 +18,7 @@ Routes
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
 
 Standalone (no local display / GStreamer needed – e.g. a VPS or the web version):
-    python3 web_player.py [--port 8080] [--movies DIR] [--remote]
+    python3 web_player.py [--port 8080] [--host ADDR] [--movies DIR] [--remote]
 --remote enables /action?cmd=… to control every connected browser (kiosk
 use).  Leave it off for public sites.
 
@@ -264,7 +264,8 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         super().handle_error(request, client_address)
 
 
-def serve(port: int, ch_mgr: ChannelManager, remote: bool) -> None:
+def serve(port: int, ch_mgr: ChannelManager, remote: bool,
+          host: str = "") -> None:
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -293,8 +294,8 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool) -> None:
         def do_HEAD(self):
             self._route(True)
 
-    with _Server(("", port), Handler) as httpd:
-        print(f"Browser player on http://localhost:{port}/  "
+    with _Server((host, port), Handler) as httpd:
+        print(f"Browser player on http://{host or 'localhost'}:{port}/  "
               f"({len(ch_mgr.channels)} channels, remote "
               f"{'ON' if remote else 'off'})")
         httpd.serve_forever()
@@ -303,6 +304,9 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool) -> None:
 def _cli() -> None:
     ap = argparse.ArgumentParser(description="Serve the PyTV browser player.")
     ap.add_argument("--port", type=int, default=getattr(config, "WEB_PORT", 8080))
+    ap.add_argument("--host", default="",
+                    help="address to listen on (default: all; 127.0.0.1 when "
+                         "nginx is in front, as setup_server.sh does)")
     ap.add_argument("--movies", default=config.MOVIES_PATH)
     ap.add_argument("--remote", action="store_true",
                     help="let /action?cmd=… control connected browsers")
@@ -312,7 +316,7 @@ def _cli() -> None:
     if a.build:
         from playlist_builder import build_all_playlists
         build_all_playlists(a.movies)
-    serve(a.port, ChannelManager(a.movies), a.remote)
+    serve(a.port, ChannelManager(a.movies), a.remote, a.host)
 
 
 if __name__ == "__main__":

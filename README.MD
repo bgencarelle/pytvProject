@@ -113,6 +113,32 @@ Set `WEB_REMOTE_BROADCAST = True` (or use `runKiosk.sh`, which passes
 on public sites.  Browsers play MP4 (H.264/AAC) and WebM; MKV/AVI/FLV
 files generally need converting.
 
+### On a server (VPS), behind nginx
+
+`setup_server.sh` installs the browser player as a service, gently
+hardened, in the same style as videoInterleaving's `setup_nginx.sh` – and
+both can share one server without needing each other:
+
+```bash
+bash bootstrap.sh                                      # as your normal user
+bash setup_server.sh --domain tv.example.com --movies movies
+sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points here
+```
+
+* `pytv-web` (systemd) runs `web_player.py` as your user on
+  `127.0.0.1:8180`, sandboxed (`NoNewPrivileges`, `ProtectSystem=full`, …),
+  restarts on failure, logs to `pytv-web.log` (rotated).
+* nginx site `/etc/nginx/sites-available/pytv` – its own file, never
+  `default_server`; GET/HEAD only, version hidden, remote control off.
+  Re-running the script keeps certbot's SSL lines and adds the
+  HTTP→HTTPS redirect.
+* Next to videoInterleaving: give PyTV its own (sub)domain.  It avoids
+  videoInterleaving's ports (8080, 1978, 1980, 2323, 2324, 2423, 2424,
+  8888, 8890) and never touches its site, service or log files.
+* ufw: if active, allows SSH and 80/443 only; if inactive, it prints the
+  safe way to turn it on.  `--no-nginx` sets up only the service (reach
+  it through an SSH tunnel); `--dry-run` shows everything first.
+
 ### Audio sync
 
 What makes several TVs work together is that their **sound** lines up – a

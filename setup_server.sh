@@ -1,0 +1,395 @@
+#!/bin/bash
+#
+# setup_server.sh – run the PyTV browser player on a Linux server (VPS),
+# gently hardened, behind nginx.  Modelled on videoInterleaving's
+# scripts/setup_nginx.sh and its systemd services, and made to live on the
+# same machine as videoInterleaving without either needing the other:
+#
+#   * its own nginx site file (/etc/nginx/sites-available/pytv), never
+#     videoInterleaving's, and never "default_server" – give PyTV its own
+#     (sub)domain when both share a server;
+#   * its own port, 8180, on 127.0.0.1 only (videoInterleaving uses 8080,
+#     1978, 1980, 2323, 2324, 2423, 2424, 8888, 8890);
+#   * its own systemd unit (pytv-web) and logrotate file.
+#
+# Run bootstrap.sh first (as your normal user), then:
+#
+#   bash setup_server.sh --domain tv.example.com           # nginx + service
+#   bash setup_server.sh --domain tv.example.com --movies /srv/films
+#   bash setup_server.sh                                   # no domain: by IP
+#   bash setup_server.sh --no-nginx                        # service only
+#   bash setup_server.sh --dry-run                         # show, change nothing
+#
+# Hardening (gentle – nothing that can lock you out):
+#   * the player runs as your user, not root, under systemd with
+#     NoNewPrivileges / ProtectSystem=full / PrivateTmp and friends;
+#   * it listens on 127.0.0.1 only; nginx is the only public entry, accepts
+#     GET/HEAD only and hides its version;
+#   * remote control (/action) stays off;
+#   * ufw: if it is active, allows OpenSSH and "Nginx Full" (80/443) –
+#     no application ports.  If it is inactive it is left alone and the
+#     commands to turn it on are printed.
+# Re-running is safe: certbot's SSL lines in the PyTV site are kept.
+
+# --- re-run as root (like videoInterleaving's setup_nginx.sh) ---
+if [ "$(id -u)" -ne 0 ]; then
+    echo "⚠️  Not running as root. Re-running with sudo..."
+    exec sudo bash "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" "$@"
+fi
+
+set -euo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SERVICE="pytv-web"
+SITE_AVAILABLE="/etc/nginx/sites-available/pytv"
+SITE_ENABLED="/etc/nginx/sites-enabled/pytv"
+PORT=8180
+MOVIES="movies"
+DOMAINS=()
+USE_NGINX=true
+DRY_RUN=false
+RUN_USER="${SUDO_USER:-}"
+
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --domain)    [ "$#" -ge 2 ] || usage 2; DOMAINS+=("$2"); shift 2 ;;
+        --domain=*)  DOMAINS+=("${1#*=}"); shift ;;
+        --port)      [ "$#" -ge 2 ] || usage 2; PORT="$2"; shift 2 ;;
+        --port=*)    PORT="${1#*=}"; shift ;;
+        --movies)    [ "$#" -ge 2 ] || usage 2; MOVIES="$2"; shift 2 ;;
+        --movies=*)  MOVIES="${1#*=}"; shift ;;
+        --user)      [ "$#" -ge 2 ] || usage 2; RUN_USER="$2"; shift 2 ;;
+        --no-nginx)  USE_NGINX=false; shift ;;
+        --dry-run)   DRY_RUN=true; shift ;;
+        -h|--help)   usage 0 ;;
+        *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
+    esac
+done
+
+log_step()    { echo ""; echo ">>> $*"; }
+log_info()    { echo "ℹ️  $*"; }
+log_success() { echo "✅ $*"; }
+log_warning() { echo "⚠️  $*"; }
+log_error()   { echo "❌ $*" >&2; }
+
+# write FILE from stdin (or show it, in a dry run)
+put_file() {
+    local dest="$1" content
+    content="$(cat)"
+    if [ "$DRY_RUN" = true ]; then
+        echo "[DRY-RUN] would write $dest:"
+        printf '%s\n' "$content" | sed 's/^/[DRY-RUN]   /'
+    else
+        printf '%s\n' "$content" > "$dest"
+    fi
+}
+run() {
+    if [ "$DRY_RUN" = true ]; then echo "[DRY-RUN] would run: $*"; else "$@"; fi
+}
+
+log_step "📺 PyTV server setup"
+[ "$DRY_RUN" = true ] && log_warning "DRY RUN – nothing will be changed"
+
+# --------------------------------------------------------------------------
+# 0. Checks
+# --------------------------------------------------------------------------
+case "$PORT" in ''|*[!0-9]*) log_error "--port must be a number"; exit 2 ;; esac
+for vi_port in 1978 1980 2323 2324 2423 2424 8080 8888 8890; do
+    if [ "$PORT" = "$vi_port" ]; then
+        log_error "Port $PORT is one of videoInterleaving's ports; pick another."
+        exit 2
+    fi
+done
+
+if [ -z "$RUN_USER" ] || [ "$RUN_USER" = "root" ]; then
+    log_error "Could not tell which user should run PyTV (not root)."
+    log_info "Run this script as your normal user, or pass --user NAME."
+    exit 2
+fi
+if ! id "$RUN_USER" >/dev/null 2>&1; then
+    log_error "No such user: $RUN_USER"; exit 2
+fi
+
+VENV_PY="$PROJECT_DIR/.venv/bin/python"
+if [ ! -x "$VENV_PY" ]; then
+    log_error "No virtual environment at $PROJECT_DIR/.venv"
+    log_info "Run 'bash bootstrap.sh' first, as $RUN_USER (not with sudo)."
+    exit 1
+fi
+
+case "$MOVIES" in /*) MOVIES_DIR="$MOVIES" ;; *) MOVIES_DIR="$PROJECT_DIR/$MOVIES" ;; esac
+if [ ! -d "$MOVIES_DIR" ]; then
+    log_error "Movies folder not found: $MOVIES_DIR"; exit 1
+fi
+if ! sudo -u "$RUN_USER" test -r "$MOVIES_DIR" -a -x "$MOVIES_DIR"; then
+    log_error "$RUN_USER cannot read $MOVIES_DIR"; exit 1
+fi
+
+# Same strict check as videoInterleaving: names go straight into nginx.
+for d in "${DOMAINS[@]}"; do
+    if ! echo "$d" | grep -qE '^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$'; then
+        log_error "Invalid domain name: $d"; exit 2
+    fi
+done
+
+port_owner() {   # prints the process listening on $1, if any
+    if command -v ss >/dev/null 2>&1; then
+        ss -Htlnp "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | head -1
+    fi
+}
+owner="$(port_owner "$PORT")"
+if [ -n "$owner" ] && ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+    log_error "Port $PORT is already used by: $owner"
+    log_info "Pick another with --port."
+    exit 1
+fi
+
+HAVE_SYSTEMD=false
+[ -d /run/systemd/system ] && HAVE_SYSTEMD=true
+
+log_success "Project: $PROJECT_DIR"
+log_success "Runs as: $RUN_USER   port: 127.0.0.1:$PORT   movies: $MOVIES_DIR"
+
+# --------------------------------------------------------------------------
+# 1. systemd service
+# --------------------------------------------------------------------------
+log_step "⚙️  Service ($SERVICE)"
+LOG_FILE="$PROJECT_DIR/$SERVICE.log"
+put_file "/etc/systemd/system/$SERVICE.service" <<EOF
+# Written by pytvProject/setup_server.sh – re-run it to change.
+[Unit]
+Description=PyTV browser player (web_player.py)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=$RUN_USER
+WorkingDirectory=$PROJECT_DIR
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VENV_PY web_player.py --host 127.0.0.1 --port $PORT --movies $MOVIES_DIR --build
+Restart=always
+RestartSec=3
+StandardOutput=append:$LOG_FILE
+StandardError=append:$LOG_FILE
+
+# gentle sandboxing: no privilege gain, system files read-only
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+put_file "/etc/logrotate.d/pytv" <<EOF
+$PROJECT_DIR/*.log {
+    daily
+    rotate 5
+    compress
+    missingok
+    copytruncate
+    size 10M
+}
+EOF
+
+if [ "$HAVE_SYSTEMD" = true ]; then
+    run systemctl daemon-reload
+    run systemctl enable --quiet "$SERVICE"
+    run systemctl restart "$SERVICE"
+    if [ "$DRY_RUN" = false ]; then
+        ok=false
+        for _ in $(seq 1 30); do
+            if "$VENV_PY" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$PORT/api/time', timeout=2)" 2>/dev/null; then
+                ok=true; break
+            fi
+            sleep 1
+        done
+        if [ "$ok" = true ]; then
+            log_success "$SERVICE is running"
+        else
+            log_error "$SERVICE did not answer on port $PORT; see $LOG_FILE"
+            exit 1
+        fi
+    fi
+else
+    log_warning "systemd is not running here; the unit was written but not started."
+fi
+
+# --------------------------------------------------------------------------
+# 2. nginx
+# --------------------------------------------------------------------------
+if [ "$USE_NGINX" = true ]; then
+    log_step "🌐 nginx site (pytv)"
+    if ! command -v nginx >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+            run apt-get update -qq
+            run apt-get install -y nginx python3-certbot-nginx
+        else
+            log_error "Install nginx (and certbot's nginx plugin) and re-run."
+            exit 1
+        fi
+    fi
+
+    SERVER_NAME="${DOMAINS[*]:-}"
+    # Re-run without --domain: keep the names already configured.
+    if [ -z "$SERVER_NAME" ] && [ -f "$SITE_AVAILABLE" ]; then
+        SERVER_NAME="$(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$SITE_AVAILABLE" | head -1)"
+        [ "$SERVER_NAME" = "_" ] && SERVER_NAME=""
+    fi
+
+    # Keep certbot's SSL lines from the HTTPS server block, as
+    # videoInterleaving's script does.
+    SSL_BLOCK=""
+    if [ -f "$SITE_AVAILABLE" ] && grep -q "ssl_certificate" "$SITE_AVAILABLE"; then
+        SSL_BLOCK="$(awk '
+            /^server[[:space:]]*\{/ { n++ }
+            n == 1 && /listen.*443|ssl_certificate|include.*letsencrypt|ssl_dhparam/ {
+                sub(/^[[:space:]]+/, ""); print "    " $0 }' "$SITE_AVAILABLE")"
+        log_info "Keeping the existing SSL (certbot) configuration"
+    fi
+
+    if [ -z "$SERVER_NAME" ]; then
+        log_warning "No --domain: PyTV answers on port 80 for any name nginx has no other site for."
+        if [ -f /etc/nginx/sites-enabled/videointerleaving ]; then
+            log_warning "videoInterleaving is on this server and is nginx's default site,"
+            log_warning "so PyTV needs its own domain: re-run with --domain tv.your-domain"
+        fi
+    fi
+
+    # IPv6 listeners only where the kernel has IPv6 (nginx -t fails otherwise)
+    LISTEN6=""
+    [ -f /proc/net/if_inet6 ] && LISTEN6="
+    listen [::]:80;"
+
+    if [ -n "$SSL_BLOCK" ]; then
+        LISTEN_80=""
+        REDIRECT_BLOCK="
+server {
+    listen 80;$LISTEN6
+    server_name ${SERVER_NAME:-_};
+    server_tokens off;
+    return 301 https://\$host\$request_uri;
+}"
+    else
+        LISTEN_80="    listen 80;$LISTEN6"
+        REDIRECT_BLOCK=""
+    fi
+
+    if [ -f "$SITE_AVAILABLE" ] && [ "$DRY_RUN" = false ]; then
+        mkdir -p /etc/nginx/pytv-backups
+        cp "$SITE_AVAILABLE" "/etc/nginx/pytv-backups/pytv.conf.$(date +%Y%m%d_%H%M%S)"
+    fi
+
+    put_file "$SITE_AVAILABLE" <<EOF
+# PyTV browser player – written by pytvProject/setup_server.sh.
+# Re-run that script to change it (certbot's SSL lines are kept).
+# Never default_server, so it can share nginx with videoInterleaving.
+server {
+    server_name ${SERVER_NAME:-_};
+$LISTEN_80
+    server_tokens off;
+    client_max_body_size 1k;
+
+    # the player only ever reads
+    if (\$request_method !~ ^(GET|HEAD)\$) { return 405; }
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+
+    location / {
+        proxy_pass http://127.0.0.1:$PORT;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        # unbuffered: /api/events is a live stream, /api/time is timed by
+        # the browser, and clips are read with Range requests
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+    }
+$SSL_BLOCK
+}
+$REDIRECT_BLOCK
+EOF
+
+    run ln -sf "$SITE_AVAILABLE" "$SITE_ENABLED"
+    # Debian's stock "default" site claims default_server and would catch
+    # requests by IP; videoInterleaving's script removes it too.
+    if [ -e /etc/nginx/sites-enabled/default ]; then
+        log_info "Disabling nginx's stock 'default' site (as videoInterleaving does)"
+        run rm -f /etc/nginx/sites-enabled/default
+    fi
+
+    if [ "$DRY_RUN" = false ]; then
+        if nginx_test="$(nginx -t 2>&1)"; then
+            if [ "$HAVE_SYSTEMD" = true ]; then
+                systemctl reload nginx 2>/dev/null || systemctl restart nginx
+            else
+                nginx -s reload 2>/dev/null || true
+            fi
+            log_success "nginx site enabled"
+        else
+            printf '%s\n' "$nginx_test" | sed 's/^/   /'
+            log_error "nginx rejected the configuration; PyTV's site was disabled again."
+            rm -f "$SITE_ENABLED"
+            exit 1
+        fi
+    fi
+fi
+
+# --------------------------------------------------------------------------
+# 3. Firewall (gentle)
+# --------------------------------------------------------------------------
+if command -v ufw >/dev/null 2>&1; then
+    log_step "🔥 Firewall (ufw)"
+    if ufw status 2>/dev/null | grep -q "Status: active"; then
+        run ufw allow OpenSSH
+        if [ "$USE_NGINX" = true ]; then run ufw allow "Nginx Full"; fi
+        log_success "ufw active: SSH and web (80/443) allowed; port $PORT stays private"
+    else
+        log_warning "ufw is installed but inactive.  To turn it on safely:"
+        echo "   sudo ufw allow OpenSSH && sudo ufw allow 'Nginx Full' && sudo ufw enable"
+    fi
+fi
+
+# --------------------------------------------------------------------------
+# Summary
+# --------------------------------------------------------------------------
+echo ""
+echo "================================================================"
+if [ "$DRY_RUN" = true ]; then
+    log_success "Dry run complete – nothing was changed"
+else
+    log_success "PyTV server ready"
+fi
+echo "   service:  sudo systemctl status $SERVICE     log: $LOG_FILE"
+if [ "$USE_NGINX" = true ]; then
+    if [ -n "${SERVER_NAME:-}" ]; then
+        for d in $SERVER_NAME; do echo "   player:   http://$d/"; done
+        if [ -z "$SSL_BLOCK" ]; then
+            echo ""
+            log_info "For HTTPS, once DNS points here:"
+            echo -n "   sudo certbot --nginx"
+            for d in $SERVER_NAME; do echo -n " -d $d"; done
+            echo ""
+        fi
+    else
+        echo "   player:   http://<this server's IP>/"
+    fi
+else
+    echo "   player:   http://127.0.0.1:$PORT/  (from your computer:"
+    echo "             ssh -L 8081:127.0.0.1:$PORT $RUN_USER@<server>, then http://localhost:8081/)"
+fi
+echo "   clock:    chronyc tracking   (System time should be well under 1 ms)"
+echo "================================================================"
