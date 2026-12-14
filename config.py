@@ -38,14 +38,15 @@ AUDIO_SINK = "fakesink" if HEADLESS else "autoaudiosink"
 HEADLESS_GL = os.environ.get("PYTV_HEADLESS_GL", "") not in ("", "0")
 
 # Reference start time ("birth") for synchronized playback.
-# The wall-clock time below is interpreted in REFERENCE_TZ.  With None it is
-# read in *this machine's* local zone (the original behaviour) – which means
-# machines in different zones (e.g. a UTC server and a Pi at home) run
-# schedules hours apart.  Set an explicit zone on every machine that must
-# stay in sync, e.g. "America/New_York".  Env PYTV_REFERENCE_TZ overrides.
-REFERENCE_TZ = os.environ.get("PYTV_REFERENCE_TZ") or None
+# The wall-clock time below is read in REFERENCE_TZ.  Like videoInterleaving
+# (BIRTH_TZ in constantStorage/bio_constants.py) it is a fixed zone, so every
+# machine – a UTC server, a Mac, a Pi – runs the same schedule whatever its
+# own time zone.  Env PYTV_REFERENCE_TZ overrides; "local" reads it in this
+# machine's own zone (the very first behaviour, which only stays in sync
+# between machines set to the same zone).
+REFERENCE_TZ = os.environ.get("PYTV_REFERENCE_TZ") or "America/New_York"
 _REF_WALL = datetime.datetime(1978, 11, 17, 7, 11, 0)
-if REFERENCE_TZ:
+if REFERENCE_TZ.lower() != "local":
     from zoneinfo import ZoneInfo
     _REF_WALL = _REF_WALL.replace(tzinfo=ZoneInfo(REFERENCE_TZ))
 REFERENCE_START_TIME = _REF_WALL.timestamp()
