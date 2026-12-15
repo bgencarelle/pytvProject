@@ -552,6 +552,13 @@ function act(a) {
       if (chanOf(dest)) beginStatic(Number(dest));
       break;
     }
+    case 'show_badge': S.overlayUntil = wallNow() + S.sched.overlay_duration; break;
+    case 'tune_name': {                // a hidden channel: its own page
+      const p = new URLSearchParams(location.search);
+      p.set('ch', String(a.name)); p.set('autostart', '');
+      location.search = String(p).replace(/=(?=&|$)/g, '');
+      break;
+    }
     case 'toggle_overlay': S.info = !S.info; break;
     case 'adjust_offset': S.timeOffset += a.delta || 0; S.errEma = null; break;
     case 'adjust_audio_bias':
@@ -572,13 +579,21 @@ function act(a) {
 }
 window.pytvAct = act;
 
+// Keyboards, TV remotes (a TV's browser, HDMI-CEC, an IR receiver on a Pi
+// – they arrive as these keys) and media buttons all change channel.
+const NEXT = { type: 'switch_channel', to: 'next' }, PREV = { type: 'switch_channel', to: 'prev' };
+const BADGE = { type: 'show_badge' }, CC = { type: 'toggle_captions' };
 const KEYS = {
-  ArrowRight: { type: 'switch_channel', to: 'next' },
-  ' ': { type: 'switch_channel', to: 'next' },
-  ArrowLeft: { type: 'switch_channel', to: 'prev' },
+  ArrowRight: NEXT, ' ': NEXT, ArrowLeft: PREV,
+  ArrowUp: NEXT, ArrowDown: PREV, PageUp: NEXT, PageDown: PREV,         // CH+ / CH−
+  ChannelUp: NEXT, ChannelDown: PREV, MediaTrackNext: NEXT, MediaTrackPrevious: PREV,
+  Enter: BADGE, Info: BADGE, ClosedCaptionToggle: CC, Subtitle: CC,
   i: { type: 'toggle_overlay' },
   f: { type: 'toggle_fullscreen' },
-  c: { type: 'toggle_captions' },
+  c: CC,
+};
+// sync tuning: only with ?debug – on a remote, digits pick a channel
+const TUNE = {
   1: { type: 'adjust_offset', delta: +0.001 },
   2: { type: 'adjust_offset', delta: -0.001 },
   3: { type: 'adjust_offset', delta: +0.100 },
@@ -586,11 +601,53 @@ const KEYS = {
   5: { type: 'adjust_audio_bias', delta: +0.001 },
   6: { type: 'adjust_audio_bias', delta: -0.001 },
 };
+// some TV browsers send CH+/CH− only as key codes (Samsung, LG: 427/428)
+const KEYCODES = { 427: NEXT, 428: PREV, 33: NEXT, 34: PREV, 457: BADGE, 460: CC };
+let digits = '', digitTimer = 0;
+function typeDigit(d) {                 // "1", "2" → channel 12, like a TV
+  digits = (digits + d).slice(-3);
+  toast(`CH ${digits}_`);
+  clearTimeout(digitTimer);
+  const go = () => {
+    const n = Number(digits); digits = '';
+    if (chanOf(n) && !chanOf(n).hidden) act({ type: 'switch_channel', to: n });
+    else toast(`No channel ${n}`);
+  };
+  digitTimer = setTimeout(go, digits.length >= 3 ? 0 : 1300);
+}
 document.addEventListener('keydown', (e) => {
   if (!S.started) return;
-  const a = KEYS[e.key];
-  if (a) { act(a); e.preventDefault(); }
+  const a = (S.debug && TUNE[e.key]) || KEYS[e.key] || (e.key === 'Unidentified' || !e.key ? KEYCODES[e.keyCode] : null);
+  if (a) { act(a); e.preventDefault(); return; }
+  if (/^[0-9]$/.test(e.key) && !S.debug) { typeDigit(e.key); e.preventDefault(); }
 });
+
+// touch: swipe to change channel (left or up: next), tap to see which it is
+let touch0 = null;
+addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'mouse') return;
+  touch0 = { x: e.clientX, y: e.clientY, t: performance.now() };
+});
+addEventListener('pointerup', (e) => {
+  if (!touch0 || !S.started) { touch0 = null; return; }
+  const dx = e.clientX - touch0.x, dy = e.clientY - touch0.y, dt = performance.now() - touch0.t;
+  touch0 = null;
+  const far = Math.max(40, Math.min(innerWidth, innerHeight) * 0.08);
+  if (dt < 900 && Math.abs(dx) > far && Math.abs(dx) > Math.abs(dy) * 1.5) act(dx < 0 ? NEXT : PREV);
+  else if (dt < 900 && Math.abs(dy) > far && Math.abs(dy) > Math.abs(dx) * 1.5) act(dy < 0 ? NEXT : PREV);
+  else if (dt < 400 && Math.abs(dx) < 15 && Math.abs(dy) < 15) act(BADGE);
+});
+addEventListener('pointercancel', () => { touch0 = null; });
+
+// headphone, Bluetooth-remote and lock-screen buttons: next / previous
+function mediaButtons() {
+  const ms = navigator.mediaSession;
+  if (!ms) return;
+  try {
+    ms.setActionHandler('nexttrack', () => act(NEXT));
+    ms.setActionHandler('previoustrack', () => act(PREV));
+  } catch (_) { /* not offered here */ }
+}
 
 // ── captions (.srt, parsed by the server – the same cues as the local player)
 const SUBS = new Map();            // cue URL → cues | null while loading
@@ -733,6 +790,7 @@ async function start() {
   $('start').classList.remove('on');
   initAudio();
   if (actx.state !== 'running') await actx.resume().catch(() => {});
+  mediaButtons();
 }
 
 async function main() {
@@ -765,7 +823,10 @@ async function main() {
   });
 
   try {
-    const es = new EventSource('/api/events');
+    // ?remote=<name>: this screen also takes commands sent to that name
+    // (/action?cmd=…&to=<name>&key=… – the setup page's remote key)
+    const dev = (qs.get('remote') || '').trim().slice(0, 40);
+    const es = new EventSource('/api/events' + (dev ? '?device=' + encodeURIComponent(dev) : ''));
     es.onmessage = (m) => { try { act(JSON.parse(m.data)); } catch (_) {} };
   } catch (_) { /* no remote */ }
 

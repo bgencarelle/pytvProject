@@ -7,8 +7,8 @@ Endpoints
 /               → HTML page with buttons, overlay text, diagnostics, and link to /log
 /overlay        → JSON array of overlay text lines
 /diag, /data    → JSON object of diagnostic metrics
-/action?cmd=…   → inject control commands (next, prev, offset, toggle,
-                   captions, quit)
+/action?cmd=…   → inject control commands (next/up, prev/down, ch&n=<n>,
+                   badge, offset, toggle, captions, quit)
 /log            → contents of runtime.log (if present)
 """
 
@@ -219,13 +219,22 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         if getattr(config, "WEB_REMOTE_BROADCAST", False):
             act = web_player.action_from_query(qs)
             if act:
-                web_player.BROADCAST.post(act)
+                web_player.BROADCAST.post(act, qs.get("to", [""])[0] or None)
 
-        if cmd == "next":
+        if cmd in ("next", "up"):
             EventManager.post({"type": "switch_channel", "to": "next"})
 
-        elif cmd == "prev":
+        elif cmd in ("prev", "down"):
             EventManager.post({"type": "switch_channel", "to": "prev"})
+
+        elif cmd == "ch":                 # a numbered channel (hidden ones: browser only)
+            n = qs.get("n", [""])[0].strip()
+            if not (n.isdigit() and int(n) in self.server.tv.ch_mgr.channels):   # type: ignore
+                return self.send_error(404, "No such channel")
+            EventManager.post({"type": "switch_channel", "to": int(n)})
+
+        elif cmd == "badge":              # the local player shows it on each change
+            pass
 
         elif cmd == "toggle":
             EventManager.post({"type": "toggle_overlay"})

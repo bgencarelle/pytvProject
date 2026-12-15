@@ -1,5 +1,7 @@
 html, body {
   margin: 0; height: 100%; background: #000; overflow: hidden;
+  touch-action: none; overscroll-behavior: none;   /* swipes change channel */
+  -webkit-user-select: none; user-select: none;
   cursor: none; font-family: monospace; color: #0f0;
 }
 /* the screen: the shape set in the setup page (player.js sets --ar; no

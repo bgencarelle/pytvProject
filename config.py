@@ -85,6 +85,12 @@ WEB_POLL_MS = 1000
 # connected to this instance – for kiosk setups.  Keep False on public sites.
 WEB_REMOTE_BROADCAST = False
 
+# A key that lets /action?cmd=…&to=<screen>&key=<key> steer one named screen
+# (a browser opened with ?remote=<screen>) on a public site, and no other –
+# for a Raspberry Pi or TV with a remote watching the public site.  "" = off.
+# The setup page (Look & fonts → Remote control) makes one and wins over this.
+WEB_REMOTE_KEY = ""
+
 # Screen shape in the browser player: "4:3", "16:9", any "W:H", or "auto"
 # (the whole window).  SCREEN_FIT: "contain" shows the whole picture (black
 # bars where it doesn't fit), "cover" fills the shape and cuts the edges.

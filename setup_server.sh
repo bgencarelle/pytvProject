@@ -30,7 +30,8 @@
 #     accepts GET/HEAD only and hides its version.  With --no-nginx it
 #     listens on all interfaces, on its own port, like videoInterleaving's
 #     8080 stream;
-#   * remote control (/action) stays off;
+#   * remote control (/action) stays off – unless the setup page makes a
+#     remote key, and then only for screens opened with ?remote=<name>;
 #   * ufw: installed if missing; the same rules videoInterleaving's
 #     setup_app.sh and setup_nginx.sh add (Nginx Full and its ports), plus
 #     SSH (every port sshd listens on) and PyTV's port; then turned on.

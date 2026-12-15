@@ -114,6 +114,9 @@
   <p class="hint" style="margin:.2rem 0 .4rem">Fonts in movies/fonts can be used for badges and captions, in both players. Add .ttf or .otf files here (up to 32 MB each).</p>
   <div id="drop">Drop font files here, or <input type="file" id="fontfile" accept=".ttf,.otf" multiple></div>
   <div id="fontlist"></div>
+  <h2>Remote control</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">Lets a TV remote, an IR remote on a Raspberry Pi (utilities/remote_bridge.py) or any script change channels on one screen of the site. Open that screen with <code>?remote=&lt;name&gt;</code>; the remote sends to that name with this key. Keep the key to yourself – whoever has it can change channels on your screens (only on screens opened with ?remote=). A kiosk's own player (runKiosk.sh) needs no key.</p>
+  <div id="remotekey"></div>
 </div>
 <div id="done"><h2>Saved and closed.</h2><p>The configuration page is gone. Run <code>configure.py</code> again to change channels.</p><p id="donenotes" class="muted" style="white-space:pre-wrap"></p></div>
 <div id="status"></div>
@@ -169,6 +172,8 @@ function loadState(st) {
   S.tdef = st.transition_default;
   S.siteLook = { ...(st.site && st.site.transition || st.transition_default) };
   S.screen = { ...(st.site && st.site.screen || { aspect: '4:3', fit: 'contain' }) };
+  S.remoteKey = st.site && st.site.remote_key || '';
+  S.playerPort = st.player_port || 8080;
   S.stay = !!st.stay;
   $('finish').style.display = S.stay ? 'none' : '';
   $('stayinfo').style.display = S.stay ? '' : 'none';
@@ -428,8 +433,32 @@ function renderScreen() {
     !known ? el('span', {}, cw, ' : ', chh) : null,
     el('label', {}, 'Picture ', fit), demo, el('span', { className: 'hint', textContent: 'a 16:9 video in this shape' })].filter(Boolean));
 }
+function newKey() {
+  const a = new Uint8Array(18); crypto.getRandomValues(a);
+  return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_');
+}
+function renderRemote() {
+  // behind the web server (/setup/) the player is this site; else its own port
+  const on = !!S.remoteKey, base = location.pathname.startsWith('/setup')
+    ? location.origin + '/' : `${location.protocol}//${location.hostname}:${S.playerPort}/`;
+  const kids = [el('label', {}, el('input', { type: 'checkbox', checked: on,
+      onchange: e => { S.remoteKey = e.target.checked ? newKey() : ''; markDirty(); renderLook(); } }), ' Remotes may change channels on named screens')];
+  if (on) {
+    const ex = cmd => `${base}action?cmd=${cmd}&to=living-room&key=${S.remoteKey}`;
+    kids.push(el('div', { style: 'margin:.5rem 0' }, 'Key ', el('code', { textContent: S.remoteKey }), ' ',
+        el('button', { textContent: 'New key', title: 'The old key stops working once you save',
+          onclick: () => { S.remoteKey = newKey(); markDirty(); renderLook(); } })),
+      el('div', { className: 'hint', style: 'white-space:pre-wrap;font-family:monospace' }, [
+        `screen:   ${base}?remote=living-room`,
+        `next:     ${ex('next')}`, `previous: ${ex('prev')}`, `channel:  ${ex('ch')}&n=12`, `badge:    ${ex('badge')}`,
+        `Pi + IR:  python3 utilities/remote_bridge.py --input auto --url ${base}action --to living-room --key ${S.remoteKey}`].join('\n')),
+      el('div', { className: 'hint', textContent: 'Press Save for a new or changed key to work.' }));
+  }
+  $('remotekey').replaceChildren(...kids);
+}
 function renderLook() {
   renderScreen();
+  renderRemote();
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
   const rows = (FONTS ? FONTS.folder : []).map(f => {
     const users = fontUsers(f.file), fam = previewFont({ folder: f.file });
@@ -912,7 +941,7 @@ function planBody() {
     } else channels[k] = S.plan[k].map(entry);
   }
   return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
-                                                  transition: S.siteLook, screen: S.screen,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }

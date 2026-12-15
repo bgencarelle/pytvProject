@@ -15,12 +15,19 @@ Routes
   /api/schedule           JSON schedule
   /api/time               {"t": server epoch seconds}  (?sync: + chrony status)
   /api/events             Server-Sent Events: remote-control actions
+                          (?device=<name>: also the ones sent to that screen)
+  /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
 
 Standalone (no local display / GStreamer needed – e.g. a VPS or the web version):
     python3 web_player.py [--port 8080] [--host ADDR] [--movies DIR] [--remote]
 --remote enables /action?cmd=… to control every connected browser (kiosk
-use).  Leave it off for public sites.
+use).  Leave it off for public sites.  There, a remote key (config.py
+WEB_REMOTE_KEY, or the setup page) lets /action steer one named screen –
+a browser opened with ?remote=<name> – and no other:
+    /action?cmd=next&to=kitchen&key=<key>
+Commands: next (up), prev (down), ch&n=<number or hidden name>, badge,
+toggle (info), captions, offset&ms=<±ms>.
 
 When the local player runs (main.py) these routes are also served by
 web_remote.py on the same port.
@@ -29,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import hmac
 import http.server
 import json
 import mimetypes
@@ -42,7 +50,7 @@ import urllib.parse
 import captions
 import chrony_status
 import config
-from channel_manager import (CHANGED_STAMP, PAUSE_SENTINEL, TICK_HZ,
+from channel_manager import (CHANGED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
                              ChannelManager)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -195,28 +203,37 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
 
 # ── remote-control broadcast (Server-Sent Events) ──────────────────────────
 class Broadcaster:
+    """Actions to connected browsers: to all, or to the screens of one name
+    (a browser opened with ?remote=<name>)."""
+
     def __init__(self):
-        self._subs: list[queue.Queue] = []
+        self._subs: dict[queue.Queue, str] = {}
         self._lock = threading.Lock()
 
-    def subscribe(self) -> queue.Queue:
+    def subscribe(self, device: str = "") -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=100)
         with self._lock:
-            self._subs.append(q)
+            self._subs[q] = device.strip().lower()
         return q
 
     def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
-            if q in self._subs:
-                self._subs.remove(q)
+            self._subs.pop(q, None)
 
-    def post(self, action: dict) -> None:
+    def post(self, action: dict, to: str | None = None) -> int:
+        """Send *action*; returns how many screens it reached."""
+        to = to.strip().lower() if to else None
+        n = 0
         with self._lock:
-            for q in self._subs:
+            for q, dev in self._subs.items():
+                if to is not None and dev != to:
+                    continue
                 try:
                     q.put_nowait(action)
+                    n += 1
                 except queue.Full:
                     pass
+        return n
 
 
 BROADCAST = Broadcaster()
@@ -387,11 +404,12 @@ def _not_modified(h, etag: str, mtime: float) -> bool:
 
 
 def _events(h) -> bool:
+    dev = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("device", [""])[0]
     h.send_response(200)
     h.send_header("Content-Type", "text/event-stream")
     h.send_header("Cache-Control", "no-store")
     h.end_headers()
-    q = BROADCAST.subscribe()
+    q = BROADCAST.subscribe(dev[:40])
     try:
         h.wfile.write(b": hello\n\n")
         h.wfile.flush()
@@ -412,11 +430,20 @@ def _events(h) -> bool:
 def action_from_query(qs: dict) -> dict | None:
     """Same /action?cmd=… vocabulary as web_remote.py."""
     cmd = qs.get("cmd", [""])[0]
-    if cmd == "next":
+    if cmd in ("next", "up"):
         return {"type": "switch_channel", "to": "next"}
-    if cmd == "prev":
+    if cmd in ("prev", "down"):
         return {"type": "switch_channel", "to": "prev"}
-    if cmd == "toggle":
+    if cmd == "ch":                     # a channel by number, or a hidden one by name
+        n = qs.get("n", [""])[0].strip()
+        if n.isdigit() and int(n) <= 999:
+            return {"type": "switch_channel", "to": int(n)}
+        if HIDDEN_NAME.match(n):
+            return {"type": "tune_name", "name": n}
+        return None
+    if cmd == "badge":                  # show which channel this is
+        return {"type": "show_badge"}
+    if cmd in ("toggle", "info"):
         return {"type": "toggle_overlay"}
     if cmd == "captions":
         return {"type": "toggle_captions"}
@@ -476,6 +503,33 @@ class _Live:
         return self.mgr
 
 
+def remote_key(ch_mgr: ChannelManager) -> str:
+    """The key that lets /action steer a named screen ("" = none): the
+    setup page's (movies/pytv.json), else config.py WEB_REMOTE_KEY."""
+    k = ch_mgr.settings.get("remote_key")
+    k = k if isinstance(k, str) else getattr(config, "WEB_REMOTE_KEY", "")
+    return k if len(k or "") >= 12 else ""
+
+
+def remote_action(h, ch_mgr: ChannelManager, query: str, remote: bool) -> bool:
+    """/action?cmd=…[&to=<screen>][&key=…] → connected browsers.  With
+    *remote* (a kiosk's own server) anyone may, to every screen; otherwise
+    only with the remote key, and only to one named screen."""
+    qs = urllib.parse.parse_qs(query)
+    to = qs.get("to", [""])[0].strip()[:40] or None
+    key, given = remote_key(ch_mgr), qs.get("key", [""])[0]
+    if not remote and not (key and to and hmac.compare_digest(given.encode(), key.encode())):
+        h.send_error(403 if key else 404, "Remote control is off here" if not key
+                     else "Needs the remote key and a screen name (to=...)")
+        return True
+    act = action_from_query(qs)
+    if not act:
+        h.send_error(400, "Unknown cmd")
+        return True
+    n = BROADCAST.post(act, to)
+    return _json(h, {"ok": True, "screens": n})
+
+
 def serve(port: int, ch_mgr: ChannelManager, remote: bool,
           host: str = "") -> None:
     live = _Live(ch_mgr)
@@ -491,14 +545,8 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
             path = "/player" if u.path in ("/", "/index.html") else u.path
             if handle(self, live.get(), path, head):
                 return
-            if path == "/action" and remote:
-                act = action_from_query(urllib.parse.parse_qs(u.query))
-                if not act:
-                    return self.send_error(400, "Unknown cmd")
-                BROADCAST.post(act)
-                self.send_response(204)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+            if path == "/action":
+                remote_action(self, live.get(), u.query, remote)
                 return
             self.send_error(404, "Not found")
 

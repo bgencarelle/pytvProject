@@ -29,6 +29,7 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
   on demand or always on next to the player.  
 * **Captions** – `.srt` files shown in both players, font chosen per channel.  
 * **Web-based remote control** – `main.py` runs a `web_remote` server.  
+* **Remotes** – TV remotes, HDMI-CEC and IR receivers (`utilities/remote_bridge.py`), channel numbers, swipe on phones.  
 * **Dynamic time-shifting** – `adjust_offset` skews the whole timeline (not just a seek).  
 * **Extensible events** – central `EventManager.post()` API for new inputs.
 
@@ -274,6 +275,70 @@ quality (see *Lighter copies*), `?debug` sync diagnostics,
 `?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
 *Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
 clips they already have.
+`?remote=<name>` names the screen for remote controls (see *Remotes*).
+
+On phones and tablets: swipe left (or up) for the next channel, right (or
+down) for the previous one; tap to show the channel badge.
+
+### Remotes: TV remotes, HDMI-CEC, IR on a Raspberry Pi
+
+Channels are changed by GET requests to the player's server:
+
+```
+/action?cmd=next | prev | up | down       next / previous channel
+/action?cmd=ch&n=12                       channel 12 (or n=<hidden name>)
+/action?cmd=badge                         show the channel badge
+/action?cmd=captions | info               captions on/off, info overlay
+```
+
+The answer is `{"ok": true, "screens": N}` – how many screens got it.
+
+* **Kiosk** (`runKiosk.sh`, or `web_player.py --remote`): anyone who can
+  reach the server may send, to every screen.  The server listens on
+  localhost, so that is the Pi itself.
+* **Public site**: off, unless *Look & fonts → Remote control* in the setup
+  page makes a **remote key**.  Then a request needs `&to=<name>&key=<key>`
+  and reaches only screens opened with `?remote=<name>`; other viewers
+  can't be steered.  The page shows ready-made addresses; *New key* (and
+  Save) stops the old one.  `WEB_REMOTE_KEY` in `config.py` is the same
+  without the page.  The key is in the request address, so it is in
+  nginx's access log – use HTTPS, and keep the log private.
+* **Local player** (`main.py`): its web remote on :8080 takes the same
+  commands (`ch` picks numbered channels only; `badge` does nothing there).
+
+**Keys in the browser.**  The player reacts to what TV browsers, Android
+TV boxes and HDMI-CEC already send as keys: arrows, Page Up/Down, Channel
+Up/Down, next/previous track (also as media-session buttons), digits (`1`
+then `2` → channel 12, as on a TV), OK/Enter/Info (badge), Subtitle
+(captions).  So on many TVs and boxes the remote works with nothing set up.
+With `?debug`, keys `1`–`6` keep their sync-tuning meaning (see *Controls*).
+
+**`utilities/remote_bridge.py`** reads a remote on the Pi and sends the
+presses to `/action`:
+
+```bash
+python3 utilities/remote_bridge.py --list                    # input devices
+python3 utilities/remote_bridge.py --input auto --grab       # IR receiver(s)
+python3 utilities/remote_bridge.py --cec                     # the TV's remote (sudo apt install cec-utils)
+# a screen watching the public site, opened with ?remote=living-room:
+python3 utilities/remote_bridge.py --input auto --url https://tv.example.com/action --to living-room --key <key>
+```
+
+* IR receiver (e.g. a TSOP38238 on GPIO 18): add `dtoverlay=gpio-ir,gpio_pin=18`
+  to `/boot/firmware/config.txt`, reboot, then `sudo ir-keytable -p all -t`
+  shows the remote's codes; load a keymap with `ir-keytable -w` (package
+  `ir-keytable`).  The bridge reads the keys the kernel makes
+  (`KEY_CHANNELUP`, `KEY_1`, …).  You need to be in the `input` group (or use sudo).
+* `--grab` keeps the presses away from the browser, so the kiosk doesn't
+  change channel twice (once from the bridge, once as a key).
+* HDMI-CEC: the Pi's HDMI port takes the TV's remote when the TV's CEC
+  setting is on (Anynet+, SimpLink, Bravia Sync, …).  Chromium often gets
+  those presses as keys already; use `--cec` when it doesn't.
+* LIRC instead: run curl from `irexec`, e.g.
+  `config = curl -s 'http://localhost:8080/action?cmd=next'`.
+* Run it at boot with a systemd unit, `ExecStart=/usr/bin/python3
+  /home/pi/pytvProject/utilities/remote_bridge.py --input auto --grab`,
+  `Restart=always`.
 
 ### Lighter copies (bandwidth)
 
@@ -330,7 +395,8 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
   `127.0.0.1:8180` (all interfaces with `--no-nginx`), sandboxed (`NoNewPrivileges`, `ProtectSystem=full`, …),
   restarts on failure, logs to `pytv-web.log` (rotated).
 * nginx site `/etc/nginx/sites-available/pytv` – its own file, never
-  `default_server`; GET/HEAD only, version hidden, remote control off.
+  `default_server`; GET/HEAD only, version hidden, remote control off
+  (unless you make a remote key – see *Remotes*).
   Re-running the script keeps certbot's SSL lines and adds the
   HTTP→HTTPS redirect.
 * Next to videoInterleaving: give PyTV its own (sub)domain.  It avoids
@@ -508,14 +574,19 @@ VPS (e.g. 2 vCPU) is the closest stand-in for a Raspberry Pi.
 `f` — toggle fullscreen  
 `q / Esc` — quit (local player)
 
-Web remote: `/action?cmd=next|prev|toggle|captions|quit` and
-`/action?cmd=offset&ms=±N`.
+`↑ / ↓`, Page Up/Down, Channel Up/Down — change channel  
+`0`–`9` — browser: type a channel number  
+Enter / Info — browser: show the channel badge
+
+Web remote: `/action?cmd=next|prev|toggle|captions|quit`,
+`/action?cmd=ch&n=N` and `/action?cmd=offset&ms=±N` (see *Remotes*).
 
 ### Advanced sync controls
 
 `1 / 2` — adjust time offset ±1 ms  
 `3 / 4` — adjust time offset ±100 ms  
 `5 / 6` — browser only: audio bias ±1 ms (see *Audio sync*)  
+(In the browser these keys need `?debug`; without it digits pick channels.)  
 
 (These modify `self.time_offset` in **app.py**, skewing this instance relative to `REFERENCE_START_TIME`.)
 
@@ -523,7 +594,9 @@ Web remote: `/action?cmd=next|prev|toggle|captions|quit` and
 
 ## Extending PyTV
 
-Add new inputs (e.g. IR remote, GPIO) by posting actions to the central EventManager:
+For remotes, `/action` and `utilities/remote_bridge.py` (see *Remotes*) are
+usually enough.  Inside the local player, add new inputs (e.g. GPIO) by
+posting actions to the central EventManager:
 
 ```python
 from events import EventManager

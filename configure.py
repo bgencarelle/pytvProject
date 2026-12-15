@@ -316,12 +316,16 @@ def state(lib: Library) -> dict:
         "site": _site(lib),
         "transition_default": TRANSITION_DEFAULT,
         "stay": lib.stay,
+        "player_port": int(getattr(config, "WEB_PORT", 8080)),
         "settings": {**{str(ch): _settings(lib, d)
                         for ch, d in lib.chan_dirs().items()},
                      **{"~" + name: _settings(lib, d)
                         for name, d in lib.hidden_dirs().items()}},
     }
 
+
+# the remote key (web_player.py /action?…&to=<screen>&key=…): 12–64 safe characters
+_REMOTE_KEY = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 
 # a channel group's member: "7" (numbered) or "~haru" (hidden)
 _GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
@@ -339,6 +343,8 @@ def _site(lib: Library) -> dict:
     st.setdefault("pause_cards", bool(getattr(config, "PAUSE_CARDS", True)))
     st["transition"] = normalize_transition(st.get("transition"))
     st["screen"] = normalize_screen(st.get("screen"))
+    rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
+    st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
     st["badge_presets"] = [
         {"name": str(p["name"])[:40], "style": normalize_badge(p.get("style"))}
@@ -366,6 +372,9 @@ def _write_site(lib: Library, new: dict) -> None:
         st["transition"] = normalize_transition(new["transition"])
     if isinstance(new.get("screen"), dict):            # shape of the picture
         st["screen"] = normalize_screen(new["screen"])
+    if isinstance(new.get("remote_key"), str):         # "" = remotes off
+        rk = new["remote_key"].strip()
+        st["remote_key"] = rk if _REMOTE_KEY.match(rk) else ""
     if isinstance(new.get("badge_presets"), list):     # your saved badge looks
         out = []
         for p in new["badge_presets"][:30]:
