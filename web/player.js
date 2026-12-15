@@ -969,25 +969,50 @@ function guideSpan(rows) {
 }
 // text widths, for fitting words to their bar (canvas, in the guide's font)
 const gMeasure = document.createElement('canvas').getContext('2d');
-function textW(text, fam, px) {
-  gMeasure.font = `${px}px ${fam}`;
+function textW(text, fam, px, bold) {
+  gMeasure.font = `${bold ? 'bold ' : ''}${px}px ${fam}`;
   return gMeasure.measureText(text).width;
 }
-// the biggest size (≤ max) at which *text* fits w×h px, in one line or two
-function fitText(text, fam, w, h, max, oneLine) {
-  if (!text || w < max * 0.9) return null;
-  const w100 = textW(text, fam, 100) || 1;
+// the biggest size (≤ max) at which *text* fits w×h px, on one to three lines
+function fitText(text, fam, w, h, max, oneLine, bold) {
+  if (!text || w < max * 0.6) return null;
+  const w100 = textW(text, fam, 100, bold) || 1;
   const one = Math.min(max, h / 1.25, w / w100 * 100);
-  if (one >= max * 0.75 || oneLine) return { fs: Math.max(one, max * 0.5), two: false };
-  const two = Math.min(max, h / 2.5, w * 1.8 / w100 * 100);
-  return two > one ? { fs: Math.max(two, max * 0.4), two: true } : { fs: Math.max(one, max * 0.4), two: false };
+  const least = Math.min(max, Math.max(gMinFs, max * 0.3));   // smaller can't be read: cut it off instead
+  if (one >= max * 0.75 || oneLine) return { fs: Math.max(one, least), two: false, lines: 1 };
+  // two or three lines, if that lets the words be bigger (wrapping wastes a little of each line)
+  // no word wider than the cell, or it is cut off mid-word
+  const word100 = Math.max(...text.split(/\s+/).map((x) => textW(x, fam, 100, bold) || 1));
+  let best = { fs: one, lines: 1 };
+  for (const k of [2, 3]) {
+    const fs = Math.min(max, h / (k * 1.1 + 0.2), w * k * 0.88 / w100 * 100, w / word100 * 100);
+    if (fs > best.fs * 1.05) best = { fs, lines: k };
+  }
+  if (best.fs >= least) return { fs: best.fs, two: best.lines > 1, lines: best.lines };
+  // at the least size: as many lines as there is room for, the rest cut off
+  if (h < least * 1.15) return null;
+  const lines = Math.max(1, Math.min(3, Math.floor((h / least - 0.2) / 1.1)));
+  return { fs: least, two: lines > 1, lines };
 }
+const clampCss = (fit) => fit.lines > 2 ? `;-webkit-line-clamp:${fit.lines}` : '';
 const cell = (text, fit, cls, style) => !fit ? `<b class="${cls}" style="${style}"></b>` :
-  `<b class="${cls}${fit.two ? ' two' : ''}" style="${style};font-size:${fit.fs.toFixed(1)}px"><span>${esc(text)}</span></b>`;
+  `<b class="${cls}${fit.two ? ' two' : ''}" style="${style};font-size:${fit.fs.toFixed(1)}px"><span style="${clampCss(fit).slice(1)}">${esc(text)}</span></b>`;
 const GUIDE_LOOK = { title: 'Guide', size: 100, spotlight: true, font: null, bg: '#0b1630', fg: '#e8eefc',
   accent: '#ffd34d', bar: '#1d3a78', now_bar: '#2f5fc4', bar_text: '#e8eefc' };
+// time columns: about four across what the guide shows
+const SLOTS = [60, 120, 300, 600, 900, 1200, 1800, 3600];
+// A programme guide, as on cable: the title, a box about one programme (each
+// channel in turn), a bar of times, and a grid – a row per channel, a cell
+// per video, its name over its question.  The grid starts at the current
+// time column; with more channels than fit it scrolls up slowly, round and
+// round.  Neighbours that share a line (one person, many questions, or one
+// question, many people) have it once, across them all.
+let gScroll = null, gMinFs = 8;                                  // {el, rowsH, speed}: the rolling grid
 function drawGuide(t, show) {
   gEl.classList.toggle('on', show);
+  if (show && gScroll && gScroll.el.isConnected) {   // the roll moves every frame
+    gScroll.el.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
+  }
   if (!show || t - gLast < 0.5) return;
   gLast = t;
   const L = { ...GUIDE_LOOK, ...(chanOf(S.ch).look || {}) };
@@ -997,140 +1022,134 @@ function drawGuide(t, show) {
   if (gEl.dataset.vars !== vars) { gEl.style.cssText = vars; gEl.dataset.vars = vars; }
   const k = L.size / 100;
   const rows = guideRows();
-  const span = guideSpan(rows);
-  const ws = t - span * 0.08, we = ws + span;       // "now" a little in from the left
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
-  const pad = H * 0.02 * 2;
-  // the words at the top, as big as fit (leaving the badge its corner)
+  const pad = H * 0.025;
+  gMinFs = Math.max(7, H * 0.02);
+  // the times: columns of a round length, from the one we are in
+  let span = guideSpan(rows);
+  const slot = SLOTS.reduce((best, x) => Math.abs(span / x - 4) < Math.abs(span / best - 4) ? x : best, SLOTS[0]);
+  const cols = Math.max(2, Math.round(span / slot));
+  span = cols * slot;
+  const ws = Math.floor(t / slot) * slot, we = ws + span;
+  // heights: title, the box, the times, the grid
   const bp = (chanOf(S.ch).badge || {}).pos || 'tr';
   const room = bp[0] === 't' ? W * (bp === 'tc' ? 0.56 : 0.78) : W;
-  const headMax = H * 0.075 * k;
-  const titleFs = Math.min(headMax, (room - pad) / (textW(L.title, fam, 100) || 1) * 100 * 0.97);
-  const headH = headMax * 1.45, rulerH = H * 0.06;
-  const headPad = bp === 'tl' ? `padding-left:${W - room}px` : bp === 'tc' ? 'justify-content:center' : '';
-  const avail = H - pad / 2 - headH - rulerH;
-  // rows share the height; few rows leave the room below to a "now on" panel
-  const spotMin = H * 0.26;
-  let rowH, per = rows.length, pages = 1, spot = false;
-  if (L.spotlight && rows.length && rows.length * H * 0.13 <= avail - spotMin) {
-    rowH = Math.min(H * 0.2, (avail - spotMin) / rows.length);
-    spot = true;
-  } else {
-    rowH = Math.min(H * 0.25, avail / Math.max(1, rows.length));
-    if (rowH < H * 0.075) {
-      rowH = H * 0.075;
-      per = Math.max(1, Math.floor(avail / rowH));
-      pages = Math.ceil(rows.length / per);
-    }
+  const headMax = H * 0.07 * k;
+  const titleFs = Math.min(headMax, (room - pad * 2) / (textW(L.title, fam, 100, true) || 1) * 100 * 0.97);
+  const headH = headMax * 1.4, timeH = H * 0.06;
+  let infoH = L.spotlight && rows.length ? H * 0.27 : 0;
+  let gridH = H - pad - headH - infoH - timeH;
+  let rowH = Math.min(H * 0.2, Math.max(H * 0.1, gridH / Math.max(1, rows.length)));
+  const roll = rows.length * rowH > gridH + 1;       // too many: the grid rolls
+  if (!roll) {                                       // few: what the rows leave goes to the box
+    rowH = Math.min(H * 0.2, gridH / Math.max(1, rows.length));
+    const spare = gridH - rows.length * rowH;
+    if (infoH) { const more = Math.min(spare, H * 0.4 - infoH); infoH += more; gridH -= more; }
   }
-  const page = Math.floor(t / 8) % pages;
-  const shown = rows.slice(page * per, page * per + per);
-  const two = rowH >= H * 0.095;                     // room for name and phrase apart
-  const fs = Math.min(rowH * (two ? 0.27 : 0.4) * k, rowH * 0.42);
-  const step = [60, 120, 300, 600, 900, 1800, 3600].find((x) => x * 7 >= span) || 3600;   // ≤ 7 marks
+  const fs = Math.min(rowH * 0.3 * k, rowH * 0.4);
   // the channel column: as wide as its longest number or name needs
-  const colPx = Math.min(W * 0.28, Math.max(W * 0.08,
-    Math.max(...shown.map((r) => Math.max(textW(r.num, fam, fs), textW(r.name, fam, fs))), textW(hhmm(t) + ' 9/9', fam, rulerH * 0.62)) + fs * 1.4));
-  const colW = colPx / W;
-  const trackPx = W - colPx - pad;
+  const colPx = Math.min(W * 0.26, Math.max(W * 0.1,
+    Math.max(...rows.map((r) => Math.max(textW(r.num, fam, fs * 1.2), textW(r.name, fam, fs * 0.85))), textW(hhmm(t), fam, timeH * 0.55)) + fs * 1.2));
+  const trackPx = W - colPx - pad * 2;
   const px = (x) => (x - ws) / span * trackPx;
-  const pos = (l, w) => `left:${(l - ws) / span * 100}%;width:${w / span * 100}%`;
-  let ruler = '';
-  for (let x = Math.ceil(ws / step) * step; x < we; x += step) ruler += `<span style="left:${((x - ws) / span * 100).toFixed(3)}%">${hhmm(x)}</span>`;
+  const pos = (l, w) => `left:${((l - ws) / span * 100).toFixed(3)}%;width:${(w / span * 100).toFixed(3)}%`;
   const words = (chan, i) => ((chan.listing && chan.listing[i]) || (chan.names && chan.names[i]) || '').split('\n').filter(Boolean);
-  let body = '';
-  for (const r of shown) {
+  const pick = rows.length ? Math.floor(t / 8) % rows.length : -1;   // the row in the box
+  // the times along the top
+  let times = '';
+  for (let x = ws; x < we - 1; x += slot) times += `<span style="${pos(x, slot)}">${hhmm(x)}</span>`;
+  // a row's cells
+  const rowHtml = (r, ri) => {
     const bars = guideBars(r.chan, ws, we).map((b) => ({ ...b, gap: r.chan.files[b.i] === null, w: words(r.chan, b.i) }));
-    // neighbours often share a line (one person asked many questions, or one
-    // question put to many people): that line is said once, across them all,
-    // and each bar has the room for its own
-    // (the pauses between them don't count)
     const real = bars.filter((b) => !b.gap && b.w.length > 1);
     let shared = -1;
-    if (two) {
-      const same = [0, 1].map((n) => real.reduce((c, b, j) => c + (j && b.w[n] === real[j - 1].w[n] ? 1 : 0), 0));
-      if (Math.max(...same) > 0) shared = same[1] > same[0] ? 1 : 0;
-    }
-    const barH = rowH * 0.84;
-    const cs = [];                                     // {text, fit, cls, style}
-    let cells = '';
+    const same = [0, 1].map((n) => real.reduce((c, b, j) => c + (j && b.w[n] === real[j - 1].w[n] ? 1 : 0), 0));
+    if (Math.max(...same) > 0) shared = same[1] > same[0] ? 1 : 0;
+    const cs = [];
+    const mark = (s, e, text) => (s < ws ? '◂ ' : '') + text + (e > we ? ' ▸' : '');
+    const innerH = rowH - 4;
     if (shared >= 0) {
-      const own = 1 - shared, topH = barH * 0.42, lowH = barH * 0.58;
-      for (let j = 0; j < real.length;) {                // the shared line, run by run
+      const own = 1 - shared, topH = innerH * 0.42, lowH = innerH * 0.58;
+      for (let j = 0; j < real.length;) {
         let n = j + 1;
         while (n < real.length && real[n].w[shared] === real[j].w[shared]) n++;
         const l = Math.max(real[j].s, ws), e = Math.min(real[n - 1].e, we);
         if (e > l) {
-          const text = real[j].w[shared];
+          const text = mark(real[j].s, real[n - 1].e, real[j].w[shared]);
           const now = real[j].s <= t && t < real[n - 1].e;
-          cs.push({ text, fit: fitText(text, fam, px(e) - px(l) - fs * 0.8, topH, fs, true), cls: 'gtop' + (now ? ' now' : ''), style: pos(l, e - l) });
+          cs.push({ text, fit: fitText(text, fam, (px(e) - px(l) - fs * 1.1) * 0.96, topH, fs, true, true), cls: 'gtop' + (now ? ' now' : ''), style: pos(l, e - l) });
         }
         j = n;
       }
       for (const b of bars) {
         const l = Math.max(b.s, ws), w = Math.min(b.e, we) - l;
-        if (w <= 0) continue;
-        if (b.gap) { cells += `<i class="gap" style="${pos(l, w)}"></i>`; continue; }
-        const full = b.w.length < 2, text = full ? b.w.join('') : b.w[own];   // one line only: the whole bar
-        cs.push({ text, fit: fitText(text, fam, w / span * trackPx - fs * 0.8, full ? barH : lowH, fs * 0.8),
-          cls: (full ? 'gfull' : 'glow') + (b.s <= t && t < b.e ? ' now' : ''), style: pos(l, w) });
+        if (w <= 0 || b.gap) continue;
+        const full = b.w.length < 2, text = full ? mark(b.s, b.e, b.w.join('')) : b.w[own];
+        const now = b.s <= t && t < b.e;
+        cs.push({ text, fit: fitText(text, fam, (w / span * trackPx - fs * 1.1) * 0.96, full ? innerH : lowH, fs),
+          cls: (full ? 'gfull' : 'glow') + (now ? ' now' : '') + (now && ri === pick ? ' sel' : ''), style: pos(l, w) });
       }
     } else {
       for (const b of bars) {
         const l = Math.max(b.s, ws), w = Math.min(b.e, we) - l;
-        if (w <= 0) continue;
-        if (b.gap) { cells += `<i class="gap" style="${pos(l, w)}"></i>`; continue; }
-        const wPx = w / span * trackPx - fs * 0.8, now = b.s <= t && t < b.e ? ' now' : '';
-        if (two && b.w.length > 1) {                   // a line each, each fitted
-          const f = [fitText(b.w[0], fam, wPx, barH / 2, fs, true), fitText(b.w[1], fam, wPx, barH / 2, fs, true)];
-          const g = f[0] && f[1] ? Math.min(f[0].fs, f[1].fs) : 0;
-          cells += !g ? `<b class="gfull${now}" style="${pos(l, w)}"></b>` :
-            `<b class="gfull${now}" style="${pos(l, w)};font-size:${g.toFixed(1)}px"><span>${esc(b.w[0])}</span><span>${esc(b.w[1])}</span></b>`;
+        if (w <= 0 || b.gap) continue;
+        const wPx = (w / span * trackPx - fs * 1.1) * 0.96, now = b.s <= t && t < b.e;
+        const cls = 'gfull' + (now ? ' now' : '') + (now && ri === pick ? ' sel' : '');
+        if (b.w.length > 1) {                          // name over question, each fitted
+          const n0 = mark(b.s, b.e, b.w[0]);
+          // the name first: one line, or two if it must; the question in what is left
+          const f0 = fitText(n0, fam, wPx, innerH * 0.55, fs, false, true);
+          const f1 = f0 && fitText(b.w[1], fam, wPx, innerH - f0.fs * (f0.lines * 1.1 + 0.15), fs * 0.85);
+          cs.push({ html: !f0 ? '' : `<span class="gt${f0.two ? ' two' : ''}" style="font-size:${f0.fs.toFixed(1)}px${clampCss(f0)}">${esc(n0)}</span>` +
+            (f1 ? `<span class="gs${f1.two ? ' two' : ''}" style="font-size:${f1.fs.toFixed(1)}px${clampCss(f1)}">${esc(b.w[1])}</span>` : ''), cls, style: pos(l, w) });
         } else {
-          const text = b.w.join(' – ');
-          cs.push({ text, fit: fitText(text, fam, wPx, barH, fs), cls: 'gfull' + now, style: pos(l, w) });
+          const text = mark(b.s, b.e, b.w.join(''));
+          cs.push({ text, fit: fitText(text, fam, wPx, innerH, fs), cls, style: pos(l, w) });
         }
       }
     }
-    // one size along a row's tier, where it fits: no bar bigger than the middling one
+    // one size along a row's tier, where it fits: no cell bigger than the middling one
     for (const tier of ['gtop', 'glow', 'gfull']) {
       const mine = cs.filter((c) => c.fit && c.cls.startsWith(tier)), sz = mine.map((c) => c.fit.fs).sort((x, y) => x - y);
       for (const c of mine) c.fit = { ...c.fit, fs: Math.min(c.fit.fs, sz[sz.length >> 1]) };
     }
-    cells += cs.map((c) => cell(c.text, c.fit, c.cls, c.style)).join('');
-    body += `<div class="grow${r.hidden ? ' hid' : ''}" style="height:${rowH.toFixed(1)}px;font-size:${fs.toFixed(1)}px">` +
-      `<div class="gch" style="flex-basis:${colW * 100}%"><span class="gnum">${esc(r.num)}</span><span class="gname">${esc(r.name)}</span></div>` +
+    const cells = cs.map((c) => c.html !== undefined ? `<b class="${c.cls}" style="${c.style}">${c.html}</b>` : cell(c.text, c.fit, c.cls, c.style)).join('');
+    return `<div class="grow${r.hidden ? ' hid' : ''}${ri === pick ? ' sel' : ''}" style="height:${rowH.toFixed(1)}px;font-size:${fs.toFixed(1)}px">` +
+      `<div class="gch" style="flex-basis:${colPx.toFixed(1)}px"><span class="gnum">${esc(r.num)}</span><span class="gname">${esc(r.name)}</span></div>` +
       `<div class="gtrack${shared >= 0 ? ' tiers' : ''}">${cells}<i class="gnow" style="left:${((t - ws) / span * 100).toFixed(3)}%"></i></div></div>`;
-  }
-  // the "now on" panel: a channel at a time, its name and question in full
-  let panel = '';
-  if (spot) {
-    const r = rows[Math.floor(t / 8) % rows.length];
+  };
+  let body = rows.map(rowHtml).join('');
+  if (roll) body += body;                            // round and round
+  // the box: one channel's programme now, and next
+  let info = '';
+  if (infoH) {
+    const r = rows[pick];
     const bs = guideBars(r.chan, t, t + 6 * 3600).filter((b) => r.chan.files[b.i] !== null);
-    const say = (b) => b ? words(r.chan, b.i) : [];
-    const spotH = avail - rows.length * rowH;
-    const big = Math.min(spotH * 0.125, H * 0.06 * k), mid = big * 0.78;
-    const room = (W - pad - big * 3.4) * 0.94;
-    const fitLine = (x, max) => Math.min(max, room / (textW(x, fam, 100) || 1) * 100);
-    const entry = (tag, b, note) => {
-      const w = say(b);
-      if (!w.length) return '';
-      return `<div class="gsline"><span class="gstag">${tag}</span><div>` +
-        `<div style="font-size:${fitLine(w[0], big).toFixed(1)}px">${esc(w[0])}</div>` +
-        (w[1] ? `<div class="gs2" style="font-size:${fitLine(w[1], mid).toFixed(1)}px">${esc(w[1])}</div>` : '') +
-        `<div class="gsnote" style="font-size:${(mid * 0.6).toFixed(1)}px">${note}</div></div></div>`;
-    };
-    const now = bs[0], next = bs.find((b) => b.s > t);
-    panel = `<div class="gspot" style="font-size:${big.toFixed(1)}px"><div class="gshead"><span class="gnum">${esc(r.num)}</span> ${esc(r.name)}</div>` +
-      entry('Now', now && now.s <= t ? now : null, now ? `${Math.max(1, Math.ceil((now.e - t) / 60))} min left` : '') +
-      entry('Next', next, next ? hhmm(next.s) : '') + '</div>';
+    const now = bs[0] && bs[0].s <= t ? bs[0] : null, next = bs.find((b) => b.s > t);
+    const big = Math.min(infoH * 0.2, H * 0.06 * k), mid = big * 0.75;
+    const leftW = Math.max(colPx, W * 0.22);
+    const room2 = (W - pad * 2 - leftW - big) * 0.96;
+    const fitLine = (x, max, bold) => Math.min(max, room2 / (textW(x, fam, 100, bold) || 1) * 100);
+    const w0 = now ? words(r.chan, now.i) : [], w1 = next ? words(r.chan, next.i) : [];
+    info = `<div class="ginfo" style="height:${infoH.toFixed(1)}px">` +
+      `<div class="gich" style="flex-basis:${leftW.toFixed(1)}px;font-size:${big.toFixed(1)}px"><span class="gnum">${esc(r.num)}</span><span class="gname">${esc(r.name)}</span></div>` +
+      `<div class="gimain">` +
+      (now ? `<div class="gwhen" style="font-size:${(mid * 0.62).toFixed(1)}px">NOW · ${hhmm(now.s)} – ${hhmm(now.e)} · ${Math.max(1, Math.ceil((now.e - t) / 60))} min left</div>` +
+        (w0[0] ? `<div class="gititle" style="font-size:${fitLine(w0[0], big, true).toFixed(1)}px">${esc(w0[0])}</div>` : '') +
+        (w0[1] ? `<div class="gisub" style="font-size:${fitLine(w0[1], mid).toFixed(1)}px">${esc(w0[1])}</div>` : '') : '') +
+      (next && w1.length ? `<div class="ginext" style="font-size:${(mid * 0.7).toFixed(1)}px"><b>NEXT ${hhmm(next.s)}</b> ${esc(w1.join(' – '))}</div>` : '') +
+      `</div></div>`;
   }
   gEl.innerHTML =
-    `<div class="ghead" style="height:${headH.toFixed(1)}px;${headPad}"><span class="gtitle" style="font-size:${titleFs.toFixed(1)}px">${esc(L.title)}</span></div>` +
-    `<div class="grow gruler" style="height:${rulerH.toFixed(1)}px;font-size:${(rulerH * 0.42).toFixed(1)}px"><div class="gch" style="flex-basis:${colW * 100}%">` +
-    `<span class="gclock" style="font-size:${(rulerH * 0.62).toFixed(1)}px">${hhmm(t)}` +
-    (pages > 1 ? ` <span class="gpage">${page + 1}/${pages}</span>` : '') + `</span></div><div class="gtrack">${ruler}</div></div>` +
-    `<div class="gbody">${body}</div>${panel}`;
+    `<div class="ghead" style="height:${headH.toFixed(1)}px"><span class="gtitle" style="font-size:${titleFs.toFixed(1)}px">${esc(L.title)}</span></div>` +
+    info +
+    `<div class="grow gtimes" style="height:${timeH.toFixed(1)}px;font-size:${(timeH * 0.45).toFixed(1)}px">` +
+    `<div class="gch" style="flex-basis:${colPx.toFixed(1)}px"><span class="gclock" style="font-size:${(timeH * 0.55).toFixed(1)}px">${hhmm(t)}</span></div>` +
+    `<div class="gtrack">${times}</div></div>` +
+    `<div class="gbody" style="height:${gridH.toFixed(1)}px"><div class="groll">${body}</div></div>`;
+  const rollEl = gEl.querySelector('.groll');
+  gScroll = roll ? { el: rollEl, rowsH: rows.length * rowH, speed: rowH / 3 } : null;   // a row every 3 s
+  if (gScroll) rollEl.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
 }
 
 // ── waiting for a video: a "tuning" sign, so a slow line doesn't look dead ──

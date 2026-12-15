@@ -172,9 +172,12 @@ to change channels.  It closes itself after 30 idle minutes too.
   how each channel appears – pick a channel (or a group) at the top, then
   its presets, pause cards, captions, badge and title, names and phrases
   and channel change, one section each.  **Look & fonts** is for the whole
-  site.  Every preset has the same control: a label, **choose…** to apply
-  one (ready-made ones first, then yours), **save as…** to keep what the
-  channel has now, and **yours (N)** to rename or delete your own.
+  site.  Every preset has the same control: a row of buttons, one per
+  preset (ready-made ones first, then yours with a dashed edge and ✎ to
+  rename, ✕ to delete).  One click applies it; the one the channel matches
+  now has a ✓; **Undo** in the bar at the bottom of the page takes it back
+  (for 10 s).  **+ save this as a preset** asks for a name right there and
+  keeps what the channel has now.
 * Per channel: **“Just played / Coming up next”** on pause cards on or off,
   and a **card image** shown during the pause – a png/jpg/webp found in the
   library list (browse to it, or type part of its name in **Find**) and
@@ -189,7 +192,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   captions), size, colour, box behind it (colour, opacity), place (corners,
   top/bottom middle, centre) and whether it stays on screen.  **Presets**
   apply a ready-made look (Classic, Clean white, Lower third, Title card,
-  Teletext, Corner bug) or one you saved with **save as…** (kept in `movies/pytv.json`, offered on every channel); a preset
+  Teletext, Corner bug) or one you saved with **+ save this as a preset** (kept in `movies/pytv.json`, offered on every channel); a preset
   changes the look and keeps each channel's own words.  Both players draw
   the same badge.  Untick **show the badge** to have none (e.g. when the
   title below says it all).
@@ -205,11 +208,11 @@ to change channels.  It closes itself after 30 idle minutes too.
   channels** copies the look and keeps each channel's own words; a group
   can copy the open channel's title look to its members.  Its preset
   applies a ready-made look (Lower third, in a box, Title card, Bottom
-  strip, Small top left) or one of yours; **save as…** keeps the place, font, sizes, colours, outline, box and time
+  strip, Small top left) or one of yours; **+ save this as a preset** keeps the place, font, sizes, colours, outline, box and time
   (not the words, not on/off) in `movies/pytv.json`, and a group can
   apply any of them to its channels.  Both players
   draw the same title.
-* **Line under the title – from the file name** (per channel): who is
+* **Second line – under the title, from the file name** (per channel): who is
   speaking and the marker's phrase, e.g. `{person}` and `{phrase}` on two
   lines.  In `01_haru_H264_Marker 1.mov` the name is `haru` (the first word
   that is not a number or a codec) and the marker is 1 (from “Marker 1”,
@@ -222,9 +225,11 @@ to change channels.  It closes itself after 30 idle minutes too.
   phrase is missing is left out.  It shows with the title when someone
   tunes in and, unless switched off, for the first seconds of every
   video – also without the title, in the title's place and look, at its
-  own size.  Both players draw it.
+  own size.  Both players draw it.  The **Put in** buttons under the box
+  add these where the cursor is, and an example line shows what the
+  channel's first video would say.
 * **Channel presets** (*Whole channel*, first on the Channel looks tab):
-  **save as…** keeps everything a channel has except its videos and its
+  **+ save this as a preset** keeps everything a channel has except its videos and its
   name – “coming up next”, the card image, captions, the badge and the
   title (look and words), the channel change and the metadata block's
   names and phrases (each video's own line stays) – in `movies/pytv.json`.
@@ -369,22 +374,30 @@ screen – the page's only "landing page" – is the `#start` block in
 
 **Guide channel** (setup page, *Look & fonts*, saved in `movies/pytv.json`
 as `guide`): a channel of its own that shows what is on and coming up.
-Every public channel gets a row of bars – one per video, as long as it
-plays, the one on now highlighted, a line at the present moment – with
-words from the video's file name (*On each bar*, the same `{person}`,
-`{phrase}`, `{marker}`, `{who}` as a title's line under it, from *Names
-and phrases*; a video with none of them shows its file name).
+It is laid out like a cable programme guide: the words at the top, a
+"now on" box, a bar of times (the clock, then columns of a round length –
+5, 10, 15 minutes … – starting at the one we are in), and a grid with a
+row per public channel and a cell per video, as long as it plays, the one
+on now highlighted and a line at the present moment.  A cell that started
+before the grid has ◂, one that runs past its end ▸.  Its words come from
+the video's file name (*Words for each video*, the same `{person}`,
+`{phrase}`, `{marker}`, `{who}` as a title's second line, from *Names and
+phrases*; the **Put in** buttons add them where the cursor is, and an
+example shows what the first videos would say; a video with none of them
+shows its file name).
 
-- **Rows share the screen**: few channels get tall rows with two lines
-  (name, phrase), many get thinner ones with one; past ten they turn over
-  page by page every 8 s, the same page on every screen.  Words shrink to
-  fit their bar (or take two lines) rather than being cut short.
+- **The grid**: each cell has its first line (the name) in bold over its
+  second (the question); words get as big as their cell allows, on up to
+  three lines, and are cut short (…) only below a size that can be read.
+  Rows share the screen; when they don't all fit, the grid rolls up
+  slowly, round and round, the same on every screen.
 - **Said once**: when videos next to each other share a line (one person
   asked many questions, or one question put to many people), that line
   runs once across them all, over each video's own line.
-- **Now on**: when the rows leave room, a panel below them takes each
-  channel in turn – its name and question in full, on now (with the
-  minutes left) and next.
+- **Now on**: a box above the grid takes each channel in turn (every 8 s,
+  its row outlined) – its name and question in full, on now (with the
+  minutes left) and next.  With few channels it gets the room the rows
+  don't need.
 - **Its look**: the words at the top (empty: its name), a font from
   *Fonts*, a size (every word scales with the screen) and six colours,
   with ready-made ones (Night blue, Yellow on black, …), shown in a small
@@ -393,7 +406,7 @@ and phrases*; a video with none of them shows its file name).
   that browser) get a row of their own, in italics, for that viewer only.
 - **How much time it shows**: *fit the videos* (the default: about five
   videos of the usual length across, so the words fit) or 5 minutes to
-  4 hours; bars too thin for words are left plain.
+  4 hours; cells too thin for words are left plain.
 - **Its number**: as set, or after the last channel (0, or when a channel
   has that number).  It is silent, has the first channel's badge, and is
   in channel up/down like any other.  Browser player only: the local
