@@ -51,8 +51,8 @@ import urllib.parse
 import captions
 import chrony_status
 import config
-from channel_manager import (CHANGED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
-                             ChannelManager)
+from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
+                             ChannelManager, code_changed, code_files)
 from ordering import playable
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -246,6 +246,42 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
     }
 
 
+# ── what open players have: when it changes they pick it up ────────────────
+_VER: dict = {}
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def code_version() -> str:
+    """The player's own files (web/): when they change, open players reload
+    the page."""
+    import hashlib
+    parts = []
+    for n in sorted(os.listdir(WEB_DIR)):
+        try:
+            st = os.stat(os.path.join(WEB_DIR, n))
+            parts.append(f"{n}:{st.st_size}:{st.st_mtime_ns}")
+        except OSError:
+            pass
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def site_version(ch_mgr: ChannelManager) -> str:
+    """A fingerprint of everything the players are sent (all channels,
+    hidden ones too, and the site settings): when Save changes it, open
+    players fetch the schedule again and carry on with the new one."""
+    if _VER.get("mgr") is not ch_mgr or time.monotonic() - _VER.get("at", 0) > 30:
+        import hashlib
+        data = schedule_json(ch_mgr)
+        data["hidden"] = {k: _chan_json(c, f"/media/~{k}") for k, c in sorted(ch_mgr.hidden.items())}
+        v = hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:12]
+        _VER.update(mgr=ch_mgr, at=time.monotonic(), v=v)
+    return _VER["v"]
+
+
+def versions(ch_mgr: ChannelManager) -> dict:
+    return {"type": "settings", "v": site_version(ch_mgr), "code": code_version()}
+
+
 # ── remote-control broadcast (Server-Sent Events) ──────────────────────────
 class Broadcaster:
     """Actions to connected browsers: to all, or to the screens of one name
@@ -298,6 +334,7 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         sched = schedule_json(ch_mgr, q.get("hidden", [""])[0])
         if is_tester(h):
             sched["tester"] = True        # the player's q key: picture versions
+        sched["version"] = versions(ch_mgr)   # to notice a Save while it plays
         return _json(h, sched)
     if path == "/api/speed":                      # connection test, 1 MB
         h.send_response(200)
@@ -313,7 +350,7 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()})
         return _json(h, {"t": time.time()})
     if path == "/api/events":
-        return _events(h)
+        return _events(h, ch_mgr)
     if path.startswith("/fonts/"):                # caption fonts: movies/fonts
         name = os.path.basename(urllib.parse.unquote(path[7:]))
         fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, name)
@@ -458,7 +495,7 @@ def _not_modified(h, etag: str, mtime: float) -> bool:
     return False
 
 
-def _events(h) -> bool:
+def _events(h, ch_mgr: ChannelManager) -> bool:
     dev = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("device", [""])[0]
     h.send_response(200)
     h.send_header("Content-Type", "text/event-stream")
@@ -466,7 +503,9 @@ def _events(h) -> bool:
     h.end_headers()
     q = BROADCAST.subscribe(dev[:40])
     try:
-        h.wfile.write(b": hello\n\n")
+        # what is on offer now: a player that is behind (a Save, or a
+        # restart, while it was away) catches up
+        h.wfile.write(f"data: {json.dumps(versions(ch_mgr))}\n\n".encode())
         h.wfile.flush()
         while True:
             try:
@@ -525,14 +564,30 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 class _Live:
     """The channel manager, rebuilt when configure.py saves new channels
-    (it touches movies/.pytv-changed), so no restart is needed."""
+    (it touches movies/.pytv-changed), so no restart is needed; open
+    players are then told and carry on with the new settings.  If the
+    server's own code was updated since it started, a Save restarts it
+    (in place: same process, same port) so the new code runs."""
 
     def __init__(self, ch_mgr: ChannelManager) -> None:
         self.mgr = ch_mgr
         self._stamp = os.path.join(ch_mgr.root_dir, CHANGED_STAMP)
         self._seen = self._mtime()
-        self._checked = time.monotonic()
         self._lock = threading.Lock()
+        self._code = self._code_now()
+        self._told = versions(ch_mgr)
+        self._loaded(0, os.environ.pop("PYTV_RESTARTED", "") == "1")
+
+    def _loaded(self, players: int, restarted: bool = False) -> None:
+        """Tell configure.py which Save this server has (it says so on the page)."""
+        fp = os.path.join(self.mgr.root_dir, LOADED_STAMP)
+        try:
+            with open(fp + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"stamp": self._seen, "players": players, "restarted": restarted,
+                           "pid": os.getpid()}, f)
+            os.replace(fp + ".tmp", fp)
+        except OSError:
+            pass
 
     def _mtime(self) -> float:
         try:
@@ -540,22 +595,53 @@ class _Live:
         except OSError:
             return 0.0
 
+    @staticmethod
+    def _code_now() -> dict:
+        return code_files()
+
     def get(self) -> ChannelManager:
-        now = time.monotonic()
-        if now - self._checked < 2:
-            return self.mgr
-        with self._lock:
-            self._checked = now
-            m = self._mtime()
-            if m != self._seen:
-                self._seen = m
-                try:
-                    self.mgr = ChannelManager(self.mgr.root_dir)
-                    print(f"Channels reloaded ({len(self.mgr.channels)} "
-                          f"channels)", flush=True)
-                except Exception as e:      # keep serving the old ones
-                    print(f"Channel reload failed: {e}", flush=True)
         return self.mgr
+
+    def check(self) -> None:
+        """Called every 2 s: a Save → new channels, players told."""
+        with self._lock:
+            m = self._mtime()
+            if m == self._seen:
+                return
+            self._seen = m
+            if code_changed(self._code):
+                restart("the server's code was updated")
+            try:
+                self.mgr = ChannelManager(self.mgr.root_dir)
+                print(f"Channels reloaded ({len(self.mgr.channels)} "
+                      f"channels)", flush=True)
+            except Exception as e:          # keep serving the old ones
+                print(f"Channel reload failed: {e}", flush=True)
+                return
+            now, n = versions(self.mgr), 0
+            if now != self._told:
+                self._told = now
+                n = BROADCAST.post(now)
+                print(f"  sent to {n} open player(s)", flush=True)
+            self._loaded(n)
+
+    def run(self) -> None:
+        while True:
+            time.sleep(2)
+            try:
+                self.check()
+            except Exception as e:          # noqa: BLE001 – keep watching
+                print(f"Reload check failed: {e}", flush=True)
+
+
+def restart(why: str) -> None:
+    """Start this server again in the same process (systemd sees no change;
+    open players reconnect within seconds and pick up what changed)."""
+    import sys
+    print(f"Restarting: {why}", flush=True)
+    sys.stdout.flush()
+    os.environ["PYTV_RESTARTED"] = "1"
+    os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 def remote_key(ch_mgr: ChannelManager) -> str:
@@ -588,6 +674,7 @@ def remote_action(h, ch_mgr: ChannelManager, query: str, remote: bool) -> bool:
 def serve(port: int, ch_mgr: ChannelManager, remote: bool,
           host: str = "") -> None:
     live = _Live(ch_mgr)
+    threading.Thread(target=live.run, daemon=True).start()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"

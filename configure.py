@@ -89,7 +89,8 @@ sys.path.insert(0, os.path.join(HERE, "utilities"))
 
 import config                                       # noqa: E402
 from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
-                             CHANGED_STAMP, HIDDEN_DIR, HIDDEN_RE,
+                             CHANGED_STAMP, LOADED_STAMP, HIDDEN_DIR, HIDDEN_RE,
+                             code_changed, code_files,
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS,
                              TRANSITION_DEFAULT, normalize_transition,
                              normalize_screen)
@@ -804,10 +805,51 @@ def apply(lib: Library, plan: dict) -> list[str]:
     from playlist_builder import build_all_playlists
     build_all_playlists(lib.movies)
     # tell a running web_player.py to load the new channels
-    with open(os.path.join(lib.movies, CHANGED_STAMP), "w") as f:
+    stamp = os.path.join(lib.movies, CHANGED_STAMP)
+    with open(stamp, "w") as f:
         f.write(f"{time.time()}\n")
+    notes += _player_note(lib, os.stat(stamp).st_mtime)
     notes += _web_copy_note(lib)
     return notes
+
+
+def _player_note(lib: Library, stamp: float, wait: float = 15) -> list[str]:
+    """Wait (a few seconds) for the browser player's server to take this
+    Save, and say how it went."""
+    fp = os.path.join(lib.movies, LOADED_STAMP)
+
+    def read() -> dict:
+        try:
+            with open(fp, encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    first = read()
+    if not first:
+        return ["The browser player picks this up within seconds (if it is running)."]
+    try:
+        os.kill(int(first.get("pid", 0)), 0)
+    except ProcessLookupError:
+        return ["The browser player isn't running (sudo systemctl start pytv-web): "
+                "it has the new settings when it starts."]
+    except (OSError, ValueError, TypeError):
+        pass                                    # another user's: assume it runs
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        d = read()
+        if d.get("stamp") == stamp:
+            if d.get("restarted"):
+                return ["The browser player's server restarted (its code was updated) "
+                        "and has the new settings; open players catch up within seconds."]
+            n = int(d.get("players") or 0)
+            return ["The browser player has the new settings" +
+                    (f"; {n} open player(s) switched to them." if n else
+                     " (nothing that players see changed)." if "players" in d else ".")]
+        time.sleep(0.25)
+    return ["The browser player hasn't taken the new settings yet – it may be busy, or "
+            "stopped (sudo systemctl status pytv-web)."]
 
 
 def _web_copy_note(lib: Library) -> list[str]:
@@ -1025,6 +1067,8 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                 return self._send(400, {"error": str(e)})
             self._send(200, {"notes": notes, "state": st,
                              "finished": path == "/api/finish"})
+            if lib.stay and code_changed(CODE_AT_START):
+                threading.Thread(target=restart_self, daemon=True).start()
             if path == "/api/finish":
                 print("Finished – channels saved.  The configuration page "
                       "is closed.")
@@ -1079,6 +1123,18 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                 os.remove(RUN_FILE)
         except OSError:
             pass
+
+
+CODE_AT_START = code_files()        # the page is read fresh each time: not counted
+
+
+def restart_self() -> None:
+    """--stay: after a Save, start again with the updated code (same
+    process, same link)."""
+    time.sleep(0.5)                        # the Save's answer goes out first
+    print("Restarting: the setup's code was updated", flush=True)
+    argv = [x for x in sys.argv if x != "--new-link"]   # keep the link
+    os.execv(sys.executable, [sys.executable] + argv)
 
 
 def main() -> int:

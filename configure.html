@@ -962,11 +962,11 @@ async function save(finish) {
       $('done').style.display = 'block';
       $('donenotes').textContent = r.notes.join('\n');
       sessionStorage.removeItem('pytv.t');
-      status('Done. The browser player has the new channels in a few seconds – reload its page. (The local player needs a restart.)');
+      status('Done. (The local player needs a restart.)');
       return;
     }
     loadState(r.state); if (S.tab === 'look') renderLook(); else render();
-    status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : '') + '\nThe browser player picks this up in a few seconds – reload its page.');
+    status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : ''));
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
 }

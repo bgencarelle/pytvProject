@@ -505,6 +505,23 @@ function errStats(windowSec = 10, settled = true) {
 }
 window.pytvStats = errStats;
 
+// the rate of the clip being shown, as the server sends it (size / length;
+// asked once per clip and version, only while the info overlay is on)
+const clipRates = new Map();
+function clipRate(chan, idx) {
+  const url = chan.files[idx];
+  if (!url || !chan.durations_us[idx]) return null;
+  const key = url + (S.q !== 'source' ? '?q=' + S.q : '');
+  if (!clipRates.has(key)) {
+    clipRates.set(key, null);
+    fetch(key, { method: 'HEAD' }).then((r) => {
+      const n = Number(r.headers.get('Content-Length'));
+      if (r.ok && n) clipRates.set(key, n * 8 / (chan.durations_us[idx] / 1e6) / 1e6);
+    }).catch(() => {});
+  }
+  return clipRates.get(key);
+}
+
 function drawOverlays(t) {
   const ch = S.phase === 'static' ? S.nextCh : S.ch;
   const badge = $('badge');
@@ -516,10 +533,13 @@ function drawOverlays(t) {
   info.classList.toggle('on', S.info);
   if (!S.info) return;
   const chan = chanOf(ch);
+  const [idx, offUs] = chan ? locate(chan, t, effRef()) : [0, 0];
+  const rate = chan ? clipRate(chan, idx) : null;
   const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms  ` +
-                 `quality ${qualityText()}${S.mbps ? ` (${S.mbps.toFixed(1)} Mbit/s)` : ''}`];
+                 `quality ${qualityText()}` +
+                 (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
+                 (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '')];          // the viewer's connection
   if (chan) {
-    const [idx, offUs] = locate(chan, t, effRef());
     const name = chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
     lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}`,
       `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
@@ -553,6 +573,7 @@ function act(a) {
       break;
     }
     case 'show_badge': S.overlayUntil = wallNow() + S.sched.overlay_duration; break;
+    case 'settings': newSettings(a); break;
     case 'tune_name': {                // a hidden channel: its own page
       const p = new URLSearchParams(location.search);
       p.set('ch', String(a.name)); p.set('autostart', '');
@@ -812,6 +833,40 @@ async function pickQuality(qs) {
   S.q = autoQuality();
 }
 
+// The setup page saved (or the server restarted): carry on with what is
+// on offer now.  New channels, badges, looks: taken over in place, without
+// a break unless this channel's own videos changed.  New player code: the
+// page is loaded again.
+let refreshing = false;
+async function newSettings(v) {
+  const had = S.sched && S.sched.version;
+  if (!had || refreshing) return;
+  if (v.code && had.code && v.code !== had.code) {
+    location.reload();
+    return;
+  }
+  if (!v.v || v.v === had.v) return;
+  refreshing = true;
+  try {
+    const s = await (await fetch(S.schedUrl, { cache: 'no-store' })).json();
+    const before = JSON.stringify(chanOf(S.ch) || null);
+    S.sched = s;
+    applyScreen(s.screen);
+    S.cards = Object.values(s.channels)
+      .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
+    if (S.qAuto) S.q = autoQuality();                // the copies on offer may differ
+    if (!chanOf(S.ch)) S.ch = chanList()[0];         // its channel is gone
+    if (JSON.stringify(chanOf(S.ch) || null) !== before) {
+      vids.forEach((x) => { stop(x); x.dataset.key = ''; });   // load the new clip now
+    }
+    clipRates.clear();
+  } catch (_) {
+    /* keep playing what we have */
+  } finally {
+    refreshing = false;
+  }
+}
+
 async function start() {
   S.started = true;
   $('start').classList.remove('on');
@@ -826,8 +881,8 @@ async function main() {
   const qs = new URLSearchParams(location.search);
   const qch = (qs.get('ch') || '').trim();
   const named = qch && !/^\d+$/.test(qch);          // ?ch=<name>: a hidden channel
-  S.sched = await (await fetch('/api/schedule' + (named ? '?hidden=' + encodeURIComponent(qch) : ''),
-                               { cache: 'no-store' })).json();
+  S.schedUrl = '/api/schedule' + (named ? '?hidden=' + encodeURIComponent(qch) : '');
+  S.sched = await (await fetch(S.schedUrl, { cache: 'no-store' })).json();
   await syncClock();
   setInterval(() => syncClock().catch(() => {}), 60000);
   await pickQuality(qs);

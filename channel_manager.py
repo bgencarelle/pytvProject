@@ -8,6 +8,7 @@ import bisect
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -176,6 +177,7 @@ def normalize_transition(t) -> dict:
 
 GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
 CHANGED_STAMP = ".pytv-changed"        # touched by configure.py after saving
+LOADED_STAMP  = ".pytv-loaded"         # web_player.py: "I have that Save" (for configure.py)
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
 
@@ -441,3 +443,27 @@ class ChannelManager:
         if cur not in keys:
             return keys[-1] if keys else cur
         return keys[(keys.index(cur) - 1) % len(keys)]
+
+
+# ── noticing updated code (web_player.py, configure.py restart on a Save) ──
+def code_files(extra: tuple = ()) -> dict:
+    """mtime of the program's own .py files (and *extra*), by path."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = {}
+    for n in os.listdir(here):
+        fp = os.path.join(here, n)
+        if n.endswith(".py") or fp in extra:
+            try:
+                out[fp] = os.stat(fp).st_mtime_ns
+            except OSError:
+                pass
+    return out
+
+
+def code_changed(start: dict, extra: tuple = ()) -> bool:
+    """Has code this process runs (its loaded modules, *extra*) changed since
+    *start* (code_files() then)?  Other programs' files don't count."""
+    mine = {os.path.abspath(f) for m in list(sys.modules.values())
+            if (f := getattr(m, "__file__", None))} | set(extra)
+    now = code_files(extra)
+    return any(fp in mine and now.get(fp) != t for fp, t in start.items())
