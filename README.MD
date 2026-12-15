@@ -379,7 +379,39 @@ the best version that both the line (with room to spare) and the screen
 can use: your originals for a big screen on a fast line, a 1080p copy for
 most, 720p/480p for small screens and slow lines.  Viewers have no say;
 `?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
-The local player always plays the originals.
+The local player plays the originals (or the copy of one that was deleted).
+
+#### Deleting the originals (copies only)
+
+Once a video's copies are made, its original may go: PyTV then uses the
+copies in its place, with nothing to switch on.  The video stays in its
+channel, in the same place, with the same length (measured from the
+original and kept in `movies/.web/index.json`), so the schedule doesn't
+move; its captions are kept in `movies/.web/` too.  The setup page marks
+it *copies only*; Save, the service's restart and new playlists keep it.
+
+```bash
+.venv/bin/python utilities/web_copies.py --rungs 720,480 --deletable > deletable.txt
+```
+
+lists the originals whose copies (of those sizes, at the current `--crf`),
+length and captions are all there, one per line, and says why the rest
+aren't ready yet (the script deletes nothing).  Check the list, then e.g.
+`xargs -d '\n' rm -- < deletable.txt`.  Deleting whole folders is fine
+too, captions and all.  (`--deletable` first records the lengths and
+captions of copies made before; that can take a few minutes the first time.)
+
+What goes with the originals:
+
+* the *source* quality: viewers get at most the biggest copy (720p if you
+  only made 720 and 480 – add `1080` to `--rungs` first for a full-HD one);
+* making copies again – another `--crf`, a new size, a remake: the
+  copies stay as they are;
+* `--clean` for a video taken out of every channel deletes the last copy;
+* the setup page can't add it to another channel (only what is in the
+  library can be added; the channels that have it keep it).
+
+Putting an original back where it was makes PyTV use it again.
 
 ### On a server (VPS), behind nginx
 

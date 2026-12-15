@@ -80,7 +80,9 @@ def find_srt(video: str) -> str | None:
         for k in (stem, stem.lower(), "~" + _norm(stem)):
             if k in idx:
                 return idx[k]
-    return None
+    # the original (and its folder) deleted: captions kept with its copies
+    from ordering import copy_srt
+    return copy_srt(video)
 
 
 # ── parsing ───────────────────────────────────────────────────────────────

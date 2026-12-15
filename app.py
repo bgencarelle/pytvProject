@@ -16,6 +16,7 @@ from gi.repository import Gst
 
 import config
 from channel_manager import ChannelManager, PAUSE_SENTINEL
+from ordering         import playable
 from display          import Display, FrameClock, get_font, text_image
 from overlays         import badge_always, draw_badge, draw_overlay
 import captions
@@ -173,7 +174,8 @@ class TVEmulator:
 
         # NORMAL CHANNEL: use the shifted reference here too
         off = self.ch_mgr.offset(ch, when, effective_ref)
-        return chan.path, off
+        # an original deleted after web_copies.py copied it plays its copy
+        return playable(chan.path) if chan.path != PAUSE_SENTINEL else chan.path, off
 
     def _open_channel(self, ch: int, overlay: bool = True):
         # The player is told *when* this offset is due and locks to the wall

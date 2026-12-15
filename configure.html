@@ -767,6 +767,7 @@ function renderChannels() {
     e.subs ? el('span', { className: 'tag', textContent: 'cc', title: 'Has an .srt file (captions)' }) : null,
     e.kind === 'file' ? el('span', { className: 'tag', textContent: 'stored here', title: 'A real file in the channel folder – it is never deleted. Move it yourself to take it out.' }) : null,
     e.kind === 'broken' ? el('span', { className: 'tag warn', textContent: 'missing', title: 'The library file is gone' }) : null,
+    e.kind === 'copies' ? el('span', { className: 'tag', textContent: 'copies only', title: 'The original was deleted; it plays from its lighter copies (movies/.web)' }) : null,
     !e.keep ? el('span', { className: 'tag on', textContent: 'new' }) : null,
     el('button', { textContent: '✕', disabled: e.kind === 'file', title: e.kind === 'file' ? 'Real file – move it yourself' : 'Remove from this channel',
                    onclick: () => { S.plan[S.ch] = S.plan[S.ch].filter(x => x !== e); markDirty(); render(); } })))

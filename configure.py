@@ -94,7 +94,7 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              normalize_screen)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
-from ordering import channel_videos, natural_key, natural_sorted  # noqa: E402
+from ordering import channel_videos, copies, natural_key, natural_sorted  # noqa: E402
 
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 VIDEO_RE = re.compile(r"\.(mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
@@ -284,21 +284,24 @@ def _videos(d: str):
 # ── state / listing ────────────────────────────────────────────────────────
 def _items(lib: Library, d: str) -> list[dict]:
     items = []
+    cp = copies(lib.movies)            # originals deleted, copies kept
     for name, fp in _videos(d):
         link = os.path.islink(fp)
         real = os.path.realpath(fp)
-        is_dir = os.path.isdir(real)
-        ok = is_dir or os.path.isfile(real)
+        is_dir = os.path.isdir(real) or real in cp.kids
+        ok = os.path.isdir(real) or os.path.isfile(real)
+        kind = "file" if not link else "link" if ok else \
+            "copies" if real in cp.gone or real in cp.kids else "broken"
         item = {
             "name": name,
-            "kind": ("link" if ok else "broken") if link else "file",
+            "kind": kind,
             "real": real,
             "src": lib.locate(real),
-            "subs": ok and not is_dir and captions.find_srt(real) is not None,
+            "subs": not is_dir and kind != "broken" and captions.find_srt(fp) is not None,
         }
         if is_dir:
             item["dir"] = True
-            item["count"] = len(channel_videos(real))
+            item["count"] = len(channel_videos(real, lib.movies))
         items.append(item)
     return items
 

@@ -15,7 +15,7 @@ from typing import List, Tuple
 
 import av                               # PyAV
 import config
-from ordering import channel_videos
+from ordering import channel_videos, copy_info, stand_in
 
 # ── constants ──────────────────────────────────────────────────────────────
 CHAN_RE        = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
@@ -38,6 +38,18 @@ def _probe_duration_us(fp: str) -> int:
         return 0
 
 
+def video_duration_us(fp: str) -> int:
+    """Length of *fp*; for an original deleted after its copies were made,
+    the length measured from it back then (so the schedule doesn't move)."""
+    if os.path.isfile(fp):
+        return _probe_duration_us(fp)
+    d = int(copy_info(fp).get("dur_us") or 0)
+    if d:
+        return d
+    s = stand_in(fp)
+    return _probe_duration_us(s) if s else 0
+
+
 def pause_cards_on(root: str) -> bool:
     """Pause cards between videos?  movies/pytv.json, else config."""
     try:
@@ -55,7 +67,7 @@ def _build_channel(dir_path: str, pauses: bool = True) -> Tuple[List[str], List[
     files, durs = [], []
     # videos, and folders of videos (sub-folders too), in natural order
     for rel in channel_videos(dir_path):
-        dur = _probe_duration_us(os.path.join(dir_path, rel))
+        dur = video_duration_us(os.path.join(dir_path, rel))
         if dur:
             files.append(rel)
             durs.append(dur)

@@ -52,6 +52,7 @@ import chrony_status
 import config
 from channel_manager import (CHANGED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
                              ChannelManager)
+from ordering import playable
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 _CHUNK = 256 * 1024
@@ -77,7 +78,8 @@ _WEB_LOCK = threading.Lock()
 def web_copies(root: str) -> dict:
     """{"map": {original real path: {rung: copy path}}, "rungs": [{name,
     kbps}]} from movies/.web/index.json – copies whose original changed
-    since are left out.  Re-read when the index changes."""
+    since are left out; those of a deleted original stay (they are all
+    there is).  Re-read when the index changes."""
     fp = os.path.join(root, ".web", "index.json")
     try:
         st = os.stat(fp)
@@ -96,15 +98,19 @@ def web_copies(root: str) -> dict:
             except (OSError, ValueError):
                 index = {}
             for real, ent in (index.items() if isinstance(index, dict) else []):
+                if not isinstance(ent, dict):
+                    continue
                 try:
                     s = os.stat(real)
                     if ent.get("src") != {"size": s.st_size, "mtime_ns": s.st_mtime_ns}:
                         continue                   # original changed: stale
-                except (OSError, AttributeError):
+                    o = ent.get("orig") or {}      # "source": only originals still there
+                    orig["kbps"] = max(orig["kbps"], int(o.get("kbps") or 0))
+                    orig["height"] = max(orig["height"], int(o.get("height") or 0))
+                except FileNotFoundError:
+                    pass                           # deleted: its copies play
+                except (OSError, AttributeError, TypeError, ValueError):
                     continue
-                o = ent.get("orig") or {}
-                orig["kbps"] = max(orig["kbps"], int(o.get("kbps") or 0))
-                orig["height"] = max(orig["height"], int(o.get("height") or 0))
                 for rung, e in (ent.get("rungs") or {}).items():
                     cp = os.path.join(root, ".web", os.path.basename(str(e.get("file", ""))))
                     if os.path.isfile(cp):
@@ -299,7 +305,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
                             os.path.realpath(fp), {}).get(q)
                         if alt:
                             return _file(h, alt, head, cache=True)
-                    return _file(h, fp, head, cache=True)
+                    # an original deleted after its copies were made: the biggest copy
+                    return _file(h, playable(fp, ch_mgr.root_dir), head, cache=True)
         h.send_error(404, "Not found")
         return True
     return False

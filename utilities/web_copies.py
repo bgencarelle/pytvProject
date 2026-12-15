@@ -19,6 +19,7 @@ start) before it is used.
     python3 utilities/web_copies.py --clean      # drop copies nobody plays
     python3 utilities/web_copies.py --crf 18     # finer picture, bigger files
     python3 utilities/web_copies.py --preset medium   # slower, a little smaller
+    python3 utilities/web_copies.py --rungs 720,480 --deletable   # originals you may delete
 
 Picture quality is x264's CRF: lower is finer (18 ≈ indistinguishable from
 the original, 20 – the default – very close, 23 x264's usual).  Copies
@@ -32,6 +33,15 @@ many videos have no copies yet).  It works at low priority (nice), so playback c
 Every video gets every size asked for – even one whose original is already
 light – so each has the same set of files (a picture is never enlarged: a
 copy of a 576-line original stays 576 lines in the "720" file).
+
+Originals can be deleted once their copies are made: both players and the
+setup page then use the copies in their place – same channel, same place
+in it, same length (measured from the original and kept in the index),
+same captions (kept here too).  --deletable lists the originals that are
+ready for that, one per line; nothing is deleted by this script.  After
+that, nothing can be made again from those videos (another --crf, a new
+size), and --clean, for a video taken out of every channel, deletes the
+last copy there is.
 """
 from __future__ import annotations
 
@@ -50,6 +60,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import config                                   # noqa: E402
 from ordering import channel_videos             # noqa: E402
+import captions                                 # noqa: E402
+try:                                            # the playlist builder's own measure
+    from playlist_builder import _probe_duration_us   # noqa: E402
+except Exception:                               # noqa: BLE001 – no PyAV: ffprobe's
+    _probe_duration_us = None
 
 WEB_DIR = ".web"                    # inside the movies folder
 INDEX = "index.json"
@@ -260,6 +275,44 @@ def orig_info(src: dict, real: str) -> dict:
             "kbps": round(os.path.getsize(real) * 8 / dur / 1000)}
 
 
+def keep_facts(real: str, ent: dict, out_dir: str) -> None:
+    """What the players need of an original once it is deleted: its length
+    exactly as the playlist builder measures it, and its captions."""
+    key = source_key(real)
+    if ent.get("dur_src") != key or not ent.get("dur_us"):
+        dur = _probe_duration_us(real) if _probe_duration_us else 0
+        if not dur:
+            info = probe(real)
+            dur = int(_f(_video(info).get("duration")) * 1_000_000
+                      or _f(info["format"].get("duration")) * 1_000_000)
+        if dur:
+            ent["dur_us"], ent["dur_src"] = dur, key
+    srt = captions.find_srt(real)
+    if srt and os.path.dirname(srt) != out_dir:
+        dst = os.path.join(out_dir, copy_name(real, "cc")[:-len(".mp4")] + ".srt")
+        a, b = os.stat(srt), (os.stat(dst) if os.path.isfile(dst) else None)
+        if not b or (a.st_size, int(a.st_mtime)) != (b.st_size, int(b.st_mtime)):
+            shutil.copy2(srt, dst + ".tmp")
+            os.replace(dst + ".tmp", dst)
+        ent["srt"] = os.path.basename(dst)
+    elif not srt:
+        ent.pop("srt", None)
+
+
+def deletable(real: str, ent: dict, rungs: list[str], crf: int, out_dir: str) -> str:
+    """"" if *real* may be deleted (its copies stand in for it), else why not."""
+    made = ent.get("rungs", {})
+    lack = [r for r in rungs if not (r in made and same_settings(made[r], r, crf)
+                                     and os.path.isfile(os.path.join(out_dir, made[r]["file"])))]
+    if lack:
+        return "no " + "/".join(f"{r}p" for r in lack) + " copy yet"
+    if not ent.get("dur_us") or ent.get("dur_src") != source_key(real):
+        return "length not recorded yet"
+    if captions.find_srt(real) and not os.path.isfile(os.path.join(out_dir, ent.get("srt", "-"))):
+        return "captions not kept yet"
+    return ""
+
+
 def same_settings(e: dict, rung: str, crf: int) -> bool:
     """Was this copy made with today's quality setting and size limit?"""
     return (e.get("crf", OLD_CRF) == crf
@@ -283,6 +336,9 @@ def main() -> int:
     ap.add_argument("--list", action="store_true", help="only show what is there")
     ap.add_argument("--clean", action="store_true",
                     help="delete copies of videos no channel plays any more")
+    ap.add_argument("--deletable", action="store_true",
+                    help="list the originals whose copies (of --rungs) can stand in for "
+                         "them – one path per line; deletes nothing")
     a = ap.parse_args()
     if not 14 <= a.crf <= 30:
         sys.exit("--crf: choose 14–30 (18 ≈ the original, 23 x264's usual)")
@@ -311,9 +367,12 @@ def main() -> int:
         except OSError:
             pass
 
-    todo, have, redo = [], 0, 0
+    todo, have, redo, deleted = [], 0, 0, 0
     for real in vids:
         ent = index.get(real) or {}
+        if not os.path.isfile(real):    # original deleted: its copies are all there is
+            deleted += 1
+            continue
         made = {r: e for r, e in ent.get("rungs", {}).items()
                 if os.path.isfile(os.path.join(out_dir, e["file"]))}
         for r in rungs:
@@ -326,7 +385,9 @@ def main() -> int:
                 todo.append((real, r))
     print(f"{len(vids)} videos in channels; {have} copies ready at crf {a.crf}, "
           f"{len(todo)} to check/make ({', '.join(rungs)})"
-          + (f", {redo} of them made again (other quality or limit)" if redo else ""))
+          + (f", {redo} of them made again (other quality or limit)" if redo else "")
+          + (f"; {deleted} original(s) deleted – they play from their copies" if deleted else ""),
+          file=sys.stderr if a.deletable else sys.stdout)     # stdout: only the list
 
     if a.clean:
         keep = set(vids)
@@ -334,10 +395,13 @@ def main() -> int:
         for real in gone:
             for e in index[real].get("rungs", {}).values():
                 _rm(os.path.join(out_dir, e["file"]))
+            if index[real].get("srt"):
+                _rm(os.path.join(out_dir, index[real]["srt"]))
             del index[real]
         known = {e["file"] for v in index.values() for e in v.get("rungs", {}).values()}
+        known |= {v["srt"] for v in index.values() if v.get("srt")}
         for name in os.listdir(out_dir):
-            if name.endswith(".mp4") and name not in known:
+            if name.endswith((".mp4", ".srt")) and name not in known:
                 _rm(os.path.join(out_dir, name))
         save_index(movies, index)
         print(f"removed copies of {len(gone)} video(s) no channel plays")
@@ -350,18 +414,43 @@ def main() -> int:
                                for k, v in sorted(r.items(), key=lambda x: -int(x[0])))
             if not have_s:
                 have_s = "no copies yet (plays the original)"
+            elif not os.path.isfile(real):
+                have_s += "  (original deleted)"
             print(f"  {have_s:60}  {real}")
         return 0
-    # the originals' size and rate, for the browser's choice
+    # the originals' size and rate, for the browser's choice; their exact
+    # length and captions, for when they are deleted
     for real in vids:
+        if not os.path.isfile(real):
+            continue
         ent = index.get(real)
-        if ent is None or "orig" not in ent:
-            try:
+        try:
+            if ent is None or "orig" not in ent:
                 info = orig_info(probe(real), real)
-            except Exception:                  # noqa: BLE001 – reported later
-                continue
-            index.setdefault(real, {"src": source_key(real), "rungs": {}})["orig"] = info
+                ent = index.setdefault(real, {"src": source_key(real), "rungs": {}})
+                ent["orig"] = info
+            keep_facts(real, ent, out_dir)
+        except Exception:                      # noqa: BLE001 – reported later
+            continue
     save_index(movies, index)
+    if a.deletable:
+        ready, why, size = [], {}, 0
+        for real in vids:
+            if not os.path.isfile(real):
+                continue
+            no = deletable(real, index.get(real, {}), rungs, a.crf, out_dir)
+            if no:
+                why[no] = why.get(no, 0) + 1
+            else:
+                ready.append(real)
+                size += os.path.getsize(real)
+        for real in ready:
+            print(real)
+        print(f"{len(ready)} original(s) can be deleted ({size / 1e9:.1f} GB): their "
+              f"{', '.join(r + 'p' for r in rungs)} copies, length and captions are kept"
+              + "".join(f"\n  not yet, {n}: {w}" for w, n in why.items()),
+              file=sys.stderr)
+        return 0
     if a.clean and not todo:
         return 0
 

@@ -13,7 +13,7 @@ from typing import Dict, List, Optional
 
 import av  # PyAV – thin FFmpeg bindings
 import config
-from ordering import channel_videos
+from ordering import channel_videos, copy_info, stand_in
 
 # ── timing ────────────────────────────────────────────────────────────────
 TICK_HZ = 1_000_000                    # µ-seconds / second
@@ -351,7 +351,9 @@ class ChannelManager:
         files, durs = [], []
         for rel in channel_videos(dir_path):
             fp = os.path.join(dir_path, rel)
-            dur = _probe_duration_us(fp)
+            dur = (_probe_duration_us(fp) if os.path.isfile(fp)       # deleted original:
+                   else int(copy_info(fp).get("dur_us") or 0)          # its length back then
+                   or _probe_duration_us(stand_in(fp) or fp))
             if dur:
                 files.append(fp)
                 durs.append(dur)
