@@ -256,7 +256,9 @@ x264's usual.  Copies made at another setting are made again on the next
 run; the old copy plays until its replacement is ready.  Each size also has
 a ceiling for its busiest moments (1080p 8, 720p 4, 480p 1.5 Mbit/s, set in
 `RUNGS` at the top of the script); copies made under another ceiling are
-also made again.  One Ctrl-C stops
+also made again.  All sizes of a video come out of one pass, at x264's
+`veryfast` speed (about twice as fast as `medium`; `--preset medium` packs
+the files a little tighter if time doesn't matter).  One Ctrl-C stops
 a run cleanly and keeps the copies already made – to keep it going after
 you log out, run it in `tmux`, with `| tee -a web_copies.log` for a log.
 

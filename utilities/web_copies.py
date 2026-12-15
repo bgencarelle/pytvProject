@@ -18,10 +18,14 @@ start) before it is used.
     python3 utilities/web_copies.py --rungs 720,480 --jobs 2
     python3 utilities/web_copies.py --clean      # drop copies nobody plays
     python3 utilities/web_copies.py --crf 18     # finer picture, bigger files
+    python3 utilities/web_copies.py --preset medium   # slower, a little smaller
 
 Picture quality is x264's CRF: lower is finer (18 ≈ indistinguishable from
 the original, 20 – the default – very close, 23 x264's usual).  Copies
-made with another setting are made again on the next run.
+made with another setting are made again on the next run.  All sizes of a
+video are made in one pass (the original is read once), at x264's
+"veryfast" speed – about twice as fast as "medium"; --crf sets the
+picture, a slower preset mostly packs it a little tighter.
 
 Run it again after adding videos (after Save, the setup page says how
 many videos have no copies yet).  It works at low priority (nice), so playback carries on; a
@@ -51,6 +55,10 @@ INDEX = "index.json"
 # (only the busiest moments reach the limit; the quality setting decides the rest)
 RUNGS = {"1080": (1080, 8000), "720": (720, 4000), "480": (480, 1500)}
 DEFAULT_CRF = 20
+# x264 speed; the picture is set by --crf, a slower preset only packs it a
+# little tighter
+DEFAULT_PRESET = "veryfast"
+PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow"]
 # copies made before these were kept with each copy
 OLD_CRF = 23
 OLD_MAX = {"1080": 5000, "720": 2500, "480": 1000}
@@ -145,30 +153,36 @@ RUNNING: set[subprocess.Popen] = set()   # ffmpegs to stop on Ctrl-C
 STOP = threading.Event()
 
 
-def make_copy(real: str, rung: str, out_fp: str, src: dict, crf: int) -> dict:
-    """Encode *real* to *out_fp* at *rung*; returns the index entry."""
-    height, kbps = RUNGS[rung]
+def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
+                crf: int, preset: str) -> dict:
+    """Encode *real* once into every size in *rungs* (the original is read
+    and decoded once for all of them).  Returns {rung: index entry, or the
+    exception that kept that size from being made}."""
     v = _video(src)
     fps = _rate(v.get("r_frame_rate")) or _rate(v.get("avg_frame_rate")) or 25.0
     a = _audio(src)
-    tmp = out_fp + ".part.mp4"
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-           "-i", real, "-map", "0:v:0", "-map", "0:a:0?",
-           # picture: smaller, a keyframe every second (quick start mid-clip)
-           "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
-           "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k",
-           "-vf", f"scale=-2:'min({height},ih)'", "-pix_fmt", "yuv420p",
-           "-g", str(max(1, round(fps))), "-sc_threshold", "0",
-           # every frame keeps its time: no frames added or dropped
-           "-fps_mode", "passthrough",
-           "-movflags", "+faststart", "-map_metadata", "-1"]
     if a is None:
-        pass
+        audio = []
     elif a.get("codec_name") in COPY_AUDIO:
-        cmd += ["-c:a", "copy"]
+        audio = ["-map", "0:a:0", "-c:a", "copy"]
     else:
-        cmd += ["-c:a", "aac", "-b:a", "192k"]
-    cmd.append(tmp)
+        audio = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"]
+    tmps = {r: os.path.join(out_dir, copy_name(real, r)) + ".part.mp4" for r in rungs}
+    # one decode, split into one scaled picture per size
+    chains = [f"[0:v:0]split={len(rungs)}" + "".join(f"[s{k}]" for k in range(len(rungs)))]
+    chains += [f"[s{k}]scale=-2:'min({RUNGS[r][0]},ih)'[o{k}]" for k, r in enumerate(rungs)]
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+           "-i", real, "-filter_complex", ";".join(chains)]
+    for k, r in enumerate(rungs):
+        kbps = RUNGS[r][1]
+        cmd += ["-map", f"[o{k}]",
+                # picture: smaller, a keyframe every second (quick start mid-clip)
+                "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+                "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k", "-pix_fmt", "yuv420p",
+                "-g", str(max(1, round(fps))), "-sc_threshold", "0",
+                # every frame keeps its time: no frames added or dropped
+                "-fps_mode", "passthrough",
+                *audio, "-movflags", "+faststart", "-map_metadata", "-1", tmps[r]]
     nice = ["nice", "-n", "19"] if shutil.which("nice") else []
     p = subprocess.Popen(nice + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                          text=True, start_new_session=True)   # Ctrl-C is ours to pass on
@@ -180,23 +194,29 @@ def make_copy(real: str, rung: str, out_fp: str, src: dict, crf: int) -> dict:
     finally:
         RUNNING.discard(p)
     if p.returncode or STOP.is_set():
-        _rm(tmp)
+        for t in tmps.values():
+            _rm(t)
         raise RuntimeError("stopped" if STOP.is_set() else
                            (err.strip()[-400:] or "ffmpeg failed"))
-    try:
-        got = probe(tmp)
-        check(src, got)
-    except Exception:
-        _rm(tmp)
-        raise
-    os.replace(tmp, out_fp)
-    gv = _video(got)
-    size = os.path.getsize(out_fp)
-    dur = _f(got["format"].get("duration")) or 1.0
-    return {"file": os.path.basename(out_fp), "height": int(gv.get("height") or 0),
-            "kbps": round(size * 8 / dur / 1000), "crf": crf, "max": kbps,
-            "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
-                     else "re-encoded"}
+    out: dict = {}
+    for r, tmp in tmps.items():
+        try:
+            got = probe(tmp)
+            check(src, got)
+        except Exception as e:           # noqa: BLE001 – this size only
+            _rm(tmp)
+            out[r] = e
+            continue
+        fp = tmp[:-len(".part.mp4")]
+        os.replace(tmp, fp)
+        gv = _video(got)
+        dur = _f(got["format"].get("duration")) or 1.0
+        out[r] = {"file": os.path.basename(fp), "height": int(gv.get("height") or 0),
+                  "kbps": round(os.path.getsize(fp) * 8 / dur / 1000),
+                  "crf": crf, "max": RUNGS[r][1],
+                  "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
+                           else "re-encoded"}
+    return out
 
 
 def check(src: dict, got: dict) -> None:
@@ -272,6 +292,9 @@ def main() -> int:
     ap.add_argument("--crf", type=int, default=DEFAULT_CRF,
                     help=f"picture quality, lower is finer: 18 ≈ the original, "
                          f"{DEFAULT_CRF} (default) very close, 23 x264's usual")
+    ap.add_argument("--preset", default=DEFAULT_PRESET, choices=PRESETS,
+                    help=f"x264 speed: slower makes slightly smaller files for the same "
+                         f"picture (default {DEFAULT_PRESET}; medium is about twice as slow)")
     ap.add_argument("--list", action="store_true", help="only show what is there")
     ap.add_argument("--clean", action="store_true",
                     help="delete copies of videos no channel plays any more")
@@ -360,45 +383,46 @@ def main() -> int:
         return 0
 
     lock = threading.Lock()
-    probes: dict[str, dict] = {}
     failed = 0
 
-    def one(job):
-        real, rung = job
-        with lock:
-            src = probes.get(real)
+    per_video: dict[str, list[str]] = {}      # one ffmpeg per video, all its sizes
+    for real, rung in todo:
+        per_video.setdefault(real, []).append(rung)
+
+    def one(real):
         if STOP.is_set():
             raise RuntimeError("stopped")
-        if src is None:
-            src = probe(real)
-            with lock:
-                probes[real] = src
-        if rung not in wanted(src, [rung]):
-            return real, rung, None, "skip"
-        fp = os.path.join(out_dir, copy_name(real, rung))
-        return real, rung, make_copy(real, rung, fp, src, a.crf), None
+        src = probe(real)
+        rungs = per_video[real]
+        want = wanted(src, rungs)
+        made = make_copies(real, want, out_dir, src, a.crf, a.preset) if want else {}
+        return {r: made.get(r, "skip") for r in rungs}
 
     ex = cf.ThreadPoolExecutor(max(1, a.jobs))
-    futs = {ex.submit(one, j): j for j in todo}
+    futs = {ex.submit(one, real): real for real in per_video}
+    n = 0
     try:
-        for n, fut in enumerate(cf.as_completed(futs), 1):
-            real, rung = futs[fut]
+        for fut in cf.as_completed(futs):
+            real = futs[fut]
             name = os.path.basename(real)
             try:
-                _, _, entry, why = fut.result()
+                res = fut.result()
             except Exception as e:          # noqa: BLE001 – report and go on
-                failed += 1
-                print(f"[{n}/{len(todo)}] {rung}p {name}: NOT made – {e}")
-                continue
+                res = {r: e for r in per_video[real]}
             with lock:
                 ent = index.setdefault(real, {"src": source_key(real), "rungs": {}, "skip": []})
-                if why == "skip":
-                    ent.setdefault("skip", []).append(rung)
-                    print(f"[{n}/{len(todo)}] {rung}p {name}: not needed (original is small enough)")
-                else:
-                    ent["rungs"][rung] = entry
-                    note = "" if entry["audio"] == "copied" else "  (audio re-encoded)"
-                    print(f"[{n}/{len(todo)}] {rung}p {name}: {entry['kbps']} kb/s{note}")
+                for rung, got in res.items():
+                    n += 1
+                    if got == "skip":
+                        ent.setdefault("skip", []).append(rung)
+                        print(f"[{n}/{len(todo)}] {rung}p {name}: not needed (original is small enough)")
+                    elif isinstance(got, Exception):
+                        failed += 1
+                        print(f"[{n}/{len(todo)}] {rung}p {name}: NOT made – {got}")
+                    else:
+                        ent["rungs"][rung] = got
+                        note = "" if got["audio"] == "copied" else "  (audio re-encoded)"
+                        print(f"[{n}/{len(todo)}] {rung}p {name}: {got['kbps']} kb/s{note}")
                 save_index(movies, index)
     except KeyboardInterrupt:            # one Ctrl-C stops everything
         STOP.set()
