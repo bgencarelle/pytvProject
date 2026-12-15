@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""
+web_copies.py – lighter copies of the channels' videos for the browser player.
+
+1080p masters are heavy to stream.  This makes smaller copies of every
+video the channels play (1080p, 720p and 480p, H.264, index first) in
+movies/.web/.  The browser player then picks the copy that suits each
+viewer's connection (or ?q=… in its link); the local player keeps playing
+the originals.
+
+Sync is kept: only the picture is re-encoded – every frame keeps its
+timestamp (same count, same rate) and the audio is copied untouched – and
+each copy is checked against its original (duration, frame rate, audio
+start) before it is used.
+
+    python3 utilities/web_copies.py              # make what is missing
+    python3 utilities/web_copies.py --list       # what exists, what is missing
+    python3 utilities/web_copies.py --rungs 720,480 --jobs 2
+    python3 utilities/web_copies.py --clean      # drop copies nobody plays
+
+Run it again after adding videos (after Save, the setup page says how
+many videos have no copies yet).  It works at low priority (nice), so playback carries on; a
+video is skipped for a size that would not be smaller than the original.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import config                                   # noqa: E402
+from ordering import channel_videos             # noqa: E402
+
+WEB_DIR = ".web"                    # inside the movies folder
+INDEX = "index.json"
+# name → (height, max kbit/s of the picture)
+RUNGS = {"1080": (1080, 5000), "720": (720, 2500), "480": (480, 1000)}
+CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
+# audio a browser plays inside MP4 – copied as it is; anything else is
+# re-encoded to AAC (which can move it by a few ms, so it is reported)
+COPY_AUDIO = {"aac", "mp3", "opus"}
+
+
+# ── what the channels play ──────────────────────────────────────────────────
+def channel_dirs(movies: str) -> list[str]:
+    out = [e.path for e in os.scandir(movies)
+           if e.is_dir() and CHAN_RE.match(e.name)]
+    hidden = os.path.join(movies, "hidden")
+    if os.path.isdir(hidden):
+        out += [e.path for e in os.scandir(hidden)
+                if e.is_dir() and not e.name.startswith(".")]
+    return sorted(out)
+
+
+def played_videos(movies: str) -> list[str]:
+    """Real paths of every video some channel plays, each once."""
+    seen: dict[str, None] = {}
+    for d in channel_dirs(movies):
+        for rel in channel_videos(d):
+            seen.setdefault(os.path.realpath(os.path.join(d, rel)))
+    return list(seen)
+
+
+def copy_name(real: str, rung: str) -> str:
+    return f"{hashlib.sha1(real.encode()).hexdigest()[:16]}-{rung}.mp4"
+
+
+# ── index of copies (read by web_player.py) ─────────────────────────────────
+def load_index(movies: str) -> dict:
+    try:
+        with open(os.path.join(movies, WEB_DIR, INDEX), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_index(movies: str, index: dict) -> None:
+    d = os.path.join(movies, WEB_DIR)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, INDEX + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(index, f, indent=1)
+    os.replace(tmp, os.path.join(d, INDEX))
+
+
+def source_key(real: str) -> dict:
+    st = os.stat(real)
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+
+# ── probing ────────────────────────────────────────────────────────────────
+def probe(fp: str) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=index,codec_type,codec_name,width,height,r_frame_rate,"
+         "avg_frame_rate,start_time,duration,bit_rate,nb_frames:format=duration,bit_rate",
+         "-of", "json", fp], capture_output=True, text=True, timeout=120)
+    if out.returncode:
+        raise RuntimeError(out.stderr.strip() or "ffprobe failed")
+    return json.loads(out.stdout)
+
+
+def _video(info: dict) -> dict:
+    return next(s for s in info["streams"] if s["codec_type"] == "video")
+
+
+def _audio(info: dict) -> dict | None:
+    return next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
+
+
+def _rate(s: str) -> float:
+    n, _, d = (s or "0/1").partition("/")
+    return float(n) / float(d or 1) if float(d or 1) else 0.0
+
+
+def _f(x, default=0.0) -> float:
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return default
+
+
+# ── making one copy ────────────────────────────────────────────────────────
+def make_copy(real: str, rung: str, out_fp: str, src: dict) -> dict:
+    """Encode *real* to *out_fp* at *rung*; returns the index entry."""
+    height, kbps = RUNGS[rung]
+    v = _video(src)
+    fps = _rate(v.get("r_frame_rate")) or _rate(v.get("avg_frame_rate")) or 25.0
+    a = _audio(src)
+    tmp = out_fp + ".part.mp4"
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+           "-i", real, "-map", "0:v:0", "-map", "0:a:0?",
+           # picture: smaller, a keyframe every second (quick start mid-clip)
+           "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+           "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k",
+           "-vf", f"scale=-2:'min({height},ih)'", "-pix_fmt", "yuv420p",
+           "-g", str(max(1, round(fps))), "-sc_threshold", "0",
+           # every frame keeps its time: no frames added or dropped
+           "-fps_mode", "passthrough",
+           "-movflags", "+faststart", "-map_metadata", "-1"]
+    if a is None:
+        pass
+    elif a.get("codec_name") in COPY_AUDIO:
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd.append(tmp)
+    nice = ["nice", "-n", "19"] if shutil.which("nice") else []
+    r = subprocess.run(nice + cmd, capture_output=True, text=True)
+    if r.returncode:
+        _rm(tmp)
+        raise RuntimeError(r.stderr.strip()[-400:] or "ffmpeg failed")
+    try:
+        got = probe(tmp)
+        check(src, got)
+    except Exception:
+        _rm(tmp)
+        raise
+    os.replace(tmp, out_fp)
+    gv = _video(got)
+    size = os.path.getsize(out_fp)
+    dur = _f(got["format"].get("duration")) or 1.0
+    return {"file": os.path.basename(out_fp), "height": int(gv.get("height") or 0),
+            "kbps": round(size * 8 / dur / 1000),
+            "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
+                     else "re-encoded"}
+
+
+def check(src: dict, got: dict) -> None:
+    """The copy must line up with the original, frame for frame."""
+    sv, gv = _video(src), _video(got)
+    sfps = _rate(sv.get("r_frame_rate")) or _rate(sv.get("avg_frame_rate"))
+    gfps = _rate(gv.get("r_frame_rate")) or _rate(gv.get("avg_frame_rate"))
+    if sfps and gfps and abs(sfps - gfps) > 0.01:
+        raise RuntimeError(f"frame rate changed: {sfps:.3f} → {gfps:.3f}")
+    frame = 1.0 / (sfps or 25.0)
+    sd = _f(sv.get("duration")) or _f(src["format"].get("duration"))
+    gd = _f(gv.get("duration")) or _f(got["format"].get("duration"))
+    if abs(sd - gd) > frame * 1.01:
+        raise RuntimeError(f"video length changed: {sd:.3f} s → {gd:.3f} s")
+    if abs(_f(sv.get("start_time")) - _f(gv.get("start_time"))) > frame * 0.5:
+        raise RuntimeError("video start moved")
+    sa, ga = _audio(src), _audio(got)
+    if (sa is None) != (ga is None):
+        raise RuntimeError("audio track lost")
+    if sa and abs(_f(sa.get("start_time")) - _f(ga.get("start_time"))) > 0.0015:
+        raise RuntimeError(f"audio start moved: {_f(sa.get('start_time')):.4f} → "
+                           f"{_f(ga.get('start_time')):.4f} s")
+
+
+def _rm(fp: str) -> None:
+    try:
+        os.remove(fp)
+    except OSError:
+        pass
+
+
+# ── planning ───────────────────────────────────────────────────────────────
+def orig_info(src: dict, real: str) -> dict:
+    """The original's picture height and overall rate – so the browser
+    can choose it for big screens on fast lines."""
+    v = _video(src)
+    dur = _f(src["format"].get("duration")) or 1.0
+    return {"height": int(v.get("height") or 0),
+            "kbps": round(os.path.getsize(real) * 8 / dur / 1000)}
+
+
+def wanted(src: dict, rungs: list[str]) -> list[str]:
+    """Sizes worth making for this original: not taller than it, and
+    lighter than it."""
+    v = _video(src)
+    h = int(v.get("height") or 0)
+    kb = (_f(v.get("bit_rate")) or _f(src["format"].get("bit_rate"))) / 1000
+    out = []
+    for r in rungs:
+        height, kbps = RUNGS[r]
+        if h and height > h:
+            continue
+        if kb and kb <= kbps * 1.25:
+            continue                    # would not save much
+        out.append(r)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--movies", default=config.MOVIES_PATH)
+    ap.add_argument("--rungs", default=",".join(RUNGS),
+                    help="sizes to make, from " + ", ".join(RUNGS) + " (default: all)")
+    ap.add_argument("--jobs", type=int, default=1,
+                    help="copies made at once (default 1: gentle on a server)")
+    ap.add_argument("--list", action="store_true", help="only show what is there")
+    ap.add_argument("--clean", action="store_true",
+                    help="delete copies of videos no channel plays any more")
+    a = ap.parse_args()
+    movies = a.movies if os.path.isabs(a.movies) else os.path.join(ROOT, a.movies)
+    movies = os.path.realpath(movies)
+    rungs = [r.strip() for r in a.rungs.split(",") if r.strip()]
+    bad = [r for r in rungs if r not in RUNGS]
+    if bad:
+        sys.exit(f"unknown size(s): {', '.join(bad)} – choose from {', '.join(RUNGS)}")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        sys.exit("ffmpeg is needed:  sudo apt install ffmpeg")
+
+    vids = played_videos(movies)
+    index = load_index(movies)
+    out_dir = os.path.join(movies, WEB_DIR)
+    os.makedirs(out_dir, exist_ok=True)
+
+    # entries for changed originals are dropped
+    for real in list(index):
+        try:
+            if index[real].get("src") != source_key(real):
+                for e in index[real].get("rungs", {}).values():
+                    _rm(os.path.join(out_dir, e["file"]))
+                del index[real]
+        except OSError:
+            pass
+
+    todo, have = [], 0
+    for real in vids:
+        ent = index.get(real) or {}
+        done = {r for r, e in ent.get("rungs", {}).items()
+                if os.path.isfile(os.path.join(out_dir, e["file"]))}
+        skip = set(ent.get("skip", []))
+        for r in rungs:
+            if r in done:
+                have += 1
+            elif r not in skip:
+                todo.append((real, r))
+    print(f"{len(vids)} videos in channels; {have} copies ready, "
+          f"{len(todo)} to check/make ({', '.join(rungs)})")
+
+    if a.clean:
+        keep = set(vids)
+        gone = [r for r in index if r not in keep]
+        for real in gone:
+            for e in index[real].get("rungs", {}).values():
+                _rm(os.path.join(out_dir, e["file"]))
+            del index[real]
+        known = {e["file"] for v in index.values() for e in v.get("rungs", {}).values()}
+        for name in os.listdir(out_dir):
+            if name.endswith(".mp4") and name not in known:
+                _rm(os.path.join(out_dir, name))
+        save_index(movies, index)
+        print(f"removed copies of {len(gone)} video(s) no channel plays")
+    if a.list:
+        for real in vids:
+            ent = index.get(real, {})
+            r = ent.get("rungs", {})
+            have_s = ", ".join("%sp %s kb/s" % (k, v["kbps"]) for k, v in
+                               sorted(r.items(), key=lambda x: -int(x[0])))
+            if not have_s:
+                have_s = "original is light already" if ent.get("skip") else "MISSING"
+            print(f"  {have_s:40}  {real}")
+        return 0
+    # the originals' size and rate, for the browser's choice
+    for real in vids:
+        ent = index.get(real)
+        if ent is None or "orig" not in ent:
+            try:
+                info = orig_info(probe(real), real)
+            except Exception:                  # noqa: BLE001 – reported later
+                continue
+            index.setdefault(real, {"src": source_key(real), "rungs": {}, "skip": []})["orig"] = info
+    save_index(movies, index)
+    if a.clean and not todo:
+        return 0
+
+    lock = threading.Lock()
+    probes: dict[str, dict] = {}
+    failed = 0
+
+    def one(job):
+        real, rung = job
+        with lock:
+            src = probes.get(real)
+        if src is None:
+            src = probe(real)
+            with lock:
+                probes[real] = src
+        if rung not in wanted(src, [rung]):
+            return real, rung, None, "skip"
+        fp = os.path.join(out_dir, copy_name(real, rung))
+        return real, rung, make_copy(real, rung, fp, src), None
+
+    with cf.ThreadPoolExecutor(max(1, a.jobs)) as ex:
+        futs = {ex.submit(one, j): j for j in todo}
+        for n, fut in enumerate(cf.as_completed(futs), 1):
+            real, rung = futs[fut]
+            name = os.path.basename(real)
+            try:
+                _, _, entry, why = fut.result()
+            except Exception as e:          # noqa: BLE001 – report and go on
+                failed += 1
+                print(f"[{n}/{len(todo)}] {rung}p {name}: NOT made – {e}")
+                continue
+            with lock:
+                ent = index.setdefault(real, {"src": source_key(real), "rungs": {}, "skip": []})
+                if why == "skip":
+                    ent.setdefault("skip", []).append(rung)
+                    print(f"[{n}/{len(todo)}] {rung}p {name}: not needed (original is small enough)")
+                else:
+                    ent["rungs"][rung] = entry
+                    note = "" if entry["audio"] == "copied" else "  (audio re-encoded)"
+                    print(f"[{n}/{len(todo)}] {rung}p {name}: {entry['kbps']} kb/s{note}")
+                save_index(movies, index)
+    print("done" + (f" – {failed} failed" if failed else "") +
+          ".  The browser player uses the copies within a few seconds.")
+    _touch_changed(movies)
+    return 1 if failed else 0
+
+
+def _touch_changed(movies: str) -> None:
+    """Make a running web_player.py reload (as configure.py does)."""
+    try:
+        from channel_manager import CHANGED_STAMP
+        import time
+        with open(os.path.join(movies, CHANGED_STAMP), "w") as f:
+            f.write(f"{time.time()}\n")
+    except Exception:                      # noqa: BLE001
+        pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -230,10 +230,37 @@ on public sites.  Browsers play MP4 and MOV (H.264 with AAC or PCM audio)
 and WebM; MKV/AVI/FLV files generally need converting.
 
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
-channel, `?cc=1|0` captions on/off, `?debug` sync diagnostics,
+channel, `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture
+quality (see *Lighter copies*), `?debug` sync diagnostics,
 `?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
 *Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
 clips they already have.
+
+### Lighter copies (bandwidth)
+
+1080p masters are heavy to stream.  Make lighter copies of every video the
+channels play – 1080p, 720p and 480p, H.264, index first – once on the
+server (again after adding videos; after Save the setup page says how many
+lack copies):
+
+```bash
+.venv/bin/python utilities/web_copies.py               # make what is missing
+.venv/bin/python utilities/web_copies.py --list        # what is there
+.venv/bin/python utilities/web_copies.py --clean       # drop unused copies
+```
+
+They go in `movies/.web/`.  Sync is kept: only the picture is re-encoded,
+every frame keeps its timestamp and the audio is copied untouched (a copy
+that does not line up with its original is thrown away, not used).  It
+runs at low priority, one copy at a time (`--jobs 2` for more), so the
+players carry on.  A video that is already light is left alone.
+
+The browser player times the viewer's connection when it starts and takes
+the best version that both the line (with room to spare) and the screen
+can use: your originals for a big screen on a fast line, a 1080p copy for
+most, 720p/480p for small screens and slow lines.  Viewers have no say;
+`?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
+The local player always plays the originals.
 
 ### On a server (VPS), behind nginx
 

@@ -153,7 +153,9 @@ let standby = vids[1];
 const keyOf = (ch, idx) => `${ch}:${idx}`;
 
 function load(v, ch, idx) {
-  const url = chanOf(ch).files[idx];
+  // a lighter copy when one is chosen (the server sends the original if
+  // this clip has none); takes effect from the next clip
+  const url = chanOf(ch).files[idx] + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
   v.dataset.key = keyOf(ch, idx);
   if (v.dataset.url !== url) {
     v.dataset.url = url;
@@ -510,7 +512,8 @@ function drawOverlays(t) {
   info.classList.toggle('on', S.info);
   if (!S.info) return;
   const chan = chanOf(ch);
-  const lines = [`Channel ${chanLabel(ch)}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`];
+  const lines = [`Channel ${chanLabel(ch)}  Δ${(S.timeOffset * 1000).toFixed(0)} ms  ` +
+                 `quality ${qualityText()}${S.mbps ? ` (${S.mbps.toFixed(1)} Mbit/s)` : ''}`];
   if (chan) {
     const [idx, offUs] = locate(chan, t, effRef());
     const name = chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
@@ -676,6 +679,51 @@ function tick() {
   requestAnimationFrame(tick);
 }
 
+// ── picture quality: lighter copies (utilities/web_copies.py) ───────────
+// Chosen automatically – viewers have no say.  ?q=source|1080|720|480 in
+// the link fixes it (for testing, or a kiosk); otherwise "auto": the best
+// version this line carries with room to spare (around a clip change two
+// clips load at once) and this screen can show.
+async function measureSpeed() {
+  const kept = Number(sessionStorage.getItem('pytv.mbps'));
+  if (kept) return kept;
+  const t0 = performance.now();
+  let bytes = 0;
+  try {
+    const r = await fetch('/api/speed', { cache: 'no-store' });
+    const rd = r.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      bytes += value.length;
+      if (performance.now() - t0 > 3000) { rd.cancel(); break; }   // slow line: enough to know
+    }
+  } catch (_) { return 0; }
+  const mbps = bytes * 8 / 1e6 / Math.max(0.05, (performance.now() - t0) / 1000);
+  sessionStorage.setItem('pytv.mbps', mbps.toFixed(2));
+  return mbps;
+}
+// the best version this connection carries AND this screen can show: the
+// originals for a big screen on a fast line, smaller copies otherwise
+function autoQuality() {
+  const list = S.sched.qualities || [];          // best first (originals, 1080, 720, 480)
+  if (!list.length) return 'source';
+  const screenPx = Math.min(screen.width, screen.height) * (devicePixelRatio || 1);
+  const fit = list.filter((q) => q.kbps * 1.6 / 1000 <= S.mbps);
+  if (!fit.length) return list[list.length - 1].name;            // slow line: lightest
+  const sharp = fit.filter((q) => !q.height || q.height <= screenPx * 1.1);
+  return (sharp[0] || fit[fit.length - 1]).name;
+}
+const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : ' (link)');
+async function pickQuality(qs) {
+  const list = (S.sched.qualities || []).map((q) => q.name);
+  const forced = qs.get('q');
+  if (forced && (forced === 'source' || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
+  S.qAuto = true;
+  S.mbps = list.length ? await measureSpeed() : 0;
+  S.q = autoQuality();
+}
+
 async function start() {
   S.started = true;
   $('start').classList.remove('on');
@@ -693,6 +741,7 @@ async function main() {
                                { cache: 'no-store' })).json();
   await syncClock();
   setInterval(() => syncClock().catch(() => {}), 60000);
+  await pickQuality(qs);
 
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
   // captions shown?  ?cc=1/0 in the link, else this viewer's last choice

@@ -61,6 +61,59 @@ mimetypes.add_type("font/otf", ".otf")
 HIDDEN_KEY = "-1"     # schedule key of a hidden channel (never in up/down)
 
 
+# ── lighter copies for the browser (utilities/web_copies.py) ───────────────
+_WEB = {"key": None, "map": {}, "rungs": []}
+_WEB_LOCK = threading.Lock()
+
+
+def web_copies(root: str) -> dict:
+    """{"map": {original real path: {rung: copy path}}, "rungs": [{name,
+    kbps}]} from movies/.web/index.json – copies whose original changed
+    since are left out.  Re-read when the index changes."""
+    fp = os.path.join(root, ".web", "index.json")
+    try:
+        st = os.stat(fp)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    with _WEB_LOCK:
+        if key == _WEB["key"]:
+            return _WEB
+        mp, kb, hi = {}, {}, {}
+        orig = {"kbps": 0, "height": 0}
+        if key:
+            try:
+                with open(fp, encoding="utf-8") as f:
+                    index = json.load(f)
+            except (OSError, ValueError):
+                index = {}
+            for real, ent in (index.items() if isinstance(index, dict) else []):
+                try:
+                    s = os.stat(real)
+                    if ent.get("src") != {"size": s.st_size, "mtime_ns": s.st_mtime_ns}:
+                        continue                   # original changed: stale
+                except (OSError, AttributeError):
+                    continue
+                o = ent.get("orig") or {}
+                orig["kbps"] = max(orig["kbps"], int(o.get("kbps") or 0))
+                orig["height"] = max(orig["height"], int(o.get("height") or 0))
+                for rung, e in (ent.get("rungs") or {}).items():
+                    cp = os.path.join(root, ".web", os.path.basename(str(e.get("file", ""))))
+                    if os.path.isfile(cp):
+                        mp.setdefault(real, {})[rung] = cp
+                        kb[rung] = max(kb.get(rung, 0), int(e.get("kbps") or 0))
+                        hi[rung] = max(hi.get(rung, 0), int(e.get("height") or 0))
+        rungs = [{"name": r, "kbps": kb[r], "height": hi[r]}
+                 for r in sorted(kb, key=lambda r: -int(r))]
+        if rungs and orig["kbps"]:        # the originals, top of the list
+            rungs.insert(0, {"name": "source", **orig})
+        _WEB.update(key=key, map=mp, rungs=rungs)
+        return _WEB
+
+
+_SPEED = os.urandom(1 << 20)         # /api/speed: 1 MB the browser times
+
+
 def _media_name(chan, fp: str) -> str:
     """A file's name in its channel's URLs: its path inside the channel
     folder ("Marker 01/01_haru.mov" for a video in a linked folder)."""
@@ -128,6 +181,8 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.1),
         "overlay_duration": config.OVERLAY_DURATION,
         "captions_default": ch_mgr.captions_default,
+        # lighter copies the browser can ask for (?q=720 on a clip's URL)
+        "qualities": web_copies(ch_mgr.root_dir)["rungs"],
         "fps": config.FPS,
         "channels": chans,
     }
@@ -174,6 +229,15 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
     if path == "/api/schedule":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         return _json(h, schedule_json(ch_mgr, q.get("hidden", [""])[0]))
+    if path == "/api/speed":                      # connection test, 1 MB
+        h.send_response(200)
+        h.send_header("Content-Type", "application/octet-stream")
+        h.send_header("Cache-Control", "no-store")
+        h.send_header("Content-Length", str(len(_SPEED)))
+        h.end_headers()
+        if not head:
+            h.wfile.write(_SPEED)
+        return True
     if path == "/api/time":
         if "sync" in urllib.parse.urlparse(h.path).query:
             return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()})
@@ -207,6 +271,12 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
                 if fp != PAUSE_SENTINEL and _media_name(chan, fp) == name:
                     if subs:
                         return _json(h, {"cues": list(captions.cues_for(fp))})
+                    q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", [""])[0]
+                    if q and q != "source":   # a lighter copy, if there is one
+                        alt = web_copies(ch_mgr.root_dir)["map"].get(
+                            os.path.realpath(fp), {}).get(q)
+                        if alt:
+                            return _file(h, alt, head, cache=True)
                     return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True

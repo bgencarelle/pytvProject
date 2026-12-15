@@ -727,7 +727,25 @@ def apply(lib: Library, plan: dict) -> list[str]:
     # tell a running web_player.py to load the new channels
     with open(os.path.join(lib.movies, CHANGED_STAMP), "w") as f:
         f.write(f"{time.time()}\n")
+    notes += _web_copy_note(lib)
     return notes
+
+
+def _web_copy_note(lib: Library) -> list[str]:
+    """Once lighter browser copies are in use, say which videos lack them."""
+    try:
+        import web_copies as wc
+        index = wc.load_index(lib.movies)
+        if not index:
+            return []
+        missing = [r for r in wc.played_videos(lib.movies)
+                   if not (index.get(r) or {}).get("rungs") and not (index.get(r) or {}).get("skip")]
+    except Exception:                      # noqa: BLE001 – only a hint
+        return []
+    if not missing:
+        return []
+    return [f"{len(missing)} video(s) have no lighter browser copies yet – run on "
+            "the server:  .venv/bin/python utilities/web_copies.py"]
 
 
 # ── server ────────────────────────────────────────────────────────────────
