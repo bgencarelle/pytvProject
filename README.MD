@@ -99,6 +99,14 @@ to change channels.  It closes itself after 30 idle minutes too.
   sub-folders included, and videos you put in it later join in (after the
   next Save, or a restart of the player).  **+ each video** adds the
   videos one by one instead, so some can be left out.
+* **Find** lists every video in the folder you are in, and all folders
+  below it, whose name contains what you type: `haru`, `Marker 2` (a number
+  matches only itself – not Marker 20), `01_*`.  The **≈** button on a
+  video looks for its neighbours: for `01_haru_H264_Marker 2.mov` the same
+  interviewee (`01_haru`) or the same question (`Marker 2`), searching the
+  folder above.  Add the ones you want, or **+ add all**.  Found videos are
+  named `<folder> - <file>` in the channel, as “Make channels from these
+  folders” names them, so they play in folder order (Marker 1, 2 … 10).
 * Order within a channel is *natural* – numbers by value, so “Marker 2”
   plays before “Marker 10” and “ep9” before “ep10” – at every folder level.
   (Names with zero-padded numbers, `01 02 … 10`, play as before.)

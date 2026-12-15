@@ -53,6 +53,8 @@
     <div class="bar chips" id="roots"></div>
     <form class="bar" id="gotoform"><input id="goto" placeholder="Go to folder, e.g. /mnt/storage/fromlinbackup or ~/Videos" style="flex:1">
       <button>Go</button></form>
+    <form class="bar" id="findform"><input id="findq" placeholder="Find videos named like… in this folder and below – e.g. haru, Marker 2, 01_*" style="flex:1">
+      <button>Find</button></form>
     <div class="bar crumbs" id="crumbs"></div>
     <div id="group">
       <strong>Make channels from the sub-folders of <span id="gfolder"></span></strong>
@@ -184,7 +186,64 @@ function renderCrumbs() {
   if (S.list && S.list.dirs.length) kids.push(el('button', { textContent: 'Make channels from these folders…', style: 'margin-left:auto', onclick: openGroup }));
   $('crumbs').replaceChildren(...kids);
 }
+function similarParts(name) {
+  // "01_haru_H264_Marker 2.mov" → ["01_haru", "Marker 2"]: who, and which question
+  const stem = name.replace(/\.[^.]+$/, ''), bits = stem.split('_').filter(Boolean);
+  const out = bits.length >= 2 ? [bits.slice(0, 2).join('_'), bits[bits.length - 1]]
+                               : [stem.replace(/[\s_-]*\d+$/, '') || stem];
+  return [...new Set(out)];
+}
+async function runFind(q, from, parts) {
+  try {
+    const F = await api(`api/find?root=${from.root}&path=${encodeURIComponent(from.path)}&q=${encodeURIComponent(q)}`);
+    S.found = { ...F, parts: parts || S.found?.parts || [] };
+    $('findq').value = q; render(); status('');
+  } catch (e) { status('⚠ ' + e.message); }
+}
+const upOne = p => p.split('/').slice(0, -1).join('/');
+// a found video is named "<its folder> - <file>", as "Make channels from these
+// folders" names them, so both sort the same: "Marker 2 - …" before "Marker 10 - …"
+function foundEntry(v) {
+  const folder = (v.folder || '').split('/').pop();
+  return folder ? { name: `${folder} - ${v.name}`, real: v.real, subs: v.subs, src: { root: S.found.root, rel: v.rel }, rename: true }
+                : { name: v.name, real: v.real, subs: v.subs, src: { root: S.found.root, rel: v.rel } };
+}
+function videoRow(v, src, extra, entry) {
+  const canAdd = S.ch !== null, to = canAdd ? label(S.ch) : '';
+  const used = usedIn(v.real), here = used.includes(S.ch);
+  return el('div', { className: 'row' },
+    el('span', { className: 'name', textContent: v.name }),
+    extra || null,
+    v.faststart === false ? el('span', { className: 'tag warn', textContent: 'slow start', title: 'Index at the end: Safari loads it slowly. Fix: python3 utilities/faststart.py --fix' }) : null,
+    used.length ? el('span', { className: 'tag on', textContent: used.map(label).join(', '), title: 'Already in these channels' }) : null,
+    v.subs ? el('span', { className: 'tag', textContent: 'cc', title: 'Has an .srt file (captions)' }) : null,
+    el('span', { className: 'muted', textContent: fmtSize(v.size) }),
+    el('button', { textContent: '≈', title: 'Find videos with similar names (same start or same end) in the folders around this one',
+                   onclick: () => { const p = similarParts(v.name); runFind(p[0], { root: S.root, path: upOne(S.path) }, p); } }),
+    el('button', { textContent: here ? '✓' : '+', disabled: !canAdd || here,
+                   title: canAdd ? `Add to channel ${to}` : 'Pick or create a channel first',
+                   onclick: () => addFile(entry || { name: v.name, real: v.real, subs: v.subs, src }) }));
+}
+function renderFound() {
+  const F = S.found, canAdd = S.ch !== null, to = canAdd ? label(S.ch) : '';
+  const where = (S.roots[F.root]?.label || '') + (F.path ? '/' + F.path : '');
+  const head = el('div', { className: 'row', style: 'flex-wrap:wrap' },
+    el('strong', { textContent: `${F.videos.length}${F.more ? '+' : ''} video(s) named like “${F.q}”` }),
+    el('span', { className: 'muted', textContent: ` in ${where} and below` }),
+    F.path ? el('button', { textContent: '↑ look one folder up', onclick: () => runFind(F.q, { root: F.root, path: upOne(F.path) }) }) : null,
+    ...F.parts.filter(p => p !== F.q).map(p => el('button', { textContent: `≈ “${p}” instead`, onclick: () => runFind(p, { root: F.root, path: F.path }) })),
+    el('button', { textContent: `+ add all ${F.videos.length}`, disabled: !canAdd || !F.videos.length,
+                   title: canAdd ? `Add every one of these to channel ${to} – they play in natural order (Marker 2 before Marker 10)` : 'Pick or create a channel first',
+                   onclick: () => { let n = 0; for (const v of F.videos) n += addFile(foundEntry(v));
+                                    markDirty(); render(); status(`Added ${n} video(s) to channel ${to}.`); } }),
+    el('button', { textContent: 'Back to the folder', onclick: () => { S.found = null; render(); } }));
+  const rows = F.videos.map(v => videoRow(v, { root: F.root, rel: v.rel }, el('span', { className: 'muted', textContent: v.folder || '' }), foundEntry(v)));
+  if (F.more) rows.push(el('div', { className: 'row muted', textContent: 'Only the first 2000 shown – type more of the name, or search a folder further in.' }));
+  if (!F.videos.length) rows.push(el('div', { className: 'row muted', textContent: 'Nothing found – try fewer letters, or “↑ look one folder up”.' }));
+  $('files').replaceChildren(head, ...rows);
+}
 function renderFiles() {
+  if (S.found) return renderFound();
   const L = S.list, rows = [];
   if (!L) return;
   const canAdd = S.ch !== null, to = canAdd ? label(S.ch) : '';
@@ -204,17 +263,7 @@ function renderFiles() {
   }
   for (const v of L.videos) {
     const rel = L.path ? L.path + '/' + v.name : v.name;
-    const used = usedIn(v.real);
-    const here = used.includes(S.ch);
-    rows.push(el('div', { className: 'row' },
-      el('span', { className: 'name', textContent: v.name }),
-      v.faststart === false ? el('span', { className: 'tag warn', textContent: 'slow start', title: 'Index at the end: Safari loads it slowly. Fix: python3 utilities/faststart.py --fix' }) : null,
-      used.length ? el('span', { className: 'tag on', textContent: used.map(label).join(', '), title: 'Already in these channels' }) : null,
-      v.subs ? el('span', { className: 'tag', textContent: 'cc', title: 'Has an .srt file (captions)' }) : null,
-      el('span', { className: 'muted', textContent: fmtSize(v.size) }),
-      el('button', { textContent: here ? '✓' : '+', disabled: !canAdd || here,
-                     title: canAdd ? `Add to channel ${to}` : 'Pick or create a channel first',
-                     onclick: () => addFile({ name: v.name, real: v.real, subs: v.subs, src: { root: S.root, rel } }) })));
+    rows.push(videoRow(v, { root: S.root, rel }));
   }
   for (const im of L.images || []) {
     const rel = L.path ? L.path + '/' + im.name : im.name;
@@ -299,7 +348,12 @@ $('gotoform').addEventListener('submit', async ev => {
     status('');
   } catch (e) { status('⚠ ' + e.message); }
 });
+$('findform').addEventListener('submit', ev => {
+  ev.preventDefault();
+  runFind($('findq').value, { root: S.root, path: S.path }, []);
+});
 function show(L) {
+  S.found = null;
   S.list = L; S.root = L.root; S.path = L.path; render();
   $('goto').value = S.roots[S.root].path.replace(/\/$/, '') + (S.path ? '/' + S.path : '') || '/';
 }

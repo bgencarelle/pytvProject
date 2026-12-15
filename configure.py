@@ -383,6 +383,70 @@ def _video_info(name: str, real: str) -> dict:
             "subs": captions.find_srt(real) is not None}
 
 
+FIND_MAX = 2000                     # results; a whole disk can hold many more
+
+
+def name_matcher(q: str):
+    """Case-blind match of *q* anywhere in a file name; * is any text.  A
+    number in *q* matches only that number: "Marker 2" finds "Marker 2.mov"
+    but not "Marker 20.mov", "01_haru" not "101_haru"."""
+    q = q.strip()
+    if not q:
+        raise ValueError("type part of a name to find")
+    pat = ".*".join(re.escape(p) for p in q.split("*"))
+    if q[0].isdigit():
+        pat = r"(?<!\d)" + pat
+    if q[-1].isdigit():
+        pat += r"(?!\d)"
+    return re.compile(pat, re.IGNORECASE).search
+
+
+def find(lib: Library, root: int, rel: str, q: str) -> dict:
+    """Videos whose names match *q*, in this folder and every folder below,
+    in natural order of name (then folder)."""
+    match = name_matcher(q)
+    top = lib.resolve(root, rel)
+    if not os.path.isdir(top):
+        raise ValueError("not a folder")
+    found, seen, more = [], set(), False
+    stack = [top]
+    while stack and not more:
+        d = stack.pop()
+        real_d = os.path.realpath(d)
+        if real_d in seen or real_d in SYSTEM_DIRS:
+            continue
+        seen.add(real_d)
+        try:
+            ents = list(os.scandir(d))
+        except OSError:
+            continue
+        for ent in ents:
+            if ent.name.startswith("."):
+                continue
+            try:
+                if ent.is_dir():
+                    stack.append(ent.path)
+                    continue
+            except OSError:
+                continue
+            if VIDEO_RE.search(ent.name) and match(ent.name):
+                real = os.path.realpath(ent.path)
+                if not (os.path.isfile(real) and lib.allowed(real)):
+                    continue
+                if len(found) >= FIND_MAX:
+                    more = True
+                    break
+                where = os.path.relpath(d, top)
+                found.append({**_video_info(ent.name, real),
+                              "folder": "" if where == "." else where})
+    found.sort(key=lambda v: (natural_key(v["name"]), natural_key(v["folder"])))
+    base = os.path.relpath(top, lib.roots[root])
+    base = "" if base == "." else base
+    for v in found:   # library path of each result, for adding
+        v["rel"] = "/".join(p for p in (base, v["folder"], v["name"]) if p)
+    return {"root": root, "path": base, "q": q, "videos": found, "more": more}
+
+
 def tree(lib: Library, root: int, rel: str) -> dict:
     """The videos in each sub-folder of a folder (one level), for grouping."""
     d = lib.resolve(root, rel)
@@ -678,6 +742,11 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                     return self._send(200, tree(
                         lib, int(q.get("root", ["0"])[0]),
                         q.get("path", [""])[0]))
+                if u.path == "/api/find":
+                    q = urllib.parse.parse_qs(u.query)
+                    return self._send(200, find(
+                        lib, int(q.get("root", ["0"])[0]),
+                        q.get("path", [""])[0], q.get("q", [""])[0]))
                 if u.path == "/api/goto":
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, listing(
