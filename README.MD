@@ -230,7 +230,8 @@ on public sites.  Browsers play MP4 and MOV (H.264 with AAC or PCM audio)
 and WebM; MKV/AVI/FLV files generally need converting.
 
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
-channel, `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture
+channel (the address bar follows channel changes, so a reload or a copied
+link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture
 quality (see *Lighter copies*), `?debug` sync diagnostics,
 `?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
 *Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse

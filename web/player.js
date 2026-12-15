@@ -455,8 +455,21 @@ function beginStatic(dest) {
 function finishStatic() {
   S.ch = S.nextCh;
   S.phase = 'normal';
+  showChInUrl();
   cv.classList.remove('on');
   noise(false);
+}
+
+// the address bar follows the channel (?ch=3, or ?ch=<name> for a hidden
+// one), so a reload, bookmark or shared link opens what is on screen;
+// replaced, not added, so Back doesn't step through channels
+function showChInUrl() {
+  const c = chanOf(S.ch);
+  if (!c) return;
+  const p = new URLSearchParams(location.search);
+  p.set('ch', c.hidden ? c.label : String(S.ch));
+  const q = String(p).replace(/=(?=&|$)/g, '');     // ?autostart stays as written
+  history.replaceState(history.state, '', location.pathname + '?' + q + location.hash);
 }
 
 // ── pause card, badge, info ─────────────────────────────────────────────
