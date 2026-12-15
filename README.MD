@@ -470,7 +470,11 @@ stops.
 The browser player times the viewer's connection when it starts and takes
 the best version that both the line (with room to spare) and the screen
 can use: your originals for a big screen on a fast line, a 1080p copy for
-most, 720p/480p for small screens and slow lines.  Viewers have no say;
+most, 720p/480p for small screens and slow lines.  Phones and tablets
+get, straight away and without the speed test, the smallest version at
+least as tall as the picture is shown on them held sideways (counted in
+the screen's points, not its device pixels): 480p on a phone, 720p on a
+tablet.  Viewers have no say;
 `?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
 
 On a slow line (a phone) it keeps the screen alive and catches up:

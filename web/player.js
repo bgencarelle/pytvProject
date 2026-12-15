@@ -943,11 +943,27 @@ async function measureSpeed() {
 }
 // the best version this connection carries AND this screen can show: the
 // originals for a big screen on a fast line, smaller copies otherwise
+// a phone or tablet: mobile networks come and go, so the smallest copy
+// that fills its screen, from the start (no speed test)
+const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) ||
+  /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);   // iPad
 function autoQuality() {
   let list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480)
   if (!list.length) return 'source';
   // "save data" on the phone: the lightest; a copy that stalled this visit: no better
   if (navigator.connection && navigator.connection.saveData) return list[list.length - 1].name;
+  // a phone or tablet: the smallest version at least as tall as the
+  // picture is shown – held sideways, 16:9, in the screen's own points
+  // (not its device pixels: on a phone those would ask for 1080p) – so a
+  // phone gets 480p and a tablet 720p; none that tall: the biggest there is.
+  // The list is already capped by the site's best picture.
+  if (MOBILE) {
+    const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
+    const shown = Math.min(short, long * 9 / 16);
+    const tall = list.filter((q) => (q.height || Infinity) >= shown);
+    return (tall[tall.length - 1] || list[0]).name;
+  }
   const cap = list.findIndex((q) => q.name === sessionStorage.getItem('pytv.qcap'));
   if (cap > 0) list = list.slice(cap);
   const screenPx = Math.min(screen.width, screen.height) * (devicePixelRatio || 1);
@@ -964,7 +980,7 @@ async function pickQuality(qs) {
   const forced = qs.get('q');
   if (forced && (forced === 'source' && maxIsSource() || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
   S.qAuto = true;
-  S.mbps = list.length ? await measureSpeed() : 0;
+  S.mbps = list.length && !MOBILE ? await measureSpeed() : 0;   // a phone: 480p, no test
   // a phone on a slow network says so: no better than its own estimate
   const c = navigator.connection;
   if (c && /(^|-)[23]g$/.test(c.effectiveType || '') && c.downlink > 0) S.mbps = Math.min(S.mbps, c.downlink);
