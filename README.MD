@@ -22,6 +22,10 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 * **Deterministic sync** – playback is fully derived from the wall clock.  
 * **Multi-channel playlists** – auto-loads `movies/chan_NN` directories.  
 * **Pause-aware playlists** – `playlist_builder.py` inserts `__PAUSE__` sentinels.  
+  It only opens videos that are new or changed since the last build (their
+  lengths are kept in each `playlist.json`), and leaves a playlist that
+  comes out the same untouched – so a Save that only changes looks is
+  quick.  `playlist_builder.py --fresh` measures every video again.
 * **Browser player** – the same channels, in sync, in any browser (`web_player.py`).  
 * **Channel setup page** – `configure.py`: pick videos per channel (one file can
   be in many channels), hidden link-only channels, pause-card images, captions,
