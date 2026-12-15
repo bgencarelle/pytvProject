@@ -17,6 +17,11 @@ start) before it is used.
     python3 utilities/web_copies.py --list       # what exists, what is missing
     python3 utilities/web_copies.py --rungs 720,480 --jobs 2
     python3 utilities/web_copies.py --clean      # drop copies nobody plays
+    python3 utilities/web_copies.py --crf 18     # finer picture, bigger files
+
+Picture quality is x264's CRF: lower is finer (18 ≈ indistinguishable from
+the original, 20 – the default – very close, 23 x264's usual).  Copies
+made with another setting are made again on the next run.
 
 Run it again after adding videos (after Save, the setup page says how
 many videos have no copies yet).  It works at low priority (nice), so playback carries on; a
@@ -44,6 +49,8 @@ WEB_DIR = ".web"                    # inside the movies folder
 INDEX = "index.json"
 # name → (height, max kbit/s of the picture)
 RUNGS = {"1080": (1080, 5000), "720": (720, 2500), "480": (480, 1000)}
+DEFAULT_CRF = 20
+OLD_CRF = 23                        # copies made before the setting was kept
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 # audio a browser plays inside MP4 – copied as it is; anything else is
 # re-encoded to AAC (which can move it by a few ms, so it is reported)
@@ -131,7 +138,11 @@ def _f(x, default=0.0) -> float:
 
 
 # ── making one copy ────────────────────────────────────────────────────────
-def make_copy(real: str, rung: str, out_fp: str, src: dict) -> dict:
+RUNNING: set[subprocess.Popen] = set()   # ffmpegs to stop on Ctrl-C
+STOP = threading.Event()
+
+
+def make_copy(real: str, rung: str, out_fp: str, src: dict, crf: int) -> dict:
     """Encode *real* to *out_fp* at *rung*; returns the index entry."""
     height, kbps = RUNGS[rung]
     v = _video(src)
@@ -141,7 +152,7 @@ def make_copy(real: str, rung: str, out_fp: str, src: dict) -> dict:
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
            "-i", real, "-map", "0:v:0", "-map", "0:a:0?",
            # picture: smaller, a keyframe every second (quick start mid-clip)
-           "-c:v", "libx264", "-preset", "medium", "-crf", "23",
+           "-c:v", "libx264", "-preset", "medium", "-crf", str(crf),
            "-maxrate", f"{kbps}k", "-bufsize", f"{2 * kbps}k",
            "-vf", f"scale=-2:'min({height},ih)'", "-pix_fmt", "yuv420p",
            "-g", str(max(1, round(fps))), "-sc_threshold", "0",
@@ -156,10 +167,19 @@ def make_copy(real: str, rung: str, out_fp: str, src: dict) -> dict:
         cmd += ["-c:a", "aac", "-b:a", "192k"]
     cmd.append(tmp)
     nice = ["nice", "-n", "19"] if shutil.which("nice") else []
-    r = subprocess.run(nice + cmd, capture_output=True, text=True)
-    if r.returncode:
+    p = subprocess.Popen(nice + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                         text=True, start_new_session=True)   # Ctrl-C is ours to pass on
+    RUNNING.add(p)
+    if STOP.is_set():                    # Ctrl-C came while it was starting
+        p.terminate()
+    try:
+        _, err = p.communicate()
+    finally:
+        RUNNING.discard(p)
+    if p.returncode or STOP.is_set():
         _rm(tmp)
-        raise RuntimeError(r.stderr.strip()[-400:] or "ffmpeg failed")
+        raise RuntimeError("stopped" if STOP.is_set() else
+                           (err.strip()[-400:] or "ffmpeg failed"))
     try:
         got = probe(tmp)
         check(src, got)
@@ -171,7 +191,7 @@ def make_copy(real: str, rung: str, out_fp: str, src: dict) -> dict:
     size = os.path.getsize(out_fp)
     dur = _f(got["format"].get("duration")) or 1.0
     return {"file": os.path.basename(out_fp), "height": int(gv.get("height") or 0),
-            "kbps": round(size * 8 / dur / 1000),
+            "kbps": round(size * 8 / dur / 1000), "crf": crf,
             "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
                      else "re-encoded"}
 
@@ -240,10 +260,16 @@ def main() -> int:
                     help="sizes to make, from " + ", ".join(RUNGS) + " (default: all)")
     ap.add_argument("--jobs", type=int, default=1,
                     help="copies made at once (default 1: gentle on a server)")
+    ap.add_argument("--crf", type=int, default=DEFAULT_CRF,
+                    help=f"picture quality, lower is finer: 18 ≈ the original, "
+                         f"{DEFAULT_CRF} (default) very close, 23 x264's usual")
     ap.add_argument("--list", action="store_true", help="only show what is there")
     ap.add_argument("--clean", action="store_true",
                     help="delete copies of videos no channel plays any more")
     a = ap.parse_args()
+    if not 14 <= a.crf <= 30:
+        sys.exit("--crf: choose 14–30 (18 ≈ the original, 23 x264's usual)")
+    sys.stdout.reconfigure(line_buffering=True)   # each line shows up at once, also in a log
     movies = a.movies if os.path.isabs(a.movies) else os.path.join(ROOT, a.movies)
     movies = os.path.realpath(movies)
     rungs = [r.strip() for r in a.rungs.split(",") if r.strip()]
@@ -268,19 +294,23 @@ def main() -> int:
         except OSError:
             pass
 
-    todo, have = [], 0
+    todo, have, redo = [], 0, 0
     for real in vids:
         ent = index.get(real) or {}
-        done = {r for r, e in ent.get("rungs", {}).items()
+        made = {r: e for r, e in ent.get("rungs", {}).items()
                 if os.path.isfile(os.path.join(out_dir, e["file"]))}
         skip = set(ent.get("skip", []))
         for r in rungs:
-            if r in done:
+            if r in made and made[r].get("crf", OLD_CRF) == a.crf:
                 have += 1
+            elif r in made:
+                redo += 1               # the old copy plays until the new one is ready
+                todo.append((real, r))
             elif r not in skip:
                 todo.append((real, r))
-    print(f"{len(vids)} videos in channels; {have} copies ready, "
-          f"{len(todo)} to check/make ({', '.join(rungs)})")
+    print(f"{len(vids)} videos in channels; {have} copies ready at crf {a.crf}, "
+          f"{len(todo)} to check/make ({', '.join(rungs)})"
+          + (f", {redo} of them made again (other quality)" if redo else ""))
 
     if a.clean:
         keep = set(vids)
@@ -299,11 +329,12 @@ def main() -> int:
         for real in vids:
             ent = index.get(real, {})
             r = ent.get("rungs", {})
-            have_s = ", ".join("%sp %s kb/s" % (k, v["kbps"]) for k, v in
-                               sorted(r.items(), key=lambda x: -int(x[0])))
+            have_s = ", ".join("%sp %s kb/s crf %s" % (k, v["kbps"], v.get("crf", OLD_CRF))
+                               for k, v in sorted(r.items(), key=lambda x: -int(x[0])))
             if not have_s:
-                have_s = "original is light already" if ent.get("skip") else "MISSING"
-            print(f"  {have_s:40}  {real}")
+                have_s = ("original is light already" if ent.get("skip")
+                          else "no copies yet (plays the original)")
+            print(f"  {have_s:50}  {real}")
         return 0
     # the originals' size and rate, for the browser's choice
     for real in vids:
@@ -326,6 +357,8 @@ def main() -> int:
         real, rung = job
         with lock:
             src = probes.get(real)
+        if STOP.is_set():
+            raise RuntimeError("stopped")
         if src is None:
             src = probe(real)
             with lock:
@@ -333,10 +366,11 @@ def main() -> int:
         if rung not in wanted(src, [rung]):
             return real, rung, None, "skip"
         fp = os.path.join(out_dir, copy_name(real, rung))
-        return real, rung, make_copy(real, rung, fp, src), None
+        return real, rung, make_copy(real, rung, fp, src, a.crf), None
 
-    with cf.ThreadPoolExecutor(max(1, a.jobs)) as ex:
-        futs = {ex.submit(one, j): j for j in todo}
+    ex = cf.ThreadPoolExecutor(max(1, a.jobs))
+    futs = {ex.submit(one, j): j for j in todo}
+    try:
         for n, fut in enumerate(cf.as_completed(futs), 1):
             real, rung = futs[fut]
             name = os.path.basename(real)
@@ -356,6 +390,21 @@ def main() -> int:
                     note = "" if entry["audio"] == "copied" else "  (audio re-encoded)"
                     print(f"[{n}/{len(todo)}] {rung}p {name}: {entry['kbps']} kb/s{note}")
                 save_index(movies, index)
+    except KeyboardInterrupt:            # one Ctrl-C stops everything
+        STOP.set()
+        ex.shutdown(wait=False, cancel_futures=True)
+        for p in list(RUNNING):
+            p.terminate()
+        ex.shutdown(wait=True)
+        for name in os.listdir(out_dir):
+            if name.endswith(".part.mp4"):
+                _rm(os.path.join(out_dir, name))
+        with lock:
+            save_index(movies, index)
+        _touch_changed(movies)
+        print("\nstopped – the copies made so far are kept; run again to carry on")
+        return 130
+    ex.shutdown()
     print("done" + (f" – {failed} failed" if failed else "") +
           ".  The browser player uses the copies within a few seconds.")
     _touch_changed(movies)

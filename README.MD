@@ -247,7 +247,15 @@ lack copies):
 .venv/bin/python utilities/web_copies.py               # make what is missing
 .venv/bin/python utilities/web_copies.py --list        # what is there
 .venv/bin/python utilities/web_copies.py --clean       # drop unused copies
+.venv/bin/python utilities/web_copies.py --rungs 720,480 --crf 18   # only these sizes, finer
 ```
+
+Picture quality is `--crf`: lower is finer and bigger.  18 is about
+indistinguishable from the original, 20 (the default) very close, 23
+x264's usual.  Copies made at another setting are made again on the next
+run; the old copy plays until its replacement is ready.  One Ctrl-C stops
+a run cleanly and keeps the copies already made – to keep it going after
+you log out, run it in `tmux`, with `| tee -a web_copies.log` for a log.
 
 They go in `movies/.web/`.  Sync is kept: only the picture is re-encoded,
 every frame keeps its timestamp and the audio is copied untouched (a copy
