@@ -155,6 +155,8 @@ def _chan_json(chan, media_prefix: str) -> dict:
             if chan.badge_font else None)},
         "card": (f"{media_prefix}/{urllib.parse.quote(os.path.basename(chan.card))}"
                  if chan.card else None),
+        "name": chan.name,                # its own name ({name} in the badge)
+        "transition": chan.transition,    # tuning to it; None: the site's
     }
 
 
@@ -179,6 +181,9 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "static_burst_sec": getattr(config, "STATIC_BURST_SEC", 1.0),
         "static_cutoff_hz": getattr(config, "STATIC_CUTOFF_HZ", 2000.0),
         "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.1),
+        # the change-over between channels (web/static.js draws it)
+        "transition": ch_mgr.transition,
+        "screen": ch_mgr.screen,                  # shape and fit of the picture
         "overlay_duration": config.OVERLAY_DURATION,
         "captions_default": ch_mgr.captions_default,
         # lighter copies the browser can ask for (?q=720 on a clip's URL)

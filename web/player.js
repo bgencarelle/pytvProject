@@ -136,6 +136,7 @@ const chanOf = (ch) => S.sched.channels[String(ch)];
 const chanList = () => Object.keys(S.sched.channels)
   .filter((k) => !S.sched.channels[k].hidden).map(Number).sort((a, b) => a - b);
 const chanLabel = (ch) => chanOf(ch)?.label || String(ch).padStart(2, '0');
+const chanName = (ch) => chanOf(ch)?.name || null;     // its own name, if it has one
 
 function nextReal(chan, idx, step) {
   const n = chan.files.length;
@@ -392,58 +393,48 @@ function audioCheck(v, t) {
   if (Math.abs(v.playbackRate - rate) > 1e-5) v.playbackRate = rate;
 }
 
-// ── static burst (generated: no file to decode) ─────────────────────────
-const cv = $('static');
-const cx = cv.getContext('2d');
-const img = cx.createImageData(cv.width, cv.height);
-const px = new Uint32Array(img.data.buffer);
-function drawStatic() {
-  for (let i = 0; i < px.length; i++) {
-    const g = (Math.random() * 256) | 0;
-    px[i] = 0xff000000 | (g << 16) | (g << 8) | g;
-  }
-  cx.putImageData(img, 0, 0);
+// ── the screen's shape (setup page → Look & fonts) ──────────────────────
+function applyScreen(sc) {
+  const el = $('screen');
+  const m = sc && /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(sc.aspect || '');
+  el.classList.toggle('shaped', !!m);
+  el.style.setProperty('--ar', m ? String(Number(m[1]) / Number(m[2])) : '1');
+  el.style.setProperty('--fit', sc && sc.fit === 'cover' ? 'cover' : 'contain');
 }
 
-let actx = null, noiseGain = null;
+// ── change-over between channels (web/static.js: drawn, no file to load) ──
+const cv = $('static');
+const fxStatic = window.PyStatic.create(cv);
+// the look of tuning to *ch*: its own, else the site's (setup page)
+const OLD_LOOK = { type: 'static', block: 1, blur: 3, scanlines: 0.05, jitter: 0, tear: 0, tear_shift: 0,
+                   flicker: [0.99, 1.1], gain: 1.4, persist: 0, vignette: 0, tint: '#ffffff',
+                   hiss: 0.35, tone: 2000, audio_fade: 0.1, fade_in: 0.5 };
+const lookFor = (ch) => chanOf(ch)?.transition || S.sched.transition ||
+  { ...OLD_LOOK, sec: S.sched.static_burst_sec, tone: S.sched.static_cutoff_hz,
+    audio_fade: S.sched.static_audio_crossfade || 0.1 };
+const drawStatic = () => fxStatic.frame(performance.now());
+
+let actx = null, hiss = null;
 function initAudio() {
   if (actx) return actx;
   actx = new (window.AudioContext || window.webkitAudioContext)();
-  const buf = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate);
-  const d = buf.getChannelData(0);
-  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  const src = actx.createBufferSource();
-  src.buffer = buf;
-  src.loop = true;
-  const lp = actx.createBiquadFilter();
-  lp.type = 'lowpass';
-  lp.frequency.value = S.sched ? S.sched.static_cutoff_hz : 2000;
-  noiseGain = actx.createGain();
-  noiseGain.gain.value = 0;
-  src.connect(lp).connect(noiseGain).connect(actx.destination);
-  src.start();
+  hiss = window.PyStatic.hiss(actx);
   return actx;
-}
-function noise(on) {
-  if (!actx || !noiseGain) return;
-  const t = actx.currentTime;
-  const fade = S.sched.static_audio_crossfade || 0.1;
-  noiseGain.gain.cancelScheduledValues(t);
-  noiseGain.gain.setValueAtTime(noiseGain.gain.value, t);
-  noiseGain.gain.linearRampToValueAtTime(on ? 0.35 : 0, t + fade);
 }
 
 function beginStatic(dest) {
   const t = wallNow();
   S.phase = 'static';
   S.nextCh = dest;
-  S.staticEnd = t + S.sched.static_burst_sec;
+  S.look = lookFor(dest);
+  S.staticEnd = t + S.look.sec;
   S.overlayUntil = t + S.sched.overlay_duration;
   stop(active);
   stop(standby);
   hidePause();
-  cv.classList.add('on');
-  noise(true);
+  cv.classList.add('on');                 // shown first: it is sized to the screen
+  fxStatic.start(S.look);
+  if (hiss) hiss.on(S.look);
   // cue the destination to start exactly when the burst ends
   const chan = chanOf(dest);
   if (chan) {
@@ -456,8 +447,8 @@ function finishStatic() {
   S.ch = S.nextCh;
   S.phase = 'normal';
   showChInUrl();
-  cv.classList.remove('on');
-  noise(false);
+  if (hiss) hiss.off(S.look);
+  fxStatic.end(() => { if (S.phase === 'normal') cv.classList.remove('on'); });
 }
 
 // the address bar follows the channel (?ch=3, or ?ch=<name> for a hidden
@@ -518,14 +509,14 @@ function drawOverlays(t) {
   const ch = S.phase === 'static' ? S.nextCh : S.ch;
   const badge = $('badge');
   const b = chanOf(ch)?.badge;
-  styleBadge(badge, b, chanLabel(ch));
+  styleBadge(badge, b, chanLabel(ch), chanName(ch));
   badge.classList.toggle('on', S.info || t < S.overlayUntil || !!(b && b.always));
 
   const info = $('info');
   info.classList.toggle('on', S.info);
   if (!S.info) return;
   const chan = chanOf(ch);
-  const lines = [`Channel ${chanLabel(ch)}  Δ${(S.timeOffset * 1000).toFixed(0)} ms  ` +
+  const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms  ` +
                  `quality ${qualityText()}${S.mbps ? ` (${S.mbps.toFixed(1)} Mbit/s)` : ''}`];
   if (chan) {
     const [idx, offUs] = locate(chan, t, effRef());
@@ -606,24 +597,24 @@ const SUBS = new Map();            // cue URL → cues | null while loading
 const FONTS = new Map();           // font URL → CSS family name
 // the channel badge, as configure.py's page designs it (same in app.py)
 const BADGE_POS = {
-  tl: 'top:1.5vh;left:1.5vh', tc: 'top:1.5vh;left:50%;transform:translateX(-50%)',
-  tr: 'top:1.5vh;right:1.5vh', c: 'top:50%;left:50%;transform:translate(-50%,-50%)',
-  bl: 'bottom:1.5vh;left:1.5vh', bc: 'bottom:1.5vh;left:50%;transform:translateX(-50%)',
-  br: 'bottom:1.5vh;right:1.5vh',
+  tl: 'top:calc(var(--h)*1.5);left:calc(var(--h)*1.5)', tc: 'top:calc(var(--h)*1.5);left:50%;transform:translateX(-50%)',
+  tr: 'top:calc(var(--h)*1.5);right:calc(var(--h)*1.5)', c: 'top:50%;left:50%;transform:translate(-50%,-50%)',
+  bl: 'bottom:calc(var(--h)*1.5);left:calc(var(--h)*1.5)', bc: 'bottom:calc(var(--h)*1.5);left:50%;transform:translateX(-50%)',
+  br: 'bottom:calc(var(--h)*1.5);right:calc(var(--h)*1.5)',
 };
 function hexA(hex, a) {
   const n = parseInt(hex.slice(1), 16);
   return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
 }
-function styleBadge(el, b, label) {
+function styleBadge(el, b, label, name) {
   b = b || { text: 'CH {n}', size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', font: null };
   const fam = capFont(b.font);
-  const css = `position:fixed;top:auto;right:auto;bottom:auto;left:auto;transform:none;${BADGE_POS[b.pos] || BADGE_POS.tr};font-size:${b.size}vh;color:${b.color};` +
+  const css = `position:absolute;top:auto;right:auto;bottom:auto;left:auto;transform:none;${BADGE_POS[b.pos] || BADGE_POS.tr};font-size:calc(var(--h)*${b.size});color:${b.color};` +
     `background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
     (fam ? `font-family:"${fam}","DejaVu Sans Mono",monospace;` : '') +
     (b.box ? '' : 'text-shadow:0 0 .12em #000,0 0 .12em #000;');
   if (el.dataset.css !== css) { el.style.cssText = css; el.dataset.css = css; }
-  const text = b.text.split('{n}').join(label);
+  const text = b.text.split('{n}').join(label).split('{name}').join(name || label);
   if (el.textContent !== text) el.textContent = text;
 }
 function capFont(url) {
@@ -668,7 +659,7 @@ function drawCaptions() {
       const fam = capFont(chan.caption_font);
       const ff = fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '';
       if (el.style.fontFamily !== ff) el.style.fontFamily = ff;
-      const fs = `${chan.caption_size || 4.5}vh`;
+      const fs = `calc(var(--h) * ${chan.caption_size || 4.5})`;
       if (el.style.fontSize !== fs) el.style.fontSize = fs;
     }
   }
@@ -755,6 +746,7 @@ async function main() {
   await syncClock();
   setInterval(() => syncClock().catch(() => {}), 60000);
   await pickQuality(qs);
+  applyScreen(S.sched.screen);
 
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
   // captions shown?  ?cc=1/0 in the link, else this viewer's last choice

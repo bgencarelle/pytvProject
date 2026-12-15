@@ -17,6 +17,7 @@
 #   bash setup_server.sh --domain tv.example.com           # nginx + service
 #   bash setup_server.sh --domain tv.example.com --movies /srv/films
 #   bash setup_server.sh                                   # no domain: by IP
+#   bash setup_server.sh --setup-always                    # setup page always on too
 #   bash setup_server.sh --no-nginx                        # service only
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
 #   bash setup_server.sh --no-ufw-enable                   # add ufw rules, leave it off
@@ -63,6 +64,8 @@ HARDEN=true
 UFW_SETUP=true
 UFW_ENABLE=true
 DRY_RUN=false
+SETUP_ALWAYS=false
+SETUP_SERVICE="pytv-setup"
 RUN_USER="${SUDO_USER:-}"
 
 usage() { sed -n '2,/^$/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
@@ -81,6 +84,7 @@ while [ "$#" -gt 0 ]; do
         --no-ufw)    UFW_SETUP=false; shift ;;
         --no-ufw-enable) UFW_ENABLE=false; shift ;;
         --dry-run)   DRY_RUN=true; shift ;;
+        --setup-always) SETUP_ALWAYS=true; shift ;;
         -h|--help)   usage 0 ;;
         *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
     esac
@@ -245,6 +249,52 @@ else
 fi
 
 # --------------------------------------------------------------------------
+# 1b. the setup page, always on (--setup-always): configure.py --stay
+# --------------------------------------------------------------------------
+if [ "$SETUP_ALWAYS" = true ]; then
+    log_step "⚙️  Setup page service ($SETUP_SERVICE)"
+    SETUP_LOG="$PROJECT_DIR/$SETUP_SERVICE.log"
+    put_file "/etc/systemd/system/$SETUP_SERVICE.service" <<EOF
+# Written by pytvProject/setup_server.sh --setup-always – re-run it to change.
+# The channel setup page (configure.py --stay), next to the player.  The
+# link: sudo -u $RUN_USER $VENV_PY $PROJECT_DIR/configure.py --show-link
+[Unit]
+Description=PyTV setup page (configure.py --stay)
+After=network-online.target $SERVICE.service
+StartLimitIntervalSec=0
+
+[Service]
+User=$RUN_USER
+WorkingDirectory=$PROJECT_DIR
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VENV_PY configure.py --stay --movies $MOVIES_DIR
+Restart=always
+RestartSec=3
+StandardOutput=append:$SETUP_LOG
+StandardError=append:$SETUP_LOG
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    if [ "$HAVE_SYSTEMD" = true ]; then
+        run systemctl daemon-reload
+        run systemctl enable --quiet "$SETUP_SERVICE"
+        run systemctl restart "$SETUP_SERVICE"
+        log_success "$SETUP_SERVICE is on (stop it: sudo systemctl disable --now $SETUP_SERVICE)"
+    fi
+elif [ -f "/etc/systemd/system/$SETUP_SERVICE.service" ]; then
+    log_info "$SETUP_SERVICE (always-on setup page) is installed and left as it is."
+fi
+
+# --------------------------------------------------------------------------
 # 2. nginx
 # --------------------------------------------------------------------------
 if [ "$USE_NGINX" = true ]; then
@@ -322,15 +372,15 @@ $LISTEN_80
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy same-origin always;
 
-    # Channel setup page (configure.py): only there while configure.py runs,
-    # and only with the token in the link it prints.
+    # Channel setup page (configure.py): only there while configure.py runs
+    # (or always, with --setup-always), and only with the token in its link.
     location = /setup { return 301 /setup/\$is_args\$args; }
     location /setup/ {
         proxy_pass http://127.0.0.1:8190/;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host \$host;
-        client_max_body_size 4m;
+        client_max_body_size 33m;          # fonts uploaded in the page
         error_page 502 504 = @setup_closed;
     }
     location @setup_closed {
@@ -554,7 +604,11 @@ if [ "$USE_NGINX" = true ]; then
 else
     echo "   player:   http://<this server's IP>:$PORT/"
 fi
+if [ "$SETUP_ALWAYS" = true ]; then
+echo "   setup:    always on – the link: .venv/bin/python configure.py --show-link"
+else
 echo "   channels: .venv/bin/python configure.py  (as $RUN_USER; open the link it prints"
 echo "             – https://<your site>/setup/... – and press Finish)"
+fi
 echo "   clock:    chronyc tracking   (System time should be well under 1 ms)"
 echo "================================================================"

@@ -85,6 +85,13 @@ WEB_POLL_MS = 1000
 # connected to this instance – for kiosk setups.  Keep False on public sites.
 WEB_REMOTE_BROADCAST = False
 
+# Screen shape in the browser player: "4:3", "16:9", any "W:H", or "auto"
+# (the whole window).  SCREEN_FIT: "contain" shows the whole picture (black
+# bars where it doesn't fit), "cover" fills the shape and cuts the edges.
+# The setup page (Look & fonts) changes both for the site.
+SCREEN_ASPECT = "4:3"
+SCREEN_FIT    = "contain"
+
 # Transition effect type: "static" or "fade"
 TRANSITION_TYPE = "static"
 

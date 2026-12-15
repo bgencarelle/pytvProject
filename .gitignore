@@ -5,3 +5,4 @@
 /test_movies/
 bench_results.jsonl
 /test_audio/
+/.setup-token

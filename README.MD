@@ -24,7 +24,9 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 * **Pause-aware playlists** – `playlist_builder.py` inserts `__PAUSE__` sentinels.  
 * **Browser player** – the same channels, in sync, in any browser (`web_player.py`).  
 * **Channel setup page** – `configure.py`: pick videos per channel (one file can
-  be in many channels), hidden link-only channels, pause-card images, captions.  
+  be in many channels), hidden link-only channels, pause-card images, captions,
+  channel names and badges, the screen shape, the channel-change look, fonts –
+  on demand or always on next to the player.  
 * **Captions** – `.srt` files shown in both players, font chosen per channel.  
 * **Web-based remote control** – `main.py` runs a `web_remote` server.  
 * **Dynamic time-shifting** – `adjust_offset` skews the whole timeline (not just a seek).  
@@ -81,6 +83,7 @@ not channels.
 .venv/bin/python configure.py --library ~/Videos       # a shortcut button
 .venv/bin/python configure.py --library-only           # only movies/ (+ --library)
 .venv/bin/python configure.py --fonts ~/my-fonts       # more caption fonts
+.venv/bin/python configure.py --stay                   # always on (see below)
 ```
 
 It prints a one-time link.  Browse – the buttons jump to `movies`, your
@@ -120,6 +123,15 @@ to change channels.  It closes itself after 30 idle minutes too.
   token; press **Finish** and it is gone (it also closes itself after 30
   idle minutes).  Servers set up before this need `sudo ./setup_server.sh`
   run once more to add the `/setup/` address.
+* **Always on** (`--stay`): the page runs next to the player for good –
+  no **Finish & close**, no closing when idle, and the **same link every
+  time** (kept in `.setup-token`, a month-long cookie keeps a bookmark of
+  `…/setup/` working).  On a server, `sudo ./setup_server.sh --setup-always`
+  installs it as the `pytv-setup` service; get the link with
+  `.venv/bin/python configure.py --show-link`, replace it (the old one
+  stops working) by restarting with `--new-link` once.  Turn it off with
+  `sudo systemctl disable --now pytv-setup`.  Anyone with the link can
+  change the channels, so keep it to yourself.
 * The browser player loads the new channels by itself a few seconds after
   saving – just reload the page.  The local player needs a restart.
 * **Make channels from these folders…** (shown in a folder of folders)
@@ -147,11 +159,12 @@ to change channels.  It closes itself after 30 idle minutes too.
   library list (browse to it, or type part of its name in **Find**) and
   set with its **card** or **card for all** button.  Copy new images to
   the server first, e.g. into `movies/`.  Stored as `channel.json` plus a
-  `card.<ext>` link in the channel folder.  The static between channels is
-  the same for every channel.
+  `card.<ext>` link in the channel folder.
+* **Channel name** (per channel): shown in the channel buttons, in the
+  player's info (`i`) and wherever its badge says `{name}`.
 * **Channel badge** (per channel, with a live preview): the words shown
   when someone tunes in – `CH {n}` by default, `{n}` being the channel
-  number, so e.g. `Questions · CH {n}` – and its font (the same list as
+  number and `{name}` its name, so e.g. `CH {n} · {name}` – and its font (the same list as
   captions), size, colour, box behind it (colour, opacity), place (corners,
   top/bottom middle, centre) and whether it stays on screen.  **Presets**
   apply a ready-made look (Classic, Clean white, Lower third, Title card,
@@ -163,20 +176,45 @@ to change channels.  It closes itself after 30 idle minutes too.
   are made for you; **+ group** makes your own (e.g. *Interviewees*), and
   ticking channels in its panel picks the members.  With a group open,
   apply a badge preset to all of it, or copy the open channel's badge
-  look, captions, card or “coming up next” to every member.  Your groups
+  look, captions, card, “coming up next” or channel change to every member.  Your groups
   are kept in `movies/pytv.json` and follow hidden channels you rename.
 * **Captions:** a video's `.srt` (same name, next to it or in a `subs`
   folder beside it; case, punctuation and words like `H264` may differ) is
   shown as captions in both players, from the same parsed cues.  Per
   channel: on/off, size (% of the screen height) and the font – from
   `movies/fonts/`, a `--fonts` folder, or the system's fonts.  A chosen
-  font is copied into `movies/fonts/` – to add your own, put `.ttf`/`.otf`
-  files there and reload the page – so every machine and browser uses
-  the same file (check the font's licence before serving it publicly).
+  font is copied into `movies/fonts/` – to add your own, upload `.ttf`/`.otf`
+  files on the **Look & fonts** tab (or put them there and reload the page)
+  – so every machine and browser uses the same file (check the font's
+  licence before serving it publicly).
   `cc` marks videos that have captions.  **Captions on at start** (top of
   the page, saved in `movies/pytv.json`) decides whether players start
   with them shown; viewers switch them with **`c`** (a browser remembers its
   viewer's choice; `?cc=1` / `?cc=0` in a link forces it).
+* **Look & fonts** tab:
+  * **Screen shape** – the TV's shape in the browser player: 4:3 (the
+    default, `SCREEN_ASPECT` in `config.py`), 16:9, 3:2, 1:1, any
+    width : height, or the whole window; and the **picture** in it: whole
+    (black bars) or filling it (edges cut).  The picture, static, cards,
+    captions and badge stay inside the shape, black around it.  The local
+    player uses the whole screen.
+  * **Channel change** – what viewers see and hear while the next channel
+    loads, with a live preview (and its sound, if you tick it): static
+    (snow and hiss), a fade from black, or a cut to black; for static the
+    grain, smear, scan-lines, line jitter, tear band, brightness, flicker,
+    afterglow, dark edges, colour and the hiss's volume, tone and fade.  It
+    starts as `config.py`'s `STATIC_*` settings, and **Presets** offer a few
+    looks.  This is the site's look; a channel can have its own (**Tuning to
+    this channel: its own look**), used when someone tunes *to* it.  The
+    browser draws it live (`web/static.js`), so nothing has to load while
+    the next channel does, and a slower device gets coarser grain rather
+    than a stutter.  The local player keeps its rendered
+    `movies/static_video.mp4` (`utilities/make_static.py`).
+  * **Fonts** – add fonts (drop them on the page; `.ttf`/`.otf`, up to
+    32 MB, into `movies/fonts/`), see each in a sample line and where it is
+    used, delete one (what used it gets the default font).  On a server set
+    up before this, fonts over 4 MB need `sudo ./setup_server.sh` run once
+    more.
 * Videos marked **slow start** keep their index at the end of the file;
   Safari then loads them slowly.  Fix them losslessly (no re-encode):
 

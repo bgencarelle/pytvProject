@@ -7,9 +7,10 @@
 <link rel="stylesheet" href="/web/player.css">
 </head>
 <body>
+ <div id="screen">
   <video id="vA" preload="auto" playsinline></video>
   <video id="vB" preload="auto" playsinline></video>
-  <canvas id="static" width="160" height="120"></canvas>
+  <div id="static"></div>
 
   <div id="pause" class="card"></div>
   <div id="caption"></div>
@@ -20,7 +21,9 @@
   <div id="start">
     <div>PyTV<br><small>click or press any key to start</small></div>
   </div>
+ </div>
 
+  <script src="/web/static.js"></script>
   <script src="/web/player.js"></script>
 </body>
 </html>

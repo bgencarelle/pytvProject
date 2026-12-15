@@ -37,8 +37,12 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #   {"badge": {"text": "CH {n} · Questions", "font": "X.ttf", "size": 6.6,
 #              "color": "#00ff00", "box": true, "box_color": "#000000",
 #              "box_alpha": 0.7, "pos": "tr", "always": false}}
-#                                             the channel badge ({n}: number)
+#                                             the channel badge ({n}: number,
+#                                             {name}: the channel's name)
 #                                              and height in % of the screen
+#   {"name": "Questions"}     the channel's name ({name} in its badge)
+#   {"transition": {...}}     its own change-over (see TRANSITION_DEFAULT);
+#                             without it, the site's (movies/pytv.json)
 SETTINGS_FILE = "channel.json"
 # the channel badge: what both players show on a channel change (and,
 # with "always", the whole time); these defaults are the classic green box
@@ -73,10 +77,101 @@ def normalize_badge(b) -> dict:
     return out
 
 
-def badge_text(badge: dict, label: str) -> str:
+def badge_text(badge: dict, label: str, name: str | None = None) -> str:
     """The badge's words for a channel labelled *label* ("01", or a hidden
-    channel's name)."""
-    return badge["text"].replace("{n}", label)
+    channel's name); {name} is the channel's own name, else the label."""
+    return badge["text"].replace("{n}", label).replace("{name}", name or label)
+
+
+# ── the change-over between channels (browser player) ────────────────────
+# Drawn live in the browser (web/static.js), so nothing has to load while
+# the next channel does.  The defaults are config.py's STATIC_* look; the
+# setup page changes it for the site (movies/pytv.json "transition") or
+# per channel (channel.json, used when tuning *to* that channel).  Sizes
+# in px are for a 1080-line screen and scale with it.  The local player
+# keeps its rendered movies/static_video.mp4 (utilities/make_static.py).
+TRANSITION_TYPES = ("static", "fade", "cut")   # snow+hiss · black, fade in · black
+
+
+def _cfg(name: str, default):
+    return getattr(config, name, default)
+
+
+TRANSITION_DEFAULT = {
+    "type": "static" if _cfg("TRANSITION_TYPE", "static") != "fade" else "fade",
+    "sec": float(_cfg("STATIC_BURST_SEC", 0.75)),          # how long at least
+    "block": int(max(1, _cfg("STATIC_BLOCK_SIZE", 1))),    # grain size, px
+    "blur": int(_cfg("STATIC_BLUR_TAPS", 3)) | 1,          # vertical smear, rows
+    "scanlines": round(1 - float(_cfg("STATIC_SCANLINE_INTENSITY", 0.95)), 3),
+    "jitter": int(_cfg("STATIC_PER_LINE_JITTER", _cfg("STATIC_PERLINE_JITTER", 0))),
+    "tear": float(_cfg("STATIC_TEAR_BAND_PCT", 0.1)),      # band, part of height
+    "tear_shift": int(_cfg("STATIC_TEAR_MAX_SHIFT", 50)),  # px
+    "flicker": [float(x) for x in _cfg("STATIC_FLICKER_RANGE", (0.99, 1.1))],
+    "gain": float(_cfg("STATIC_BRIGHTNESS_GAIN", 1.0)),
+    "persist": float(_cfg("STATIC_PERSISTENCE", 0.0)),
+    "vignette": float(_cfg("STATIC_VIGNETTE_STRENGTH", 0.0)),
+    "tint": "#ffffff",                                     # colour of the snow
+    "hiss": 0.35,                                          # volume 0–1
+    "tone": float(_cfg("STATIC_CUTOFF_HZ", 2000.0)),       # hiss low-pass, Hz
+    "audio_fade": float(_cfg("STATIC_AUDIO_CROSSFADE", 0.1)),
+    "fade_in": 0.5,                                        # "fade": seconds
+}
+_T_RANGES = {"sec": (0.0, 5.0), "block": (1, 32), "blur": (1, 15), "scanlines": (0.0, 1.0),
+             "jitter": (0, 100), "tear": (0.0, 0.5), "tear_shift": (0, 400),
+             "gain": (0.1, 4.0), "persist": (0.0, 0.95), "vignette": (0.0, 1.0),
+             "hiss": (0.0, 1.0), "tone": (100.0, 16000.0), "audio_fade": (0.0, 2.0),
+             "fade_in": (0.0, 5.0)}
+
+
+_ASPECT_RE = re.compile(r"^\s*(\d{1,3}(?:\.\d{1,3})?)\s*[:/x]\s*(\d{1,3}(?:\.\d{1,3})?)\s*$")
+
+
+def normalize_screen(s) -> dict:
+    """The browser player's screen shape: {"aspect": "4:3" | "auto", "fit":
+    "contain" | "cover"} (config.py SCREEN_ASPECT / SCREEN_FIT by default)."""
+    s = s if isinstance(s, dict) else {}
+    out = {"aspect": str(getattr(config, "SCREEN_ASPECT", "auto")),
+           "fit": str(getattr(config, "SCREEN_FIT", "contain"))}
+    for src in (dict(out), s):
+        a = src.get("aspect")
+        if a == "auto":
+            out["aspect"] = "auto"
+        elif isinstance(a, str) and (m := _ASPECT_RE.match(a)):
+            w, h = float(m.group(1)), float(m.group(2))
+            if w > 0 and h > 0 and 0.25 <= w / h <= 4:
+                out["aspect"] = f"{m.group(1)}:{m.group(2)}"
+            elif src is not s:
+                out["aspect"] = "auto"
+        elif src is not s:
+            out["aspect"] = "auto"
+        if src.get("fit") in ("contain", "cover"):
+            out["fit"] = src["fit"]
+        elif src is not s:
+            out["fit"] = "contain"
+    return out
+
+
+def normalize_transition(t) -> dict:
+    """A "transition" setting with every key present and sane."""
+    t = t if isinstance(t, dict) else {}
+    out = json.loads(json.dumps(TRANSITION_DEFAULT))
+    if t.get("type") in TRANSITION_TYPES:
+        out["type"] = t["type"]
+    for k, (lo, hi) in _T_RANGES.items():
+        try:
+            v = min(hi, max(lo, float(t.get(k, out[k]))))
+        except (TypeError, ValueError):
+            continue
+        out[k] = int(round(v)) if isinstance(TRANSITION_DEFAULT[k], int) else round(v, 3)
+    out["blur"] |= 1                                   # odd: centred
+    try:
+        lo, hi = sorted(min(3.0, max(0.0, float(x))) for x in t.get("flicker", out["flicker"])[:2])
+        out["flicker"] = [round(lo, 3), round(hi, 3)]
+    except (TypeError, ValueError):
+        pass
+    if isinstance(t.get("tint"), str) and _HEX.match(t["tint"]):
+        out["tint"] = t["tint"].lower()
+    return out
 
 
 GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
@@ -115,6 +210,8 @@ class Channel:
     caption_size: float         = 4.5       # % of the screen height
     badge:        dict          = field(default_factory=lambda: dict(BADGE_DEFAULT))
     badge_font:   Optional[str] = None      # badge font file (movies/fonts/…)
+    name:         Optional[str] = None      # its own name ({name} in the badge)
+    transition:   Optional[dict] = None     # its own change-over, else the site's
 
     dir:          Optional[str] = None      # the channel folder
 
@@ -149,6 +246,16 @@ class ChannelManager:
 
         self.min_ch = min(self.channels) if self.channels else None
         self.max_ch = max(self.channels) if self.channels else None
+
+    @property
+    def screen(self) -> dict:
+        """The browser player's screen shape (movies/pytv.json "screen")."""
+        return normalize_screen(self.settings.get("screen"))
+
+    @property
+    def transition(self) -> dict:
+        """The site's change-over between channels (movies/pytv.json)."""
+        return normalize_transition(self.settings.get("transition"))
 
     @property
     def captions_default(self) -> bool:
@@ -212,6 +319,10 @@ class ChannelManager:
         if chan.badge["font"]:
             fp = os.path.join(self.root_dir, "fonts", chan.badge["font"])
             chan.badge_font = fp if os.path.isfile(fp) else None
+        if isinstance(st.get("name"), str) and st["name"].strip():
+            chan.name = st["name"].strip()[:40]
+        if isinstance(st.get("transition"), dict):
+            chan.transition = normalize_transition(st["transition"])
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:

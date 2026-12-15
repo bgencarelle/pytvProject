@@ -2,23 +2,33 @@ html, body {
   margin: 0; height: 100%; background: #000; overflow: hidden;
   cursor: none; font-family: monospace; color: #0f0;
 }
-video, #static, .card, #start {
-  position: fixed; inset: 0; width: 100%; height: 100%;
+/* the screen: the shape set in the setup page (player.js sets --ar; no
+   --ar: the whole window).  --h is 1% of its height: sizes follow it. */
+#screen {
+  position: fixed; inset: 0; margin: auto; overflow: hidden; background: #000;
+  width: 100vw; height: 100vh; --h: 1vh;
 }
-video { object-fit: contain; background: #000; visibility: hidden; }
+#screen.shaped {
+  width: min(100vw, 100vh * var(--ar)); height: min(100vh, 100vw / var(--ar));
+  --h: calc(min(100vh, 100vw / var(--ar)) / 100);
+}
+video, #static, .card, #start {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+}
+video { object-fit: var(--fit, contain); background: #000; visibility: hidden; }
 video.on { visibility: visible; }
 
-#static { display: none; filter: blur(0.6px) brightness(1.4); }
+#static { display: none; background: #000; overflow: hidden; }   /* web/static.js draws in it */
 #static.on { display: block; }
 
 .card {
   display: none; align-items: center; justify-content: center;
-  text-align: center; white-space: pre; font-size: 4.2vh;
+  text-align: center; white-space: pre; font-size: calc(var(--h) * 4.2);
   line-height: 1.25; background: #000;
 }
 .card.on { display: flex; }
 #caption {
-  position: fixed; left: 5%; right: 5%; bottom: 6vh; display: none;
+  position: absolute; left: 5%; right: 5%; bottom: calc(var(--h) * 6); display: none;
   text-align: center; white-space: pre-wrap; color: #fff; line-height: 1.15;
   font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
   text-shadow: 0 0 .08em #000, .06em .06em 0 #000, -.06em .06em 0 #000,
@@ -26,29 +36,29 @@ video.on { visibility: visible; }
 }
 #caption.on { display: block; }
 #toast {
-  position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: none;
-  font-size: 4.2vh; padding: 0.15em 0.5em; background: rgba(0,0,0,.7);
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: none;
+  font-size: calc(var(--h) * 4.2); padding: 0.15em 0.5em; background: rgba(0,0,0,.7);
 }
 #toast.on { display: block; }
 .card.img { background-size: contain; background-position: center; background-repeat: no-repeat; }
 .card.img span { background: rgba(0,0,0,.67); padding: .4em .8em; }
 
 #badge {
-  position: fixed; top: 10px; right: 10px; display: none; white-space: pre;
-  font-size: 6.6vh; padding: 0.15em 0.3em; background: rgba(0,0,0,.7);
+  position: absolute; top: 10px; right: 10px; display: none; white-space: pre;
+  font-size: calc(var(--h) * 6.6); padding: 0.15em 0.3em; background: rgba(0,0,0,.7);
 }
 #badge.on { display: block; }
 
 #info {
-  position: fixed; top: 10px; left: 10px; margin: 0; display: none;
-  font-size: max(12px, 1.7vh); color: #fff; padding: 6px 10px;
-  background: rgba(0,0,0,.7); max-width: 60vw; overflow: hidden;
+  position: absolute; top: 10px; left: 10px; margin: 0; display: none;
+  font-size: max(12px, calc(var(--h) * 1.7)); color: #fff; padding: 6px 10px;
+  background: rgba(0,0,0,.7); max-width: 60%; overflow: hidden;
 }
 #info.on { display: block; }
 
 #start {
   display: none; align-items: center; justify-content: center;
-  text-align: center; font-size: 8vh; background: #000; cursor: pointer;
+  text-align: center; font-size: calc(var(--h) * 8); background: #000; cursor: pointer;
 }
-#start small { font-size: 2.5vh; color: #8f8; }
+#start small { font-size: calc(var(--h) * 2.5); color: #8f8; }
 #start.on { display: flex; }

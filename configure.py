@@ -27,7 +27,7 @@ Per channel the page also sets whether pause cards show "Just played /
 Coming up next", and a card image shown during the pause (stored as
 channel.json plus a card.<ext> link in the channel folder).  The pause
 stays 3 s, so the schedule – and sync – is unchanged.  The static between
-channels is the same for every channel (movies/static_video.mp4).
+channels in the local player is movies/static_video.mp4.
 
 Captions: a video's .srt (same name, next to it or in a "subs" folder) is
 shown as captions in both players.  "Captions on at start" (site-wide,
@@ -35,6 +35,16 @@ movies/pytv.json) decides whether players start with them shown; viewers
 switch them with the "c" key.  Per channel: on/off, size, and the
 font – from movies/fonts, a --fonts folder or the system; a font from
 elsewhere is copied into movies/fonts so all machines use the same file.
+
+Per channel there is also a name ({name} in its badge) and, optionally, its
+own channel-change look.  The "Look & fonts" tab sets the browser player's
+screen shape (4:3, 16:9, …), the site's channel-change look (static, fade or
+cut, with a live preview – web/static.js draws it in both) and the fonts in
+movies/fonts (upload, delete).
+
+Always on: with --stay it keeps running next to the player (setup_server.sh
+--setup-always makes it a service): no Finish, no idle close, and the same
+link every start (--show-link prints it, --new-link replaces it).
 
 Hidden channels (movies/hidden/<name>/) work the same way but are left out
 of channel up/down: the browser player opens one only by its link,
@@ -53,7 +63,8 @@ Safety:
   * every request needs the random token in the printed link;
   * besides movies/ and any --library folders, the page can browse your
     home folder and the whole computer (--library-only turns that off);
-  * it exits by itself after --idle-minutes (default 30) without use.
+  * it exits by itself after --idle-minutes (default 30) without use
+    (not with --stay).
 """
 from __future__ import annotations
 
@@ -78,7 +89,9 @@ sys.path.insert(0, os.path.join(HERE, "utilities"))
 import config                                       # noqa: E402
 from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              CHANGED_STAMP, HIDDEN_DIR, HIDDEN_RE,
-                             SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS)
+                             SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS,
+                             TRANSITION_DEFAULT, normalize_transition,
+                             normalize_screen)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
 from ordering import channel_videos, natural_key, natural_sorted  # noqa: E402
@@ -86,6 +99,11 @@ from ordering import channel_videos, natural_key, natural_sorted  # noqa: E402
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 VIDEO_RE = re.compile(r"\.(mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
 PAGE = os.path.join(HERE, "configure.html")
+STATIC_JS = os.path.join(HERE, "web", "static.js")   # the change-over, for the preview
+TOKEN_FILE = os.path.join(HERE, ".setup-token")      # --stay: the link stays the same
+MAX_FONT = 32 << 20
+# what a font file starts with: TrueType, OpenType (CFF), Apple TrueType
+FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
 MAX_CHANNEL = 999
 
 
@@ -97,8 +115,9 @@ SYSTEM_DIRS = {"/proc", "/sys", "/dev", "/run"}
 
 class Library:
     def __init__(self, movies: str, extra: list[str], font_dirs: list[str] = (),
-                 browse_all: bool = True):
+                 browse_all: bool = True, stay: bool = False):
         self.movies = os.path.realpath(movies)
+        self.stay = stay                  # always on (--stay): no "Finish & close"
         self.font_dirs = [os.path.realpath(p) for p in font_dirs]
         self._other_fonts = None
         labels = {self.movies: "movies"}
@@ -201,6 +220,34 @@ class Library:
                 return name                        # already copied
             name, n = f"{base}-{n}{ext}", n + 1
 
+    def add_font(self, name: str, data: bytes) -> str:
+        """A font uploaded in the page → movies/fonts; its file name there."""
+        base, ext = os.path.splitext(os.path.basename(name or ""))
+        base = re.sub(r"[^A-Za-z0-9 ._()+-]+", "_", base).strip(" ._") or "font"
+        if not captions.FONT_RE.search(ext) or len(data) < 12 or data[:4] not in FONT_MAGIC:
+            raise ValueError("not a .ttf or .otf font file")
+        os.makedirs(self.fonts_dir, exist_ok=True)
+        ext, n, fname = ext.lower(), 2, base[:80] + ext.lower()
+        while True:
+            dest = os.path.join(self.fonts_dir, fname)
+            if not os.path.exists(dest):
+                tmp = dest + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, dest)
+                return fname
+            with open(dest, "rb") as f:
+                if f.read() == data:
+                    return fname                   # the same font again
+            fname, n = f"{base[:80]}-{n}{ext}", n + 1
+
+    def remove_font(self, fname: str) -> None:
+        """Delete a font from movies/fonts (whatever used it gets the default)."""
+        fp = os.path.join(self.fonts_dir, os.path.basename(fname or ""))
+        if not (captions.FONT_RE.search(fp) and os.path.isfile(fp)):
+            raise ValueError("no such font in movies/fonts")
+        os.remove(fp)
+
     def hidden_dirs(self) -> dict[str, str]:
         d = os.path.join(self.movies, HIDDEN_DIR)
         if not os.path.isdir(d):
@@ -267,6 +314,8 @@ def state(lib: Library) -> dict:
         "hidden": {name: _items(lib, d)
                    for name, d in sorted(lib.hidden_dirs().items())},
         "site": _site(lib),
+        "transition_default": TRANSITION_DEFAULT,
+        "stay": lib.stay,
         "settings": {**{str(ch): _settings(lib, d)
                         for ch, d in lib.chan_dirs().items()},
                      **{"~" + name: _settings(lib, d)
@@ -288,6 +337,8 @@ def _site(lib: Library) -> dict:
     st = st if isinstance(st, dict) else {}
     st.setdefault("captions_default", bool(getattr(config, "CAPTIONS_DEFAULT", True)))
     st.setdefault("pause_cards", bool(getattr(config, "PAUSE_CARDS", True)))
+    st["transition"] = normalize_transition(st.get("transition"))
+    st["screen"] = normalize_screen(st.get("screen"))
     presets = st.get("badge_presets")
     st["badge_presets"] = [
         {"name": str(p["name"])[:40], "style": normalize_badge(p.get("style"))}
@@ -311,6 +362,10 @@ def _write_site(lib: Library, new: dict) -> None:
     for k in ("captions_default", "pause_cards"):
         if k in new:
             st[k] = bool(new[k])
+    if isinstance(new.get("transition"), dict):        # change-over between channels
+        st["transition"] = normalize_transition(new["transition"])
+    if isinstance(new.get("screen"), dict):            # shape of the picture
+        st["screen"] = normalize_screen(new["screen"])
     if isinstance(new.get("badge_presets"), list):     # your saved badge looks
         out = []
         for p in new["badge_presets"][:30]:
@@ -359,10 +414,12 @@ def _settings(lib: Library, d: str) -> dict:
     badge = normalize_badge(st.get("badge"))
     if badge["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, badge["font"])):
         badge["font"] = None
+    name = st.get("name").strip()[:40] if isinstance(st.get("name"), str) else ""
+    trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
     return {"up_next": bool(st.get("up_next", True)), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
-            "badge": badge}
+            "badge": badge, "name": name, "transition": trans}
 
 
 def _font_choice(lib: Library, font) -> str | None:
@@ -435,8 +492,10 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     up_next = bool(st.get("up_next", True))
     cap = _caption_settings(lib, st.get("captions") or {})
     badge = _badge_settings(lib, st.get("badge"))
+    chname = str(st.get("name") or "").replace("\n", " ").strip()[:40]
+    trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
     sf = os.path.join(d, SETTINGS_FILE)
-    if up_next and not name and not cap and not badge:
+    if up_next and not name and not cap and not badge and not chname and not trans:
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -447,6 +506,10 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["captions"] = cap
     if badge:
         data["badge"] = badge
+    if chname:
+        data["name"] = chname
+    if trans:
+        data["transition"] = trans
     with open(sf, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
@@ -775,8 +838,34 @@ class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
 
 
-def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
-    token = secrets.token_urlsafe(18)
+def stored_token(new: bool = False) -> str:
+    """--stay: the same token every start (so the link and a bookmark keep
+    working); --new-link makes a new one, which closes the old link."""
+    if not new:
+        try:
+            with open(TOKEN_FILE, encoding="utf-8") as f:
+                t = f.read().strip()
+            if len(t) >= 20:
+                return t
+        except OSError:
+            pass
+    t = secrets.token_urlsafe(18)
+    fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(t + "\n")
+    return t
+
+
+def links(token: str, host: str, port: int) -> list[str]:
+    shown = host if host not in ("", "0.0.0.0", "::") else "127.0.0.1"
+    site = site_link() if port == 8190 else None
+    out = [f"{site[0]}?t={token}"] if site else []
+    return out + [f"http://{shown}:{port}/?t={token}"]
+
+
+def serve(lib: Library, host: str, port: int, idle_min: float,
+          new_token: bool = False) -> None:
+    token = stored_token(new_token) if lib.stay else secrets.token_urlsafe(18)
     lock = threading.Lock()
     last = [time.monotonic()]
     local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
@@ -824,9 +913,10 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
-            if cookie:      # this run's token only; gone when the browser closes
+            if cookie:      # this run's token; gone when the browser closes
+                keep = "; Max-Age=2592000" if lib.stay else ""   # --stay: a month
                 self.send_header("Set-Cookie", f"pytv_setup={token}; HttpOnly; "
-                                 "SameSite=Strict; Path=/")
+                                 f"SameSite=Strict; Path=/{keep}")
             self.end_headers()
             self.wfile.write(body)
 
@@ -840,6 +930,10 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                         return self._send(200, body=f.read(),
                                           ctype="text/html; charset=utf-8",
                                           cookie=True)
+                if u.path == "/static.js":           # the change-over, for the preview
+                    with open(STATIC_JS, "rb") as f:
+                        return self._send(200, body=f.read(),
+                                          ctype="text/javascript; charset=utf-8")
                 if u.path == "/api/state":
                     return self._send(200, state(lib))
                 if u.path == "/api/fonts":
@@ -877,8 +971,31 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
         def do_POST(self):
             if not self._ok():
                 return
-            path = urllib.parse.urlparse(self.path).path
-            if path not in ("/api/save", "/api/finish"):
+            u = urllib.parse.urlparse(self.path)
+            path = u.path
+            if path == "/api/font":                  # upload: the file itself
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < n <= MAX_FONT:
+                        raise ValueError(f"fonts up to {MAX_FONT >> 20} MB")
+                    data = self.rfile.read(n)
+                    name = urllib.parse.parse_qs(u.query).get("name", [""])[0]
+                    with lock:
+                        fname = lib.add_font(name, data)
+                    return self._send(200, {"file": fname, "fonts": lib.fonts()})
+                except (ValueError, OSError) as e:
+                    self.close_connection = True
+                    return self._send(400, {"error": str(e)})
+            if path == "/api/font_remove":
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(min(n, 1 << 16)) or b"{}")
+                    with lock:
+                        lib.remove_font(str(body.get("file", "")))
+                    return self._send(200, {"fonts": lib.fonts()})
+                except (ValueError, OSError) as e:
+                    return self._send(400, {"error": str(e)})
+            if path not in ("/api/save", "/api/finish") or (path == "/api/finish" and lib.stay):
                 return self._send(404, {"error": "not found"})
             if self.headers.get("Content-Type", "") != "application/json":
                 return self._send(415, {"error": "JSON only"})
@@ -907,20 +1024,24 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
 
     httpd = _Server((host, port), H)
     shown = host if host not in ("", "0.0.0.0", "::") else "127.0.0.1"
-    if site:
-        print(f"Channel setup:  {site[0]}?t={token}")
-        print(f"  (or on this machine:  http://{shown}:{port}/?t={token})")
-    else:
-        print(f"Channel setup:  http://{shown}:{port}/?t={token}")
+    ls = links(token, host, port)
+    print(f"Channel setup:  {ls[0]}")
+    if len(ls) > 1:
+        print(f"  (or on this machine:  {ls[1]})")
     print(f"  library: {', '.join(r for r in lib.roots if r != '/')}"
           + (" – and any other folder on this computer" if "/" in lib.roots
              else ""))
     if not site and shown == "127.0.0.1" and os.path.isdir("/etc/nginx"):
         print("  (to open it from your own computer, re-run "
               "sudo ./setup_server.sh once)")
-    print("  press Finish in the page when done – the player picks up the "
-          "new channels by itself (Ctrl-C cancels)")
-    threading.Thread(target=idle_watch, daemon=True).start()
+    if lib.stay:
+        print("  always on (--stay): Save in the page and the player picks the "
+              "changes up by itself; the link stays the same\n"
+              "  (configure.py --show-link prints it again, --new-link replaces it)")
+    else:
+        print("  press Finish in the page when done – the player picks up the "
+              "new channels by itself (Ctrl-C cancels)")
+        threading.Thread(target=idle_watch, daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -947,7 +1068,20 @@ def main() -> int:
                     help="address to listen on (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8190)
     ap.add_argument("--idle-minutes", type=float, default=30)
+    ap.add_argument("--stay", action="store_true",
+                    help="always on, next to the player (e.g. as a service): no "
+                         "Finish & close, no closing when unused, and the same "
+                         "link every start")
+    ap.add_argument("--new-link", action="store_true",
+                    help="with --stay: a new link (the old one stops working)")
+    ap.add_argument("--show-link", action="store_true",
+                    help="print the --stay link and exit")
     a = ap.parse_args()
+    if a.show_link:
+        if not os.path.isfile(TOKEN_FILE):
+            sys.exit("No always-on link yet – start configure.py --stay first.")
+        print("\n".join(links(stored_token(), a.host, a.port)))
+        return 0
     movies = a.movies if os.path.isabs(a.movies) else os.path.join(HERE, a.movies)
     if not os.path.isdir(movies):
         sys.exit(f"Movies folder not found: {movies}")
@@ -957,7 +1091,8 @@ def main() -> int:
     for p in a.fonts:
         if not os.path.isdir(p):
             sys.exit(f"Fonts folder not found: {p}")
-    serve(Library(movies, a.library, a.fonts, not a.library_only), a.host, a.port, a.idle_minutes)
+    serve(Library(movies, a.library, a.fonts, not a.library_only, a.stay),
+          a.host, a.port, a.idle_minutes, a.new_link)
     return 0
 
 

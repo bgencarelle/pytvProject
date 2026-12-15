@@ -60,7 +60,7 @@ def draw_badge(display, ch_num: int, ch_mgr) -> int:
     chan = ch_mgr.channels.get(ch_num)
     b = chan.badge if chan else BADGE_DEFAULT
     font_fp = chan.badge_font if chan else None
-    text = badge_text(b, f"{ch_num:02d}")
+    text = badge_text(b, f"{ch_num:02d}", chan.name if chan else None)
     px = max(8, int(sh * b["size"] / 100))
     bg = (*_rgb(b["box_color"]), int(round(b["box_alpha"] * 255))) if b["box"] else (0, 0, 0, 0)
     key = ("badge", text, font_fp, px, b["color"], bg)

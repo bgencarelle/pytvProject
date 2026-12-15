@@ -36,17 +36,33 @@
   .chips button.hidden { border-style: dashed; }
   #gpreview { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: .85em; margin: .4rem 0; }
   #done { display: none; padding: 3rem; text-align: center; }
+  .tabs button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #look { display: none; flex: 1; overflow: auto; padding: 0 1rem 2rem; }
+  #look h2 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
+  .tgrid { display: grid; grid-template-columns: max-content 1fr 4.5em; gap: .25rem .6rem; align-items: center; max-width: 34rem; }
+  .tgrid input[type=range] { width: 100%; }
+  .tgrid .hint, .hint { opacity: .6; font-size: .8em; }
+  .tprev { position: relative; width: 420px; max-width: 100%; aspect-ratio: 16/9; background: #000; overflow: hidden; border: 1px solid var(--line); flex: none; }
+  .tprev .pic { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 700 2.2rem/1 monospace; color: #0f0;
+                background: linear-gradient(135deg, #2a4d6e, #1b2a3a 55%, #4a3a22); }
+  .tprev .fxhost { position: absolute; inset: 0; display: none; background: #000; }
+  .fontrow { display: flex; align-items: center; gap: .8rem; padding: .35rem 0; border-bottom: 1px solid var(--line); }
+  .fontrow .sample { flex: 1; font-size: 1.6rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #drop { border: 2px dashed var(--line); border-radius: .5rem; padding: 1rem; text-align: center; margin: .4rem 0; max-width: 40rem; }
+  #drop.over { border-color: var(--accent); }
   @media (max-width: 760px) { main { grid-template-columns: 1fr; } section { border-right: 0; border-bottom: 1px solid var(--line); } }
 </style>
 </head>
 <body>
 <header>
-  <h1>PyTV channels</h1>
+  <h1>PyTV setup</h1>
+  <span class="tabs"><button id="tabch" class="sel">Channels</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button></span>
   <label title="Whether players start with captions shown – viewers switch them with the “c” key"><input type="checkbox" id="ccdefault"> Captions on at start</label>
   <label title="A 3-second card between videos, on every channel. Off: videos play back to back (the schedule changes when saved – both players follow it)"><input type="checkbox" id="pausecards"> Pause cards between videos</label>
   <span id="dirty" class="muted"></span>
   <button id="save">Save</button>
   <button id="finish" class="primary">Finish &amp; close</button>
+  <span id="stayinfo" class="muted" style="display:none" title="configure.py --stay: always on next to the player">always on</span>
 </header>
 <main id="app">
   <section>
@@ -87,9 +103,22 @@
     <div class="list" id="entries"></div>
   </section>
 </main>
+<div id="look">
+  <h2>Screen shape</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">The shape of the TV in the browser player – the picture, static, cards, captions and badge all stay inside it, with black around it. The local player uses the whole screen.</p>
+  <div id="screenshape" style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap"></div>
+  <h2>Channel change – the site's look</h2>
+  <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channels → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
+  <div id="sitelook"></div>
+  <h2>Fonts</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">Fonts in movies/fonts can be used for badges and captions, in both players. Add .ttf or .otf files here (up to 32 MB each).</p>
+  <div id="drop">Drop font files here, or <input type="file" id="fontfile" accept=".ttf,.otf" multiple></div>
+  <div id="fontlist"></div>
+</div>
 <div id="done"><h2>Saved and closed.</h2><p>The configuration page is gone. Run <code>configure.py</code> again to change channels.</p><p id="donenotes" class="muted" style="white-space:pre-wrap"></p></div>
 <div id="status"></div>
 
+<script src="static.js"></script>
 <script>
 'use strict';
 // token: from the link once, then kept for this tab only and hidden from the URL bar
@@ -137,13 +166,20 @@ function loadState(st) {
   $('ccdefault').checked = st.site ? st.site.captions_default !== false : true;
   $('pausecards').checked = st.site ? st.site.pause_cards !== false : true;
   S.groups = ((st.site && st.site.groups) || []).map(g => ({ name: g.name, members: [...g.members] }));
+  S.tdef = st.transition_default;
+  S.siteLook = { ...(st.site && st.site.transition || st.transition_default) };
+  S.screen = { ...(st.site && st.site.screen || { aspect: '4:3', fit: 'contain' }) };
+  S.stay = !!st.stay;
+  $('finish').style.display = S.stay ? 'none' : '';
+  $('stayinfo').style.display = S.stay ? '' : 'none';
   S.presets = ((st.site && st.site.badge_presets) || []).map(p => ({ name: p.name, style: { ...p.style, font: p.style.font ? { folder: p.style.font } : null } }));
   S.plan = {}; S.orig = {};
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
     up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true },
     captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null },
-    badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null } };
+    badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
+    name: cs.name || '', transition: cs.transition ? { ...cs.transition } : null };
   for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
   for (const [name, items] of Object.entries(st.hidden || {})) {
     S.plan['~' + name] = items.map(i => ({ ...i, keep: true }));
@@ -220,7 +256,7 @@ function drawPreview() {
   const lbl = isHidden(S.ch) ? hname(S.ch) : String(S.ch).padStart(2, '0');
   const h = box.clientHeight || 180;     // vh in the players = % of this box
   const tag = box.firstChild;
-  tag.textContent = b.text.split('{n}').join(lbl);
+  tag.textContent = b.text.split('{n}').join(lbl).split('{name}').join(settingsOf(S.ch).name || lbl);
   tag.style.cssText = `position:absolute;${POS_CSS[b.pos]};white-space:pre;padding:.15em .3em;` +
     `font-size:${b.size * h / 100}px;color:${b.color};background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
     `font-family:${fam ? `"${fam}",` : ''}"DejaVu Sans Mono",monospace;` + (b.box ? '' : 'text-shadow:0 0 .12em #000,0 0 .12em #000;');
@@ -254,7 +290,7 @@ function badgeEditor(st) {
           S.presets.push({ name, style: styleOf(b) }); markDirty(); render(); status(`Preset “${name}” saved – press Save to keep it.`); } }),
         ...saved),
       el('label', {}, 'Text ', el('input', { value: b.text, maxLength: 80, style: 'width:16em', placeholder: 'CH {n}', oninput: e => { b.text = e.target.value || 'CH {n}'; ch(); } }),
-        el('span', { className: 'muted', textContent: ' {n} = channel number' })),
+        el('span', { className: 'muted', textContent: ' {n} = channel number, {name} = its name' })),
       el('label', {}, 'Font ', fontSelect(b, drawPreview), ' size ', num('size', 1, 30, 0.2, '4.5em'), ' % of screen height'),
       el('label', {}, 'Colour ', el('input', { type: 'color', value: b.color, oninput: e => { b.color = e.target.value; ch(); } }), ' place ', pos),
       el('label', {}, el('input', { type: 'checkbox', checked: b.box, onchange: e => { b.box = e.target.checked; ch(); } }), ' box behind it ',
@@ -266,6 +302,187 @@ function badgeEditor(st) {
                        onclick: () => { for (const k of keys()) if (k !== S.ch) settingsOf(k).badge = { ...b, text: settingsOf(k).badge.text }; markDirty(); status('Badge style copied to every channel (texts kept).'); } }), ' ',
         el('button', { textContent: 'classic badge', title: 'Back to the green “CH 01” box', onclick: () => { st.badge = { ...BADGE_DEFAULT }; markDirty(); render(); } }))));
 }
+
+// ── channel change: look and sound (web/static.js draws it, here and in the player) ──
+const TRANSITION_PRESETS = () => [
+  { name: 'Classic snow (config.py)', look: { ...S.tdef } },
+  { name: 'Fine snow, nothing else', look: { ...S.tdef, type: 'static', block: 1, blur: 1, scanlines: 0, jitter: 0, tear: 0, flicker: [1, 1], gain: 1.6, persist: 0, vignette: 0 } },
+  { name: 'Coarse blocks', look: { ...S.tdef, type: 'static', block: 6, blur: 1, scanlines: 0.15, jitter: 0, tear: 0.1, tear_shift: 40, persist: 0 } },
+  { name: 'Old set (rolling, dark edges)', look: { ...S.tdef, type: 'static', block: 2, blur: 5, scanlines: 0.3, jitter: 14, tear: 0.2, tear_shift: 120, flicker: [0.8, 1.2], persist: 0.3, vignette: 0.5 } },
+  { name: 'Blue snow', look: { ...S.tdef, type: 'static', tint: '#8fb8ff' } },
+  { name: 'Fade from black', look: { ...S.tdef, type: 'fade', sec: 0.5, fade_in: 0.6 } },
+  { name: 'Hard cut', look: { ...S.tdef, type: 'cut', sec: 0 } },
+];
+const T_FIELDS = [   // key, label, min, max, step, which types, hint
+  ['sec', 'Length', 0, 5, 0.05, 'all', 's – at least; it also waits for the next channel'],
+  ['block', 'Grain', 1, 32, 1, 'static', 'px – 1 is the finest'],
+  ['blur', 'Smear', 1, 15, 2, 'static', 'rows, up and down'],
+  ['scanlines', 'Scan-lines', 0, 1, 0.01, 'static', 'darkness of every other line'],
+  ['jitter', 'Line jitter', 0, 100, 1, 'static', 'px each line rolls'],
+  ['tear', 'Tear band', 0, 0.5, 0.01, 'static', 'part of the height'],
+  ['tear_shift', 'Tear shift', 0, 400, 1, 'static', 'px sideways'],
+  ['gain', 'Brightness', 0.1, 4, 0.05, 'static', ''],
+  ['persist', 'Afterglow', 0, 0.95, 0.01, 'static', 'ghost of the last frame'],
+  ['vignette', 'Dark edges', 0, 1, 0.01, 'static', ''],
+  ['hiss', 'Hiss volume', 0, 1, 0.01, 'static', ''],
+  ['tone', 'Hiss tone', 100, 16000, 50, 'static', 'Hz – lower is more muffled'],
+  ['audio_fade', 'Hiss fade', 0, 2, 0.01, 'static', 's in and out'],
+  ['fade_in', 'Fade in', 0, 5, 0.05, 'fade', 's – the new channel appearing'],
+];
+let previewAudio = null;
+function transitionEditor(L, changed, title) {
+  const prev = el('div', { className: 'tprev', style: `aspect-ratio:${S.screen ? shapeCss() : '16 / 9'}` }, el('div', { className: 'pic', textContent: 'CH 02' }), el('div', { className: 'fxhost' }));
+  const host = prev.lastChild, fx = window.PyStatic.create(host);
+  let raf = 0, running = false;
+  const play = () => {                       // a channel change, again and again
+    if (!prev.isConnected) { running = false; return; }
+    running = true;
+    host.style.display = 'block'; fx.start(L);
+    if (previewAudio) previewAudio.on(L);
+    const until = performance.now() + Math.max(L.sec, 0.05) * 1000;
+    const step = now => {
+      if (!prev.isConnected) { running = false; if (previewAudio) previewAudio.off(L); return; }
+      if (now < until) { fx.frame(now); raf = requestAnimationFrame(step); return; }
+      if (previewAudio) previewAudio.off(L);
+      fx.end(() => { host.style.display = 'none'; setTimeout(play, 1400); });
+    };
+    raf = requestAnimationFrame(step);
+  };
+  setTimeout(() => { if (!running) play(); });
+  const grid = el('div', { className: 'tgrid' });
+  const type = el('select', { onchange: e => { L.type = e.target.value; changed(); rebuild(); } },
+    el('option', { value: 'static', textContent: 'Static – snow and hiss' }),
+    el('option', { value: 'fade', textContent: 'Fade – black, then the channel fades in' }),
+    el('option', { value: 'cut', textContent: 'Cut – black until the channel plays' }));
+  type.value = L.type;
+  function rebuild() {
+    const rows = [el('span', { textContent: 'Kind' }), type, el('span')];
+    for (const [k, lbl, min, max, step, kinds, hint] of T_FIELDS) {
+      if (kinds !== 'all' && kinds !== L.type) continue;
+      const out = el('input', { type: 'number', min, max, step, value: L[k], style: 'width:4.5em' });
+      const rng = el('input', { type: 'range', min, max, step, value: L[k], title: hint });
+      const set = v => { v = Math.min(max, Math.max(min, Number(v))); if (Number.isNaN(v)) return; L[k] = v; rng.value = v; out.value = v; changed(); };
+      rng.oninput = e => set(e.target.value); out.onchange = e => set(e.target.value);
+      rows.push(el('span', { textContent: lbl, title: hint }), el('div', {}, rng, hint ? el('div', { className: 'hint', textContent: hint }) : null), out);
+    }
+    if (L.type === 'static') {
+      const lo = el('input', { type: 'number', min: 0, max: 3, step: 0.01, value: L.flicker[0], style: 'width:4.5em', onchange: e => { L.flicker = [Number(e.target.value), L.flicker[1]].sort((a, b) => a - b); changed(); } });
+      const hi = el('input', { type: 'number', min: 0, max: 3, step: 0.01, value: L.flicker[1], style: 'width:4.5em', onchange: e => { L.flicker = [L.flicker[0], Number(e.target.value)].sort((a, b) => a - b); changed(); } });
+      rows.push(el('span', { textContent: 'Flicker' }), el('div', {}, lo, ' to ', hi, el('div', { className: 'hint', textContent: 'brightness varies frame to frame between these' })), el('span'));
+      rows.push(el('span', { textContent: 'Colour' }), el('input', { type: 'color', value: L.tint, oninput: e => { L.tint = e.target.value; changed(); } }), el('span'));
+    }
+    grid.replaceChildren(...rows);
+  }
+  rebuild();
+  const presets = el('select', { onchange: e => {
+      const p = TRANSITION_PRESETS()[Number(e.target.value)]; if (!p) return;
+      for (const k of Object.keys(L)) delete L[k];
+      Object.assign(L, JSON.parse(JSON.stringify(p.look)));
+      type.value = L.type; rebuild(); changed(); e.target.value = ''; status(`Look “${p.name}” applied.`); } },
+    el('option', { value: '', textContent: 'Presets…' }), ...TRANSITION_PRESETS().map((p, i) => el('option', { value: i, textContent: p.name })));
+  const sound = el('label', { title: 'Hear the hiss in this preview' }, el('input', { type: 'checkbox', checked: !!previewAudio, onchange: e => {
+      if (e.target.checked) {
+        const ac = new (window.AudioContext || window.webkitAudioContext)();
+        previewAudio = window.PyStatic.hiss(ac); previewAudio.ctx = ac;
+      } else if (previewAudio) { previewAudio.ctx.close(); previewAudio = null; } } }), ' sound');
+  return el('div', { style: 'display:flex;gap:1rem;align-items:flex-start;flex-wrap:wrap;margin:.4rem 0' },
+    el('div', {}, prev, el('div', { style: 'display:flex;gap:.5rem;margin-top:.3rem;align-items:center' }, presets, sound,
+      el('span', { className: 'hint', textContent: 'the preview repeats the change' }))),
+    el('div', { style: 'min-width:300px;flex:1' }, title ? el('strong', { textContent: title }) : null, grid));
+}
+
+// ── the Look & fonts tab ────────────────────────────────────────────────
+function fontUsers(file) {
+  const out = [];
+  for (const k of keys()) {
+    const st = settingsOf(k);
+    if (st.captions.font && st.captions.font.folder === file) out.push(`${label(k)} captions`);
+    if (st.badge.font && st.badge.font.folder === file) out.push(`${label(k)} badge`);
+  }
+  for (const p of S.presets || []) if (p.style.font && p.style.font.folder === file) out.push(`preset “${p.name}”`);
+  return out;
+}
+const SHAPES = [['4:3', '4:3 – classic TV'], ['16:9', '16:9 – widescreen'], ['3:2', '3:2'], ['1:1', '1:1 – square'], ['auto', 'the whole window']];
+const shapeCss = () => { const m = /^([\d.]+):([\d.]+)$/.exec(S.screen.aspect); return m ? `${m[1]} / ${m[2]}` : '16 / 9'; };
+function renderScreen() {
+  const sc = S.screen, known = !S.customShape && SHAPES.some(([v]) => v === sc.aspect);
+  const m = /^([\d.]+):([\d.]+)$/.exec(sc.aspect) || [null, '4', '3'];
+  const cw = el('input', { type: 'number', min: 0.1, max: 999, step: 'any', value: m[1], style: 'width:4.5em' });
+  const chh = el('input', { type: 'number', min: 0.1, max: 999, step: 'any', value: m[2], style: 'width:4.5em' });
+  const setCustom = () => { const w = Number(cw.value), h = Number(chh.value);
+    if (!(w > 0 && h > 0 && w / h >= 0.25 && w / h <= 4)) return status('⚠ A shape between 1:4 and 4:1, please');
+    sc.aspect = `${+w.toFixed(3)}:${+h.toFixed(3)}`; markDirty(); renderLook(); };
+  cw.onchange = chh.onchange = setCustom;
+  const shape = el('select', { onchange: e => { S.customShape = e.target.value === 'custom';
+      if (S.customShape) sc.aspect = `${m[1]}:${m[2]}`; else sc.aspect = e.target.value; markDirty(); renderLook(); } },
+    ...SHAPES.map(([v, t]) => el('option', { value: v, textContent: t })), el('option', { value: 'custom', textContent: 'other (width : height)…' }));
+  shape.value = known ? sc.aspect : 'custom';
+  const fit = el('select', { onchange: e => { sc.fit = e.target.value; markDirty(); renderLook(); } },
+    el('option', { value: 'contain', textContent: 'whole picture – black bars where it doesn\'t fit' }),
+    el('option', { value: 'cover', textContent: 'fill the shape – the picture\'s edges are cut' }));
+  fit.value = sc.fit;
+  // a 16:9 picture in the chosen shape, as viewers will see it
+  const demo = el('div', { style: `width:${sc.aspect === 'auto' ? 192 : 140}px;aspect-ratio:${shapeCss()};background:#000;border:1px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;flex:none` },
+    el('div', { style: `width:100%;aspect-ratio:16/9;flex:none;background:linear-gradient(135deg,#2a4d6e,#1b2a3a 55%,#4a3a22);${sc.fit === 'cover' ? 'height:100%;width:auto' : ''}` }));
+  $('screenshape').replaceChildren(...[el('label', {}, 'Shape ', shape),
+    !known ? el('span', {}, cw, ' : ', chh) : null,
+    el('label', {}, 'Picture ', fit), demo, el('span', { className: 'hint', textContent: 'a 16:9 video in this shape' })].filter(Boolean));
+}
+function renderLook() {
+  renderScreen();
+  $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
+  const rows = (FONTS ? FONTS.folder : []).map(f => {
+    const users = fontUsers(f.file), fam = previewFont({ folder: f.file });
+    return el('div', { className: 'fontrow' },
+      el('div', { style: 'width:14rem' }, el('div', { textContent: f.name }), el('div', { className: 'hint', textContent: f.file })),
+      el('div', { className: 'sample', textContent: 'CH 01 · The quick brown fox 0123', style: `font-family:"${fam}",sans-serif` }),
+      el('span', { className: 'hint', textContent: users.length ? 'used: ' + users.join(', ') : 'not used yet' }),
+      el('button', { textContent: '✕', title: 'Delete this font from movies/fonts', onclick: () => removeFont(f.file, users) }));
+  });
+  if (!rows.length) rows.push(el('div', { className: 'muted', textContent: FONTS ? 'No fonts in movies/fonts yet.' : 'Reading fonts…' }));
+  $('fontlist').replaceChildren(...rows);
+}
+async function uploadFonts(files) {
+  for (const f of files) {
+    status(`Adding ${f.name}…`);
+    try {
+      const r = await fetch('api/font?name=' + encodeURIComponent(f.name), { method: 'POST', body: f,
+        headers: { 'X-Token': TOKEN, 'Content-Type': 'application/octet-stream' } });
+      const j = await r.json().catch(() => ({ error: r.status === 413 ? 'too big for the web server – see the README (setup_server.sh)' : r.statusText }));
+      if (!r.ok) throw new Error(j.error || r.statusText);
+      FONTS = j.fonts;
+      status(`Font ${j.file} added – pick it for a badge or captions on the Channels tab.`);
+    } catch (e) { status(`⚠ ${f.name}: ${e.message}`); }
+  }
+  renderLook();
+}
+async function removeFont(file, users) {
+  if (!confirm(`Delete ${file} from movies/fonts?` + (users.length ? `\nUsed by: ${users.join(', ')} – they go back to the default font.` : ''))) return;
+  try {
+    FONTS = (await api('api/font_remove', { file })).fonts;
+    for (const k of keys()) {
+      const st = settingsOf(k);
+      if (st.captions.font && st.captions.font.folder === file) st.captions.font = null;
+      if (st.badge.font && st.badge.font.folder === file) st.badge.font = null;
+    }
+    for (const p of S.presets || []) if (p.style.font && p.style.font.folder === file) p.style.font = null;
+    if (users.length) markDirty();
+    status(`${file} deleted.` + (users.length ? ' Press Save to keep the default font where it was used.' : ''));
+    renderLook();
+  } catch (e) { status('⚠ ' + e.message); }
+}
+function showTab(look) {
+  S.tab = look ? 'look' : 'ch';
+  $('tabch').classList.toggle('sel', !look); $('tablook').classList.toggle('sel', look);
+  $('app').style.display = look ? 'none' : ''; $('look').style.display = look ? 'block' : 'none';
+  if (look) renderLook(); else render();
+}
+$('tabch').onclick = () => showTab(false);
+$('tablook').onclick = () => showTab(true);
+$('fontfile').onchange = e => { uploadFonts([...e.target.files]); e.target.value = ''; };
+$('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+$('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
+$('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); uploadFonts([...e.dataTransfer.files]); });
 
 // which channels already use a file (to make reuse visible)
 const usedIn = real => keys().filter(k => S.plan[k].some(e => e.real === real));
@@ -454,13 +671,18 @@ function renderGroups() {
       copy('badge look', (d, s) => { d.badge = { ...styleOf(s.badge), text: d.badge.text }; }),
       copy('captions', (d, s) => { d.captions = { ...s.captions }; }),
       copy('card', (d, s) => { d.card = !s.card ? null : s.card.src ? { ...s.card, keep: false } : d.card; }),
-      copy('“coming up next”', (d, s) => { d.up_next = s.up_next; })));
+      copy('“coming up next”', (d, s) => { d.up_next = s.up_next; }),
+      copy('channel change', (d, s) => { d.transition = s.transition ? JSON.parse(JSON.stringify(s.transition)) : null; })));
 }
-function renderChannels() {
+function renderChanChips() {
   $('chans').replaceChildren(...keys().map(k =>
-    el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''), textContent: label(k) + ` (${S.plan[k].length})`,
+    el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''),
+                   textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + ` (${S.plan[k].length})`,
                    title: isHidden(k) ? 'Hidden: not in channel up/down; open with /player?ch=' + hname(k) : '',
                    onclick: () => { S.ch = k; render(); } })));
+}
+function renderChannels() {
+  renderChanChips();
   if (S.ch === null) {
     $('chbar').replaceChildren(el('span', { className: 'muted', textContent: 'No channels yet – press “+ channel”, or “Make channels from these folders…” in a folder of folders.' }));
     $('entries').replaceChildren();
@@ -473,6 +695,9 @@ function renderChannels() {
        el('span', { className: 'muted', textContent: ` link: …/player?ch=${hname(S.ch)} ` })]
     : [el('strong', { textContent: `Channel ${S.ch}` })];
   const st = settingsOf(S.ch);
+  bar.push(el('label', { title: 'Shown as {name} in its badge and in the player\'s info (i)' }, ' name ',
+    el('input', { value: st.name || '', maxLength: 40, placeholder: isHidden(S.ch) ? hname(S.ch) : 'e.g. Questions', style: 'width:10em',
+                  oninput: e => { st.name = e.target.value; markDirty(); drawPreview(); renderChanChips(); } })));
   $('chbar').replaceChildren(...bar,
     el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
@@ -493,13 +718,20 @@ function renderChannels() {
          ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
       fontSelect(st.captions),
       el('span', { className: 'muted', style: 'font-size:.85em', title: 'The list is read when this page loads' },
-         'More fonts: put .ttf/.otf files in movies/fonts on the server, then reload this page.'),
+         'More fonts: add them on the Look & fonts tab.'),
       el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
                                              oninput: e => { st.captions.size = Number(e.target.value) || 4.5; markDirty(); } }), ' % of screen height'),
       el('button', { textContent: 'same captions on all channels', onclick: () => {
         for (const k of keys()) settingsOf(k).captions = { ...st.captions };
         markDirty(); status('Caption settings copied to every channel.'); } })),
-    badgeEditor(st));
+    badgeEditor(st),
+    el('div', { style: 'flex-basis:100%;margin-top:.6rem' },
+      el('label', { title: 'What a viewer sees and hears while this channel loads' },
+        el('strong', { textContent: 'Tuning to this channel: ' }),
+        el('select', { onchange: e => { st.transition = e.target.value === 'own' ? JSON.parse(JSON.stringify(S.siteLook)) : null; markDirty(); renderChannels(); } },
+          el('option', { value: 'site', textContent: 'the site\'s look (Look & fonts tab)', selected: !st.transition }),
+          el('option', { value: 'own', textContent: 'its own look', selected: !!st.transition }))),
+      st.transition ? transitionEditor(st.transition, () => markDirty()) : null));
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }),
     e.dir ? el('span', { className: 'tag', textContent: e.count !== undefined ? `${e.count} videos` : 'folder', title: 'Plays every video in this folder, sub-folders too, in natural order' }) : null,
@@ -673,13 +905,14 @@ function planBody() {
     const st = settingsOf(k);
     settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
                     captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
-                    badge: st.badge };
+                    badge: st.badge, name: (st.name || '').trim(), transition: st.transition };
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
     } else channels[k] = S.plan[k].map(entry);
   }
   return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
+                                                  transition: S.siteLook, screen: S.screen,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }
@@ -697,7 +930,7 @@ async function save(finish) {
       status('Done. The browser player has the new channels in a few seconds – reload its page. (The local player needs a restart.)');
       return;
     }
-    loadState(r.state); render();
+    loadState(r.state); if (S.tab === 'look') renderLook(); else render();
     status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : '') + '\nThe browser player picks this up in a few seconds – reload its page.');
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
@@ -711,7 +944,7 @@ addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
 (async () => {
   try {
     loadState(await api('api/state'));
-    api('api/fonts').then(f => { FONTS = f; renderChannels(); }).catch(() => {});
+    api('api/fonts').then(f => { FONTS = f; if (S.tab === 'look') renderLook(); else renderChannels(); }).catch(() => {});
     await browse(0, '');
   } catch (e) {
     status('⚠ ' + e.message);
