@@ -114,6 +114,9 @@
   <h2>Screen shape</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The shape of the TV in the browser player – the picture, static, cards, captions and badge all stay inside it, with black around it. The local player uses the whole screen.</p>
   <div id="screenshape" style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap"></div>
+  <h2>Best picture – browser player</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">The best version viewers get. Each player still picks what its connection and screen can take, but never better than this – e.g. 720p to save the server's bandwidth. The versions are the copies utilities/web_copies.py made. The local player always plays the originals.</p>
+  <div id="maxq"></div>
   <h2>Channel change – the site's look</h2>
   <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channels → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
   <div id="sitelook"></div>
@@ -185,6 +188,8 @@ function loadState(st) {
   S.tdef = st.transition_default;
   S.siteLook = { ...(st.site && st.site.transition || st.transition_default) };
   S.screen = { ...(st.site && st.site.screen || { aspect: '4:3', fit: 'contain' }) };
+  S.renders = st.renders || { rungs: [], with_copies: 0, originals_gone: 0 };   // copies there are
+  S.maxQuality = (st.site && st.site.max_quality) || 'source';
   S.capStyle = { ...CAP_STYLE_DEFAULT, ...(st.site && st.site.caption_style || {}) };
   if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
   if (st.title_pos) TITLE_POS = st.title_pos;
@@ -417,6 +422,24 @@ function renderCapStyle() {
       el('button', { textContent: 'classic (white, black outline)', onclick: () => { Object.assign(c, CAP_STYLE_DEFAULT); markDirty(); renderCapStyle(); } }))));
 }
 
+// ── the best picture the browser player sends (movies/pytv.json max_quality)
+function renderMaxQuality() {
+  const R = S.renders, n = R.with_copies;
+  const sel = el('select', { onchange: e => { S.maxQuality = e.target.value; markDirty(); renderMaxQuality(); } },
+    el('option', { value: 'source', textContent: 'the best there is – the originals' + (R.originals_gone ? ' (or the biggest copy, where the original was deleted)' : '') }),
+    ...R.rungs.map(r => el('option', { value: r.name, textContent: `${r.name}p copies` + (n ? ` – ${r.videos} of ${n} copied videos have one` : '') })),
+    ...(S.maxQuality !== 'source' && !R.rungs.some(r => r.name === S.maxQuality)
+        ? [el('option', { value: S.maxQuality, textContent: `${S.maxQuality}p (no such copies any more)` })] : []));
+  sel.value = S.maxQuality;
+  const r = R.rungs.find(x => x.name === S.maxQuality);
+  const note = !R.rungs.length ? 'No copies yet – viewers get the originals. Make some with utilities/web_copies.py (e.g. --rungs 720,480), then reload this page.'
+    : S.maxQuality === 'source' ? 'Fast lines on big screens get the originals; the others a copy that suits them.'
+    : `Nobody gets more than ${S.maxQuality}p` + (r && r.videos < n ? `; a video without a ${S.maxQuality}p copy plays its next smaller copy (or its smallest, if all are bigger)` : '') +
+      '. A video with no copies at all plays its original.';
+  $('maxq').replaceChildren(el('div', { style: 'display:flex;gap:.6rem;align-items:center;flex-wrap:wrap' },
+    el('label', {}, 'At most ', sel), el('span', { className: 'muted', textContent: note })));
+}
+
 // ── channel change: look and sound (web/static.js draws it, here and in the player) ──
 const TRANSITION_PRESETS = () => [
   { name: 'Classic snow (config.py)', look: { ...S.tdef } },
@@ -569,6 +592,7 @@ function renderRemote() {
 }
 function renderLook() {
   renderScreen();
+  renderMaxQuality();
   renderCapStyle();
   renderRemote();
   $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
@@ -1152,7 +1176,7 @@ function planBody() {
     }
   }
   return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, caption_style: S.capStyle,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }

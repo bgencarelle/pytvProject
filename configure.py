@@ -323,6 +323,7 @@ def state(lib: Library) -> dict:
         "hidden": {name: _items(lib, d)
                    for name, d in sorted(lib.hidden_dirs().items())},
         "site": _site(lib),
+        "renders": renders(lib),          # copies there are, for "best picture"
         "transition_default": TRANSITION_DEFAULT,
         "title_default": TITLE_DEFAULT, "title_pos": TITLE_POS,
         "stay": lib.stay,
@@ -341,6 +342,24 @@ _REMOTE_KEY = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 _GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 
 
+from channel_manager import normalize_max_quality  # noqa: E402
+from ordering import WEB_DIR                       # noqa: E402
+
+
+def renders(lib: Library) -> dict:
+    """The picture versions there are: how many videos have each copy
+    (utilities/web_copies.py), and how many originals are gone."""
+    cp = copies(lib.movies)
+    count: dict[str, int] = {}
+    for ent in cp.entry.values():
+        for rung, e in (ent.get("rungs") or {}).items():
+            if isinstance(e, dict) and str(rung).isdigit() and os.path.isfile(os.path.join(
+                    lib.movies, WEB_DIR, os.path.basename(str(e.get("file", ""))))):
+                count[str(rung)] = count.get(str(rung), 0) + 1
+    return {"rungs": [{"name": r, "videos": n} for r, n in sorted(count.items(), key=lambda x: -int(x[0]))],
+            "with_copies": len(cp.entry), "originals_gone": len(cp.gone)}
+
+
 def _site(lib: Library) -> dict:
     """Site-wide settings, movies/pytv.json."""
     try:
@@ -354,6 +373,7 @@ def _site(lib: Library) -> dict:
     st["transition"] = normalize_transition(st.get("transition"))
     st["screen"] = normalize_screen(st.get("screen"))
     st["caption_style"] = normalize_caption_style(st.get("caption_style"))
+    st["max_quality"] = normalize_max_quality(st.get("max_quality"))
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -385,6 +405,8 @@ def _write_site(lib: Library, new: dict) -> None:
         st["screen"] = normalize_screen(new["screen"])
     if isinstance(new.get("caption_style"), dict):     # captions' colour, outline
         st["caption_style"] = normalize_caption_style(new["caption_style"])
+    if isinstance(new.get("max_quality"), str):        # best picture viewers get
+        st["max_quality"] = normalize_max_quality(new["max_quality"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off
         rk = new["remote_key"].strip()
         st["remote_key"] = rk if _REMOTE_KEY.match(rk) else ""

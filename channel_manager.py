@@ -134,6 +134,12 @@ def normalize_title(t) -> dict:
 
 
 # ── captions' look, for every channel (movies/pytv.json "caption_style") ──
+def normalize_max_quality(q) -> str:
+    """ "source", or the height of a copy (utilities/web_copies.py rungs)."""
+    q = str(q or "source").strip().lower().rstrip("p")
+    return q if q.isdigit() and 100 <= int(q) <= 4320 else "source"
+
+
 CAPTION_STYLE_DEFAULT = {"color": "#ffffff", "outline_color": "#000000", "outline": 8.0}
 
 
@@ -338,6 +344,12 @@ class ChannelManager:
     def caption_style(self) -> dict:
         """Captions' colour and outline, the same on every channel."""
         return normalize_caption_style(self.settings.get("caption_style"))
+
+    @property
+    def max_quality(self) -> str:
+        """The best picture the browser player sends (movies/pytv.json):
+        "source" (the originals, if still there) or a copy's height, e.g. "720"."""
+        return normalize_max_quality(self.settings.get("max_quality"))
 
     @property
     def captions_default(self) -> bool:

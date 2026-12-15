@@ -874,10 +874,12 @@ function autoQuality() {
   return (sharp[0] || fit[fit.length - 1]).name;
 }
 const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');
+// the setup page's "best picture": the originals, or no better than a copy
+const maxIsSource = () => (S.sched.max_quality || 'source') === 'source';
 async function pickQuality(qs) {
   const list = (S.sched.qualities || []).map((q) => q.name);
   const forced = qs.get('q');
-  if (forced && (forced === 'source' || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
+  if (forced && (forced === 'source' && maxIsSource() || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
   S.qAuto = true;
   S.mbps = list.length ? await measureSpeed() : 0;
   S.q = autoQuality();
@@ -904,9 +906,13 @@ async function newSettings(v) {
     applyScreen(s.screen);
     S.cards = Object.values(s.channels)
       .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
-    if (S.qAuto) S.q = autoQuality();                // the copies on offer may differ
+    const qBefore = S.q;
+    const list = (s.qualities || []).map((q) => q.name);
+    if (S.qAuto || (S.q !== 'source' && !list.includes(S.q)) || (S.q === 'source' && !maxIsSource())) {
+      S.qAuto = true; S.q = autoQuality();           // the copies on offer may differ
+    }
     if (!chanOf(S.ch)) S.ch = chanList()[0];         // its channel is gone
-    if (JSON.stringify(chanOf(S.ch) || null) !== before) {
+    if (JSON.stringify(chanOf(S.ch) || null) !== before || S.q !== qBefore) {
       vids.forEach((x) => { stop(x); x.dataset.key = ''; });   // load the new clip now
     }
     clipRates.clear();

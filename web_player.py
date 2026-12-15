@@ -127,6 +127,28 @@ def web_copies(root: str) -> dict:
         return _WEB
 
 
+def offered(rungs: list, cap: str) -> list:
+    """The picture versions players may pick: none better than *cap*
+    ("source": all; else a copy's height) – at least the lightest copy."""
+    if cap == "source":
+        return rungs
+    copies_ = [r for r in rungs if r["name"].isdigit()]
+    ok = [r for r in copies_ if int(r["name"]) <= int(cap)]
+    return ok or copies_[-1:]
+
+
+def capped(have: dict, q: str, cap: str) -> str | None:
+    """The copy to send for one clip when the best picture is *cap*: the
+    one asked for (q) if it is no better, else the best of the clip's own
+    copies up to that; its lightest copy if all are better; None (the
+    original) if it has none."""
+    limit = min(int(cap), int(q)) if q.isdigit() else int(cap)
+    sizes = sorted((int(r) for r in have if str(r).isdigit()), reverse=True)
+    fit = [r for r in sizes if r <= limit]
+    pick = fit[0] if fit else (sizes[-1] if sizes else None)
+    return have.get(str(pick)) if pick is not None else None
+
+
 # ── testers: browsers signed in to the setup page (configure.py) ──────────
 # While configure.py runs it keeps its sign-in in .setup-run; its cookie
 # reaches the player too (same site), and such a browser may try out the
@@ -247,7 +269,9 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "caption_style": ch_mgr.caption_style,    # colour and outline, every channel
         "title_pos": TITLE_POS, "title_fade": TITLE_FADE,
         # lighter copies the browser can ask for (?q=720 on a clip's URL)
-        "qualities": web_copies(ch_mgr.root_dir)["rungs"],
+        # (no better than the setup page's "best picture", max_quality)
+        "qualities": offered(web_copies(ch_mgr.root_dir)["rungs"], ch_mgr.max_quality),
+        "max_quality": ch_mgr.max_quality,
         "fps": config.FPS,
         "channels": chans,
     }
@@ -386,10 +410,12 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
                     if subs:
                         return _json(h, {"cues": list(captions.cues_for(fp))})
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", [""])[0]
+                    have = web_copies(ch_mgr.root_dir)["map"].get(os.path.realpath(fp), {})
                     alt = None
-                    if q and q != "source":   # a lighter copy, if there is one
-                        alt = web_copies(ch_mgr.root_dir)["map"].get(
-                            os.path.realpath(fp), {}).get(q)
+                    if ch_mgr.max_quality != "source":    # never better than that
+                        alt = capped(have, q, ch_mgr.max_quality)
+                    elif q and q != "source":   # a lighter copy, if there is one
+                        alt = have.get(q)
                     # an original deleted after its copies were made: the biggest copy
                     sent = alt or playable(fp, ch_mgr.root_dir)
                     extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}

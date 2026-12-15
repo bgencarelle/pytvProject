@@ -420,6 +420,15 @@ can use: your originals for a big screen on a fast line, a 1080p copy for
 most, 720p/480p for small screens and slow lines.  Viewers have no say;
 `?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
 
+**Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
+as `max_quality`) caps it for the whole site: *the best there is* (the
+default) or one of the copies there are – the list shows each size and how
+many videos have it, e.g. *720p copies – 595 of 595*.  With 720p chosen
+nobody gets more than 720p, whatever the line, the screen or a `?q=` link
+asks for – the server sends the copy itself.  A video without a 720p copy
+plays its next smaller one (its smallest, if all it has are bigger); one
+with no copies at all plays its original.  Open players switch on Save.
+
 To compare them, open the player in the browser you're signed in to the
 setup page with, while the setup page is running (*Look & fonts → Trying it
 out* has a link): there **q** steps through auto, original, 1080p, 720p and
