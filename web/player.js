@@ -615,8 +615,35 @@ function typeDigit(d) {                 // "1", "2" → channel 12, like a TV
   };
   digitTimer = setTimeout(go, digits.length >= 3 ? 0 : 1300);
 }
+// q: try the picture versions – only for a browser signed in to the setup
+// page while it runs (the server says so: S.sched.tester); viewers get none
+function cycleQuality() {
+  const names = (S.sched.qualities || []).map((q) => q.name);
+  if (!names.length) { toast('No lighter copies yet (utilities/web_copies.py)'); return; }
+  const order = ['auto', ...names];
+  const cur = S.qAuto ? 'auto' : S.q;
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  S.qAuto = next === 'auto';
+  S.q = S.qAuto ? autoQuality() : next;
+  vids.forEach((v) => { stop(v); v.dataset.key = ''; });   // reload this clip now
+  const chan = chanOf(S.ch);
+  let [idx] = chan ? locate(chan, wallNow(), effRef()) : [0];
+  const card = chan && chan.files[idx] === null;          // a pause card: the next clip
+  if (card) idx = nextReal(chan, idx, +1);
+  const url = chan && chan.files[idx];
+  toast(`Picture: ${qualityText()}`, 4000);
+  if (url) {                         // what the server actually sends for this clip
+    fetch(url + (S.q !== 'source' ? '?q=' + S.q : ''), { method: 'HEAD' })
+      .then((r) => {
+        const v = r.headers.get('X-PyTV-Version');
+        if (v) toast(`Picture: ${qualityText()} – ${card ? 'next' : 'this'} clip: ${v}`, 4000);
+      })
+      .catch(() => {});
+  }
+}
 document.addEventListener('keydown', (e) => {
   if (!S.started) return;
+  if (S.sched.tester && (e.key === 'q' || e.key === 'Q')) { cycleQuality(); e.preventDefault(); return; }
   const a = (S.debug && TUNE[e.key]) || KEYS[e.key] || (e.key === 'Unidentified' || !e.key ? KEYCODES[e.keyCode] : null);
   if (a) { act(a); e.preventDefault(); return; }
   if (/^[0-9]$/.test(e.key) && !S.debug) { typeDigit(e.key); e.preventDefault(); }
@@ -695,12 +722,12 @@ function cueAt(cues, t) {
   for (let i = lo - 1; i >= 0 && t - cues[i][0] < 60; i--) if (t < cues[i][1]) return cues[i][2];
   return '';
 }
-function toast(msg) {
+function toast(msg, ms = 1500) {
   const el = $('toast');
   el.textContent = msg;
   el.classList.add('on');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('on'), 1500);
+  toast.t = setTimeout(() => el.classList.remove('on'), ms);
 }
 function drawCaptions() {
   const el = $('caption');
@@ -775,7 +802,7 @@ function autoQuality() {
   const sharp = fit.filter((q) => !q.height || q.height <= screenPx * 1.1);
   return (sharp[0] || fit[fit.length - 1]).name;
 }
-const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : ' (link)');
+const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');
 async function pickQuality(qs) {
   const list = (S.sched.qualities || []).map((q) => q.name);
   const forced = qs.get('q');

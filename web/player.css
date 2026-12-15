@@ -40,6 +40,7 @@ video.on { visibility: visible; }
 #toast {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: none;
   font-size: calc(var(--h) * 4.2); padding: 0.15em 0.5em; background: rgba(0,0,0,.7);
+  width: max-content; max-width: 94%; text-align: center;
 }
 #toast.on { display: block; }
 .card.img { background-size: contain; background-position: center; background-repeat: no-repeat; }

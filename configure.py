@@ -77,6 +77,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socketserver
 import sys
 import threading
@@ -101,6 +102,9 @@ VIDEO_RE = re.compile(r"\.(mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
 PAGE = os.path.join(HERE, "configure.html")
 STATIC_JS = os.path.join(HERE, "web", "static.js")   # the change-over, for the preview
 TOKEN_FILE = os.path.join(HERE, ".setup-token")      # --stay: the link stays the same
+# while this runs: its sign-in, so the player lets signed-in browsers try
+# out the picture versions (web_player.py is_tester; gone when this stops)
+RUN_FILE = os.path.join(HERE, ".setup-run")
 MAX_FONT = 32 << 20
 # what a font file starts with: TrueType, OpenType (CFF), Apple TrueType
 FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
@@ -1054,12 +1058,27 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
         print("  press Finish in the page when done – the player picks up the "
               "new channels by itself (Ctrl-C cancels)")
         threading.Thread(target=idle_watch, daemon=True).start()
+    # stopped by kill / systemctl stop: close as for Ctrl-C (and tidy up)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        fd = os.open(RUN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(token + "\n")
+    except OSError:
+        pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nCancelled.")
     finally:
         httpd.server_close()
+        try:
+            with open(RUN_FILE, encoding="utf-8") as f:
+                mine = f.read().strip() == token
+            if mine:
+                os.remove(RUN_FILE)
+        except OSError:
+            pass
 
 
 def main() -> int:

@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import email.utils
 import hmac
+import http.cookies
 import http.server
 import json
 import mimetypes
@@ -123,6 +124,44 @@ def web_copies(root: str) -> dict:
             rungs.insert(0, {"name": "source", **orig})
         _WEB.update(key=key, map=mp, rungs=rungs)
         return _WEB
+
+
+# ── testers: browsers signed in to the setup page (configure.py) ──────────
+# While configure.py runs it keeps its sign-in in .setup-run; its cookie
+# reaches the player too (same site), and such a browser may try out the
+# picture versions (q in the player).  Viewers get no controls.
+SETUP_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".setup-run")
+
+
+def is_tester(h) -> bool:
+    try:
+        jar = http.cookies.SimpleCookie(h.headers.get("Cookie", ""))
+    except http.cookies.CookieError:
+        return False
+    given = jar["pytv_setup"].value if "pytv_setup" in jar else ""
+    if len(given) < 20:
+        return False
+    try:
+        with open(SETUP_RUN, encoding="utf-8") as f:
+            token = f.read().strip()
+    except OSError:
+        return False                       # the setup page isn't running
+    return len(token) >= 20 and hmac.compare_digest(given.encode(), token.encode())
+
+
+def _version(root: str, fp: str, q: str, sent: str) -> str:
+    """Which version of a clip was sent – told to testers (X-PyTV-Version)."""
+    have = web_copies(root)["map"].get(os.path.realpath(fp), {})
+    rung = next((r for r, cp in have.items() if cp == sent), None)
+    if rung is None:
+        out = "original"
+    elif not os.path.isfile(fp):
+        out = f"{rung}p copy, original deleted"
+    else:
+        out = f"{rung}p copy"
+    if q and q != "source" and rung != q:
+        out += f" (no {q}p copy)"
+    return out
 
 
 _SPEED = os.urandom(1 << 20)         # /api/speed: 1 MB the browser times
@@ -256,7 +295,10 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _file(h, os.path.join(WEB_DIR, name), head)
     if path == "/api/schedule":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
-        return _json(h, schedule_json(ch_mgr, q.get("hidden", [""])[0]))
+        sched = schedule_json(ch_mgr, q.get("hidden", [""])[0])
+        if is_tester(h):
+            sched["tester"] = True        # the player's q key: picture versions
+        return _json(h, sched)
     if path == "/api/speed":                      # connection test, 1 MB
         h.send_response(200)
         h.send_header("Content-Type", "application/octet-stream")
@@ -300,13 +342,15 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
                     if subs:
                         return _json(h, {"cues": list(captions.cues_for(fp))})
                     q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", [""])[0]
+                    alt = None
                     if q and q != "source":   # a lighter copy, if there is one
                         alt = web_copies(ch_mgr.root_dir)["map"].get(
                             os.path.realpath(fp), {}).get(q)
-                        if alt:
-                            return _file(h, alt, head, cache=True)
                     # an original deleted after its copies were made: the biggest copy
-                    return _file(h, playable(fp, ch_mgr.root_dir), head, cache=True)
+                    sent = alt or playable(fp, ch_mgr.root_dir)
+                    extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}
+                             if is_tester(h) else None)
+                    return _file(h, sent, head, cache=True, extra=extra)
         h.send_error(404, "Not found")
         return True
     return False
@@ -323,7 +367,7 @@ def _json(h, obj) -> bool:
     return True
 
 
-def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
+def _file(h, fp: str, head: bool, cache: bool = False, extra: dict | None = None) -> bool:
     """Static file with single-range support (browsers need it to seek)."""
     try:
         f = open(fp, "rb")
@@ -343,6 +387,8 @@ def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
             h.send_header("ETag", etag)
             h.send_header("Last-Modified", last_mod)
             h.send_header("Cache-Control", cache_ctl)
+            for k, v in (extra or {}).items():
+                h.send_header(k, v)
             h.end_headers()
             return True
         start, end = 0, size - 1
@@ -378,6 +424,8 @@ def _file(h, fp: str, head: bool, cache: bool = False) -> bool:
         h.send_header("ETag", etag)
         h.send_header("Last-Modified", last_mod)
         h.send_header("Cache-Control", cache_ctl)
+        for k, v in (extra or {}).items():
+            h.send_header(k, v)
         h.end_headers()
         if head:
             return True

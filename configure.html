@@ -117,6 +117,9 @@
   <h2>Remote control</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">Lets a TV remote, an IR remote on a Raspberry Pi (utilities/remote_bridge.py) or any script change channels on one screen of the site. Open that screen with <code>?remote=&lt;name&gt;</code>; the remote sends to that name with this key. Keep the key to yourself – whoever has it can change channels on your screens (only on screens opened with ?remote=). A kiosk's own player (runKiosk.sh) needs no key.</p>
   <div id="remotekey"></div>
+  <h2>Trying it out</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">While this page is open, the player in this browser has one extra key (viewers don't): <b>q</b> steps through the picture versions – auto, original, 1080p, 720p, 480p – and says which file this clip really plays. <b>i</b> shows the info, with the quality in use.</p>
+  <div id="tryplayer"></div>
 </div>
 <div id="done"><h2>Saved and closed.</h2><p>The configuration page is gone. Run <code>configure.py</code> again to change channels.</p><p id="donenotes" class="muted" style="white-space:pre-wrap"></p></div>
 <div id="status"></div>
@@ -437,10 +440,11 @@ function newKey() {
   const a = new Uint8Array(18); crypto.getRandomValues(a);
   return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_');
 }
+// behind the web server (/setup/) the player is this site; else its own port
+const playerBase = () => location.pathname.startsWith('/setup')
+  ? location.origin + '/' : `${location.protocol}//${location.hostname}:${S.playerPort}/`;
 function renderRemote() {
-  // behind the web server (/setup/) the player is this site; else its own port
-  const on = !!S.remoteKey, base = location.pathname.startsWith('/setup')
-    ? location.origin + '/' : `${location.protocol}//${location.hostname}:${S.playerPort}/`;
+  const on = !!S.remoteKey, base = playerBase();
   const kids = [el('label', {}, el('input', { type: 'checkbox', checked: on,
       onchange: e => { S.remoteKey = e.target.checked ? newKey() : ''; markDirty(); renderLook(); } }), ' Remotes may change channels on named screens')];
   if (on) {
@@ -459,6 +463,7 @@ function renderRemote() {
 function renderLook() {
   renderScreen();
   renderRemote();
+  $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
   const rows = (FONTS ? FONTS.folder : []).map(f => {
     const users = fontUsers(f.file), fam = previewFont({ folder: f.file });

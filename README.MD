@@ -379,6 +379,15 @@ the best version that both the line (with room to spare) and the screen
 can use: your originals for a big screen on a fast line, a 1080p copy for
 most, 720p/480p for small screens and slow lines.  Viewers have no say;
 `?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
+
+To compare them, open the player in the browser you're signed in to the
+setup page with, while the setup page is running (*Look & fonts → Trying it
+out* has a link): there **q** steps through auto, original, 1080p, 720p and
+480p, reloads the clip on screen, and says which file the server really
+sends for it (e.g. "480p copy", "original (no 480p copy)", "720p copy,
+original deleted").  **i** shows the info, with the quality in use.
+Viewers don't get the key: the server only offers it to a browser holding
+the setup page's sign-in (its cookie), and only while that page runs.
 The local player plays the originals (or the copy of one that was deleted).
 
 #### Deleting the originals (copies only)
