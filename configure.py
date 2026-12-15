@@ -626,6 +626,19 @@ def mark_copies(lib: Library, out: dict) -> dict:
                 o = orig_of.get(v["real"], "")
                 out["videos"][i] = {"name": v["name"], "real": v["real"], "size": v["size"],
                                     "copy_of": o, "gone": bool(o) and not os.path.lexists(o)}
+    if here == os.path.realpath(lib.movies):
+        # the copies' folder, wherever it is, shown at the top of movies/
+        if cdir and not out["dcopies"]:
+            try:
+                r, p = lib.goto(cdir)
+                out["copies_at"] = {"path": cdir, "root": r, "rel": p}
+            except ValueError:                  # outside what the page may browse
+                out["copies_at"] = {"path": cdir}
+        # movies/ folders that are no videos: nothing to add from them
+        out["dplain"] = {n: what for n, what in (
+            (os.path.basename(lib.fonts_dir), "fonts for captions, badges and titles (Look & fonts tab)"),
+            (HIDDEN_DIR, "the hidden channels' folders (they are on the right)"))
+            if n in out["dirs"]}
     return out
 
 
