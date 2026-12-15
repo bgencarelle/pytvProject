@@ -54,7 +54,7 @@ import config
 from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
                              TITLE_FADE, TITLE_POS,
                              ChannelManager, code_changed, code_files)
-from ordering import playable
+from ordering import copy_path, playable
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 _CHUNK = 256 * 1024
@@ -114,8 +114,8 @@ def web_copies(root: str) -> dict:
                 except (OSError, AttributeError, TypeError, ValueError):
                     continue
                 for rung, e in (ent.get("rungs") or {}).items():
-                    cp = os.path.join(root, ".web", os.path.basename(str(e.get("file", ""))))
-                    if os.path.isfile(cp):
+                    cp = copy_path(root, e.get("file"))
+                    if cp and os.path.isfile(cp):
                         mp.setdefault(real, {})[rung] = cp
                         kb[rung] = max(kb.get(rung, 0), int(e.get("kbps") or 0))
                         hi[rung] = max(hi.get(rung, 0), int(e.get("height") or 0))

@@ -308,6 +308,8 @@ def _items(lib: Library, d: str) -> list[dict]:
         if is_dir:
             item["dir"] = True
             item["count"] = len(channel_videos(real, lib.movies))
+        elif kind == "copies" and cp.files.get(real):
+            item["copy"] = os.path.realpath(cp.files[real][0])   # what plays instead
         items.append(item)
     return items
 
@@ -343,7 +345,7 @@ _GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 
 
 from channel_manager import normalize_max_quality  # noqa: E402
-from ordering import WEB_DIR                       # noqa: E402
+from ordering import WEB_DIR, copy_path            # noqa: E402
 
 
 def renders(lib: Library) -> dict:
@@ -353,8 +355,8 @@ def renders(lib: Library) -> dict:
     count: dict[str, int] = {}
     for ent in cp.entry.values():
         for rung, e in (ent.get("rungs") or {}).items():
-            if isinstance(e, dict) and str(rung).isdigit() and os.path.isfile(os.path.join(
-                    lib.movies, WEB_DIR, os.path.basename(str(e.get("file", ""))))):
+            fp = copy_path(lib.movies, e.get("file")) if isinstance(e, dict) else None
+            if fp and str(rung).isdigit() and os.path.isfile(fp):
                 count[str(rung)] = count.get(str(rung), 0) + 1
     return {"rungs": [{"name": r, "videos": n} for r, n in sorted(count.items(), key=lambda x: -int(x[0]))],
             "with_copies": len(cp.entry), "originals_gone": len(cp.gone)}
@@ -597,6 +599,36 @@ def name_matcher(q: str):
     return re.compile(pat, re.IGNORECASE).search
 
 
+def copies_dir(lib: Library) -> str | None:
+    """The real folder of the copies utilities/web_copies.py makes
+    (movies/.web leads there), if there are any."""
+    d = os.path.join(lib.movies, WEB_DIR)
+    return os.path.realpath(d) if os.path.isdir(d) else None
+
+
+def _in_dir(real: str, d: str | None) -> bool:
+    return bool(d) and (real == d or real.startswith(d + os.sep))
+
+
+def mark_copies(lib: Library, out: dict) -> dict:
+    """A folder listing, with the copies' folder and the copies in it
+    saying what they are: "dcopies" (its folders that hold copies),
+    "in_copies" (this folder is one) and, for each copy, "copy_of" (its
+    original) and "gone" (that original is deleted)."""
+    cdir = copies_dir(lib)
+    here = os.path.realpath(os.path.join(lib.roots[out["root"]], out["path"]))
+    out["in_copies"] = _in_dir(here, cdir)
+    out["dcopies"] = [n for n in out["dirs"] if _in_dir(out["dreal"].get(n, ""), cdir)]
+    if cdir and any(_in_dir(v["real"], cdir) for v in out["videos"]):
+        orig_of = {os.path.realpath(k): v for k, v in copies(lib.movies).orig_of.items()}
+        for i, v in enumerate(out["videos"]):
+            if _in_dir(v["real"], cdir):
+                o = orig_of.get(v["real"], "")
+                out["videos"][i] = {"name": v["name"], "real": v["real"], "size": v["size"],
+                                    "copy_of": o, "gone": bool(o) and not os.path.lexists(o)}
+    return out
+
+
 def find(lib: Library, root: int, rel: str, q: str) -> dict:
     """Videos (and card images) whose names match *q*, in this folder and
     every folder below, in natural order of name (then folder)."""
@@ -605,12 +637,12 @@ def find(lib: Library, root: int, rel: str, q: str) -> dict:
     if not os.path.isdir(top):
         raise ValueError("not a folder")
     found, imgs, seen, more = [], [], set(), False
-    stack = [top]
+    stack, cdir = [top], copies_dir(lib)
     while stack and not more:
         d = stack.pop()
         real_d = os.path.realpath(d)
-        if real_d in seen or real_d in SYSTEM_DIRS:
-            continue
+        if real_d in seen or real_d in SYSTEM_DIRS or _in_dir(real_d, cdir):
+            continue            # (copies are found by their originals)
         seen.add(real_d)
         try:
             ents = list(os.scandir(d))
@@ -670,6 +702,8 @@ def tree(lib: Library, root: int, rel: str) -> dict:
     if not lib._inside(d, lib.roots[root]):     # a link led elsewhere
         root = lib.goto(d)[0]
     rel = os.path.relpath(d, lib.roots[root])
+    cdir = copies_dir(lib)            # (copies are found by their originals)
+    folders = [f for f in folders if not _in_dir(os.path.realpath(os.path.join(d, f["name"])), cdir)]
     return {"root": root, "path": "" if rel == "." else rel, "folders": folders}
 
 
@@ -1094,13 +1128,13 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                         q.get("path", [""])[0], q.get("q", [""])[0]))
                 if u.path == "/api/goto":
                     q = urllib.parse.parse_qs(u.query)
-                    return self._send(200, listing(
-                        lib, *lib.goto(q.get("path", [""])[0])))
+                    return self._send(200, mark_copies(lib, listing(
+                        lib, *lib.goto(q.get("path", [""])[0]))))
                 if u.path == "/api/list":
                     q = urllib.parse.parse_qs(u.query)
-                    return self._send(200, listing(
+                    return self._send(200, mark_copies(lib, listing(
                         lib, int(q.get("root", ["0"])[0]),
-                        q.get("path", [""])[0]))
+                        q.get("path", [""])[0])))
             except (ValueError, OSError) as e:
                 return self._send(400, {"error": str(e)})
             self._send(404, {"error": "not found"})

@@ -4,7 +4,7 @@ web_copies.py – lighter copies of the channels' videos for the browser player.
 
 1080p masters are heavy to stream.  This makes smaller copies of every
 video the channels play (1080p, 720p and 480p, H.264, index first) in
-movies/.web/.  The browser player then picks the copy that suits each
+the folder pytv-copies.  The browser player then picks the copy that suits each
 viewer's connection (or ?q=… in its link); the local player keeps playing
 the originals.
 
@@ -20,6 +20,25 @@ start) before it is used.
     python3 utilities/web_copies.py --crf 18     # finer picture, bigger files
     python3 utilities/web_copies.py --preset medium   # slower, a little smaller
     python3 utilities/web_copies.py --rungs 720,480 --deletable   # originals you may delete
+    python3 utilities/web_copies.py --copies-dir /mnt/big/pytv-copies   # keep them there
+
+Each copy is named after its original, in the same folders, so you can
+see what it is a copy of:
+
+    /srv/films/Interviews/01_a.mov  →  pytv-copies/srv/films/Interviews/01_a.mov [720p].mp4
+                                       pytv-copies/srv/films/Interviews/01_a.mov [captions].srt
+
+(with the copies next to the originals' folder, e.g. /srv/pytv-copies,
+that is pytv-copies/films/Interviews/…).  Copies made by older versions
+(named by a number, in the hidden movies/.web or .pytv-copies) are
+renamed so on the next run – nothing is made again.
+
+Where the copies go is asked on the first run: movies/pytv-copies, or a
+folder next to the originals (pytv-copies, on their disk); movies/.web,
+where the players look, leads there.  --copies-dir moves them later.  --min-free (default 5 GB)
+is kept free on that disk: no video is started without room for its
+copies, and encoding stops if the disk gets close to full.  One run at a
+time (movies/.web.lock).
 
 Picture quality is x264's CRF: lower is finer (18 ≈ indistinguishable from
 the original, 20 – the default – very close, 23 x264's usual).  Copies
@@ -105,8 +124,53 @@ def played_videos(movies: str) -> list[str]:
     return list(seen)
 
 
-def copy_name(real: str, rung: str) -> str:
-    return f"{hashlib.sha1(real.encode()).hexdigest()[:16]}-{rung}.mp4"
+COPIES = "pytv-copies"              # the copies' folder (movies/.web leads there)
+NAME_MAX = 240                      # bytes in a file name (most disks allow 255)
+
+
+def copy_rel(real: str, out_dir: str, rung: str) -> str:
+    """Where in the copies' folder the copy of *real* goes – named after it
+    and in the same folders, so you can tell what it is a copy of:
+
+        /srv/films/Interviews/01_a.mov → srv/films/Interviews/01_a.mov [720p].mp4
+                                          srv/films/Interviews/01_a.mov [captions].srt
+
+    Folders next to the copies' folder lose that start: with the copies in
+    /mnt/big/pytv-copies, /mnt/big/library/01_a.mov's are under library/.
+    *rung* is a size ("720") or "cc" (the captions)."""
+    base = os.path.dirname(out_dir)
+    rel = (os.path.relpath(real, base) if real.startswith(base + os.sep)
+           else real.lstrip(os.sep))
+    folder, name = os.path.split(rel)
+    tail = " [captions].srt" if rung == "cc" else f" [{rung}p].mp4"
+    if len((name + tail).encode()) > NAME_MAX:     # a very long name: shortened, kept apart
+        cut = name.encode()[:NAME_MAX - len(tail.encode()) - 10].decode(errors="ignore")
+        name = f"{cut}~{hashlib.sha1(real.encode()).hexdigest()[:8]}"
+    return os.path.join(folder, name + tail)
+
+
+def in_copies(out_dir: str, rel) -> str | None:
+    """The file of an index name (None if it would lead outside)."""
+    rel = str(rel or "")
+    parts = rel.split("/")
+    if not rel or os.path.isabs(rel) or ".." in parts or "" in parts:
+        return None
+    return os.path.join(out_dir, rel)
+
+
+def _drop(out_dir: str, rel) -> None:
+    """Delete a copy and the folders it leaves empty."""
+    fp = in_copies(out_dir, rel)
+    if not fp:
+        return
+    _rm(fp)
+    d = os.path.dirname(fp)
+    while d.startswith(out_dir + os.sep):
+        try:
+            os.rmdir(d)
+        except OSError:
+            break
+        d = os.path.dirname(d)
 
 
 # ── index of copies (read by web_player.py) ─────────────────────────────────
@@ -167,6 +231,7 @@ def _f(x, default=0.0) -> float:
 
 # ── making one copy ────────────────────────────────────────────────────────
 RUNNING: set[subprocess.Popen] = set()   # ffmpegs to stop on Ctrl-C
+PARTS: set[str] = set()                  # copies being written (*.part.mp4)
 STOP = threading.Event()
 
 
@@ -184,7 +249,19 @@ def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
         audio = ["-map", "0:a:0", "-c:a", "copy"]
     else:
         audio = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"]
-    tmps = {r: os.path.join(out_dir, copy_name(real, r)) + ".part.mp4" for r in rungs}
+    tmps = {r: os.path.join(out_dir, copy_rel(real, out_dir, r)) + ".part.mp4" for r in rungs}
+    for t in tmps.values():
+        os.makedirs(os.path.dirname(t), exist_ok=True)
+        PARTS.add(t)
+    try:
+        return _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps)
+    finally:
+        for t in tmps.values():
+            PARTS.discard(t)                # half-made: gone, and folders left empty
+            _drop(out_dir, os.path.relpath(t, out_dir))
+
+
+def _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict:
     # one decode, split into one scaled picture per size
     chains = [f"[0:v:0]split={len(rungs)}" + "".join(f"[s{k}]" for k in range(len(rungs)))]
     chains += [f"[s{k}]scale=-2:'min({RUNGS[r][0]},ih)'[o{k}]" for k, r in enumerate(rungs)]
@@ -204,16 +281,17 @@ def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
     p = subprocess.Popen(nice + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                          text=True, start_new_session=True)   # Ctrl-C is ours to pass on
     RUNNING.add(p)
-    if STOP.is_set():                    # Ctrl-C came while it was starting
+    if STOP.is_set() or DISK_LOW.is_set():   # stopped while it was starting
         p.terminate()
     try:
         _, err = p.communicate()
     finally:
         RUNNING.discard(p)
-    if p.returncode or STOP.is_set():
+    if p.returncode or STOP.is_set() or DISK_LOW.is_set():
         for t in tmps.values():
             _rm(t)
         raise RuntimeError("stopped" if STOP.is_set() else
+                           "stopped: the disk is nearly full" if DISK_LOW.is_set() else
                            (err.strip()[-400:] or "ffmpeg failed"))
     out: dict = {}
     for r, tmp in tmps.items():
@@ -228,7 +306,7 @@ def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
         os.replace(tmp, fp)
         gv = _video(got)
         dur = _f(got["format"].get("duration")) or 1.0
-        out[r] = {"file": os.path.basename(fp), "height": int(gv.get("height") or 0),
+        out[r] = {"file": os.path.relpath(fp, out_dir), "height": int(gv.get("height") or 0),
                   "kbps": round(os.path.getsize(fp) * 8 / dur / 1000),
                   "crf": crf, "max": RUNGS[r][1],
                   "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
@@ -288,13 +366,14 @@ def keep_facts(real: str, ent: dict, out_dir: str) -> None:
         if dur:
             ent["dur_us"], ent["dur_src"] = dur, key
     srt = captions.find_srt(real)
-    if srt and os.path.dirname(srt) != out_dir:
-        dst = os.path.join(out_dir, copy_name(real, "cc")[:-len(".mp4")] + ".srt")
+    if srt and not os.path.realpath(srt).startswith(out_dir + os.sep):
+        dst = os.path.join(out_dir, copy_rel(real, out_dir, "cc"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
         a, b = os.stat(srt), (os.stat(dst) if os.path.isfile(dst) else None)
         if not b or (a.st_size, int(a.st_mtime)) != (b.st_size, int(b.st_mtime)):
             shutil.copy2(srt, dst + ".tmp")
             os.replace(dst + ".tmp", dst)
-        ent["srt"] = os.path.basename(dst)
+        ent["srt"] = os.path.relpath(dst, out_dir)
     elif not srt:
         ent.pop("srt", None)
 
@@ -303,12 +382,12 @@ def deletable(real: str, ent: dict, rungs: list[str], crf: int, out_dir: str) ->
     """"" if *real* may be deleted (its copies stand in for it), else why not."""
     made = ent.get("rungs", {})
     lack = [r for r in rungs if not (r in made and same_settings(made[r], r, crf)
-                                     and os.path.isfile(os.path.join(out_dir, made[r]["file"])))]
+                                     and os.path.isfile(in_copies(out_dir, made[r]["file"]) or ""))]
     if lack:
         return "no " + "/".join(f"{r}p" for r in lack) + " copy yet"
     if not ent.get("dur_us") or ent.get("dur_src") != source_key(real):
         return "length not recorded yet"
-    if captions.find_srt(real) and not os.path.isfile(os.path.join(out_dir, ent.get("srt", "-"))):
+    if captions.find_srt(real) and not os.path.isfile(in_copies(out_dir, ent.get("srt")) or ""):
         return "captions not kept yet"
     return ""
 
@@ -317,6 +396,280 @@ def same_settings(e: dict, rung: str, crf: int) -> bool:
     """Was this copy made with today's quality setting and size limit?"""
     return (e.get("crf", OLD_CRF) == crf
             and e.get("max", OLD_MAX.get(rung)) == RUNGS[rung][1])
+
+
+# ── where the copies live, and room for them ───────────────────────────────
+MOVING = ".moving"                  # copies being moved collect in <dir>.moving
+DISK_LOW = threading.Event()        # the disk got close to full while encoding
+
+
+def free_bytes(path: str) -> int:
+    """Free space for us on the disk *path* is on (or would be on)."""
+    p = os.path.abspath(path)
+    while not os.path.exists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    st = os.statvfs(p)
+    return st.f_bavail * st.f_frsize
+
+
+def _gb(n: float) -> str:
+    return f"{n / 1e9:.1f} GB"
+
+
+def _dev(path: str) -> int:
+    p = os.path.abspath(path)
+    while not os.path.exists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    return os.stat(p).st_dev
+
+
+def parallel_dir(movies: str, vids: list[str]) -> str | None:
+    """<parent of the originals' folder>/pytv-copies – next to the
+    originals, on their disk – or None if that makes no sense here."""
+    outside = [os.path.dirname(v) for v in vids
+               if os.path.isfile(v) and not v.startswith(movies + os.sep)]
+    if not outside:
+        return None
+    try:
+        common = os.path.commonpath(outside)
+    except ValueError:
+        return None
+    parent = os.path.dirname(common)
+    if len([x for x in parent.split(os.sep) if x]) < 2 or not os.access(parent, os.W_OK):
+        return None                                # too high up ("/", "/mnt"), or not ours
+    return os.path.join(parent, COPIES)
+
+
+def ask_place(movies: str, vids: list[str]) -> str | None:
+    """First run: ask where the copies go.  Returns a folder for them, or
+    None for movies/pytv-copies."""
+    inside = os.path.join(movies, COPIES)
+    other = parallel_dir(movies, vids)
+    if not sys.stdin.isatty():
+        print(f"copies go in {inside}  (to put them elsewhere, e.g. on a bigger disk: "
+              f"--copies-dir DIR)")
+        return None
+    w = max(len(inside), len(other or ""))
+    say = sys.stderr.write
+    say("\nWhere should the copies go?  They can take many GB.\n")
+    say(f"  1) {inside:{w}}  {_gb(free_bytes(inside))} free  (in the movies folder)\n")
+    if other:
+        say(f"  2) {other:{w}}  {_gb(free_bytes(other))} free  (next to the originals)\n")
+    best = "2" if other and free_bytes(other) > free_bytes(inside) else "1"
+    say(f"Choose {'1 or 2' if other else '1'} [{best}], or type another folder: ")
+    sys.stderr.flush()
+    ans = sys.stdin.readline()
+    if not ans:
+        sys.exit("\nno answer – nothing done")
+    ans = ans.strip() or best
+    if ans == "1":
+        return None
+    if ans == "2" and other:
+        return other
+    if ans in ("1", "2"):
+        sys.exit("no such choice")
+    return os.path.abspath(os.path.expanduser(ans))
+
+
+def _files(d: str) -> list[str]:
+    """The copies' files in *d*, sub-folders too, as paths inside it (not
+    half-made or half-moved ones)."""
+    out = []
+    for top, dirs, names in os.walk(d):
+        dirs.sort()
+        for n in sorted(names):
+            if not n.endswith((".part.mp4", ".part", ".tmp")):
+                out.append(os.path.relpath(os.path.join(top, n), d))
+    return out
+
+
+def _files_all(d: str) -> list[str]:
+    """Every file in *d*, sub-folders too, half-made ones included."""
+    return [os.path.relpath(os.path.join(t, n), d) for t, _, ns in os.walk(d) for n in ns]
+
+
+def _prune(d: str) -> None:
+    """Remove the empty folders under *d* (and *d* itself, if empty)."""
+    for top, _, _ in sorted(os.walk(d), key=lambda x: -len(x[0])):
+        try:
+            os.rmdir(top)
+        except OSError:
+            pass
+
+
+def _lead(movies: str, target: str) -> None:
+    """Make movies/.web a link to *target* (relative when it is in movies/,
+    so the movies folder can move)."""
+    link = os.path.join(movies, WEB_DIR)
+    to = os.path.relpath(target, movies) if target.startswith(movies + os.sep) else target
+    tmp = link + ".new"
+    _rm(tmp)
+    os.symlink(to, tmp)
+    os.replace(tmp, link)                       # a link is swapped in one step
+
+
+def visible_place(movies: str) -> str | None:
+    """Copies kept by older versions in a hidden folder (movies/.web
+    itself, or .pytv-copies) go to a visible one, pytv-copies, in the same
+    place: one rename, nothing copied.  Returns the folder, or None if
+    there is nothing to do."""
+    link = os.path.join(movies, WEB_DIR)
+    if os.path.isdir(link) and not os.path.islink(link):
+        old, new = link, os.path.join(movies, COPIES)
+    elif os.path.islink(link) and os.path.isdir(link) \
+            and os.path.basename(os.path.realpath(link)) == ".pytv-copies":
+        old = os.path.realpath(link)
+        new = os.path.join(os.path.dirname(old), COPIES)
+    else:
+        return None
+    if os.path.lexists(new):
+        print(f"(left the copies in {old}: {new} is there already)")
+        return None
+    os.rename(old, new)
+    _lead(movies, new)
+    _touch_changed(movies)
+    print(f"the copies' folder is now {new} (it was {old}, hidden); movies/{WEB_DIR} leads there")
+    return new
+
+
+def place_copies(movies: str, target: str | None, min_free: int) -> str:
+    """Put the copies' folder at *target* (None: movies/pytv-copies) and
+    make movies/.web lead there (a link), moving the copies already made.
+    The players and everything else keep reading movies/.web.  Safe to
+    stop and run again: the old copies stay in use until all are moved."""
+    link = os.path.join(movies, WEB_DIR)
+    if target is None or os.path.abspath(target) == link:
+        target = os.path.join(movies, COPIES)
+    target = os.path.abspath(target)
+    old = os.path.realpath(link) if os.path.isdir(link) else None
+    if old is None:                             # no copies yet
+        os.makedirs(target, exist_ok=True)
+        _lead(movies, target)
+        return os.path.realpath(link)
+    if os.path.realpath(target) == old:
+        return old                              # already there
+    if target.startswith(old + os.sep) or old.startswith(os.path.realpath(target) + os.sep):
+        sys.exit("the copies can't go inside their own folder")
+    if os.path.lexists(target) and not os.path.isdir(target):
+        sys.exit(f"{target} is not a folder")
+    names = _files(old)
+    if not os.path.lexists(target) and _dev(old) == _dev(os.path.dirname(target)):
+        os.rename(old, target)                  # same disk: one rename does it all
+        _lead(movies, target)
+        _touch_changed(movies)
+        print(f"copies moved to {target}; movies/{WEB_DIR} leads there")
+        return os.path.realpath(link)
+    os.makedirs(target, exist_ok=True)
+    left = [n for n in names if not (os.path.isfile(os.path.join(target, n)) and
+            os.path.getsize(os.path.join(target, n)) == os.path.getsize(os.path.join(old, n)))]
+    need = sum(os.path.getsize(os.path.join(old, n)) for n in left)
+    if need and _dev(old) != _dev(target) and free_bytes(target) < need + min_free:
+        sys.exit(f"not enough room in {target}: the copies need {_gb(need)}, "
+                 f"{_gb(free_bytes(target))} free (and {_gb(min_free)} is kept free, --min-free)")
+    if left:
+        print(f"moving {len(left)} file(s), {_gb(need)}, from {old} to {target} …")
+    for k, n in enumerate(left, 1):
+        src, dst = os.path.join(old, n), os.path.join(target, n)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst + ".part")
+        if os.path.getsize(dst + ".part") != os.path.getsize(src):
+            sys.exit(f"copying {n} went wrong – nothing switched; run again")
+        os.replace(dst + ".part", dst)
+        if k % 50 == 0:
+            print(f"  {k}/{len(left)}")
+    # switch: movies/.web now leads to the new place
+    if not os.path.islink(link):                # an old folder in movies/: emptied below
+        os.rename(link, link + MOVING)
+        old = link + MOVING
+    _lead(movies, target)
+    _touch_changed(movies)
+    for n in names:                             # the moved files' old copies
+        _rm(os.path.join(old, n))
+    for top, _, fs in os.walk(old):
+        for n in fs:
+            if n.endswith((".part.mp4", ".part", ".tmp")):
+                _rm(os.path.join(top, n))
+    _prune(old)
+    if os.path.isdir(old):
+        print(f"  (left {old}: it has other files in it)")
+    print(f"copies are now in {target}; movies/{WEB_DIR} leads there")
+    return os.path.realpath(link)
+
+
+# ── names: copies named after their originals ──────────────────────────────
+def rename_copies(movies: str, out_dir: str, index: dict) -> int:
+    """Give every copy (and kept captions) its name after its original –
+    copies made by older versions were named by a number, e.g.
+    2930500511672991-720.mp4, and copies moved to another folder keep
+    names that fit where they were.  Nothing is made again.  The new name
+    is a second name of the same file (a hard link) until the index says
+    so; only then does the old name go – so a stop half-way loses nothing.
+    Returns how many files were renamed."""
+    old_names, n = [], 0
+    for real, ent in index.items():
+        if not isinstance(ent, dict):
+            continue
+        items = [(r, e) for r, e in (ent.get("rungs") or {}).items() if isinstance(e, dict)]
+        for rung, e in items + ([("cc", ent)] if ent.get("srt") else []):
+            key = "srt" if rung == "cc" else "file"
+            want = copy_rel(real, out_dir, rung)
+            have = in_copies(out_dir, e.get(key))
+            if e.get(key) == want or not have or not os.path.isfile(have):
+                continue
+            dst = os.path.join(out_dir, want)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.exists(dst) and not os.path.samefile(have, dst):
+                _rm(dst)                        # something stale in its way
+            try:
+                if not os.path.exists(dst):
+                    os.link(have, dst)
+                old_names.append(e[key])
+            except OSError:                     # a disk without hard links: rename
+                os.rename(have, dst)
+                e[key] = want
+                save_index(movies, index)
+                n += 1
+                continue
+            e[key] = want
+            n += 1
+    if old_names:
+        save_index(movies, index)
+        now = {e.get("file") for v in index.values() if isinstance(v, dict)
+               for e in (v.get("rungs") or {}).values() if isinstance(e, dict)}
+        now |= {v.get("srt") for v in index.values() if isinstance(v, dict)}
+        for name in old_names:
+            if name not in now:
+                _drop(out_dir, name)
+    if n:
+        _touch_changed(movies)
+    return n
+
+
+def take_lock(movies: str):
+    """One run at a time (two would overwrite each other's index)."""
+    import fcntl
+    f = open(os.path.join(movies, WEB_DIR + ".lock"), "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.seek(0)
+        pid = f.read().strip()
+        sys.exit(f"web_copies.py is already running here{f' (pid {pid})' if pid else ''}"
+                 f" – wait for it, or stop it with Ctrl-C")
+    f.seek(0)
+    f.truncate()
+    f.write(f"{os.getpid()}\n")
+    f.flush()
+    return f
+
+
+def estimate_bytes(src: dict, rungs: list[str]) -> int:
+    """At most how big the copies of a video get (each size's ceiling,
+    plus audio)."""
+    dur = _f(src["format"].get("duration")) or _f(_video(src).get("duration")) or 3600.0
+    a = _audio(src)
+    akbps = (_f(a.get("bit_rate")) / 1000 or 320) if a else 0
+    return int(dur * sum(RUNGS[r][1] + akbps for r in rungs) * 1000 / 8)
 
 
 def main() -> int:
@@ -339,6 +692,13 @@ def main() -> int:
     ap.add_argument("--deletable", action="store_true",
                     help="list the originals whose copies (of --rungs) can stand in for "
                          "them – one path per line; deletes nothing")
+    ap.add_argument("--copies-dir", metavar="DIR",
+                    help="keep the copies in DIR (movies/.web then leads there); copies "
+                         "already made are moved.  Asked on the first run otherwise")
+    ap.add_argument("--min-free", type=float, default=5, metavar="GB",
+                    help="space to leave free on the copies' disk (default 5): no video is "
+                         "started without room for its copies and this much, and "
+                         "encoding stops if the disk gets within half of it")
     a = ap.parse_args()
     if not 14 <= a.crf <= 30:
         sys.exit("--crf: choose 14–30 (18 ≈ the original, 23 x264's usual)")
@@ -352,17 +712,44 @@ def main() -> int:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         sys.exit("ffmpeg is needed:  sudo apt install ffmpeg")
 
+    min_free = int(max(0.0, a.min_free) * 1e9)
     vids = played_videos(movies)
+    link = os.path.join(movies, WEB_DIR)
+    if a.list:
+        out_dir = os.path.realpath(link)
+        print(f"copies in {out_dir}" + (f"  ({_gb(free_bytes(out_dir))} free)"
+                                        if os.path.isdir(out_dir) else "  (none yet)"))
+    else:
+        held = take_lock(movies)                # noqa: F841 – held until exit
+        if a.copies_dir:
+            out_dir = place_copies(movies, os.path.expanduser(a.copies_dir), min_free)
+        elif os.path.islink(link) and not os.path.isdir(link):
+            sys.exit(f"movies/{WEB_DIR} leads to {os.readlink(link)}, which isn't there "
+                     f"(disk not mounted?) – nothing done")
+        elif os.path.isdir(link):
+            visible_place(movies)               # out of a hidden folder, if it is in one
+            out_dir = os.path.realpath(link)
+        else:
+            out_dir = place_copies(movies, ask_place(movies, vids), min_free)
+        os.makedirs(out_dir, exist_ok=True)
+        print(f"copies in {out_dir}  ({_gb(free_bytes(out_dir))} free)",
+              file=sys.stderr if a.deletable else sys.stdout)
     index = load_index(movies)
-    out_dir = os.path.join(movies, WEB_DIR)
-    os.makedirs(out_dir, exist_ok=True)
+    if not a.list:
+        vids = [v for v in vids if not v.startswith(out_dir + os.sep)]   # not copies of copies
+        moved = rename_copies(movies, out_dir, index)
+        if moved:
+            print(f"{moved} copies renamed after their originals (nothing made again)",
+                  file=sys.stderr if a.deletable else sys.stdout)
 
     # entries for changed originals are dropped
     for real in list(index):
         try:
             if index[real].get("src") != source_key(real):
                 for e in index[real].get("rungs", {}).values():
-                    _rm(os.path.join(out_dir, e["file"]))
+                    _drop(out_dir, e.get("file"))
+                if index[real].get("srt"):
+                    _drop(out_dir, index[real]["srt"])
                 del index[real]
         except OSError:
             pass
@@ -394,15 +781,15 @@ def main() -> int:
         gone = [r for r in index if r not in keep]
         for real in gone:
             for e in index[real].get("rungs", {}).values():
-                _rm(os.path.join(out_dir, e["file"]))
+                _drop(out_dir, e.get("file"))
             if index[real].get("srt"):
-                _rm(os.path.join(out_dir, index[real]["srt"]))
+                _drop(out_dir, index[real]["srt"])
             del index[real]
         known = {e["file"] for v in index.values() for e in v.get("rungs", {}).values()}
         known |= {v["srt"] for v in index.values() if v.get("srt")}
-        for name in os.listdir(out_dir):
+        for name in _files(out_dir):
             if name.endswith((".mp4", ".srt")) and name not in known:
-                _rm(os.path.join(out_dir, name))
+                _drop(out_dir, name)
         save_index(movies, index)
         print(f"removed copies of {len(gone)} video(s) no channel plays")
     if a.list:
@@ -453,19 +840,59 @@ def main() -> int:
         return 0
     if a.clean and not todo:
         return 0
+    if not todo:
+        return 0
+    if min_free and free_bytes(out_dir) < min_free:
+        print(f"only {_gb(free_bytes(out_dir))} free on the copies' disk ({out_dir}); "
+              f"{_gb(min_free)} is kept free (--min-free) – nothing made.  Free some "
+              f"space, or move the copies to a bigger disk with --copies-dir DIR")
+        return 3
 
     lock = threading.Lock()
     failed = 0
+    room = threading.Lock()
+    pending: dict[str, int] = {}              # video → room its copies may still take
+    full = threading.Event()                  # no room for another video: start no more
+    skipped = 0
 
     per_video: dict[str, list[str]] = {}      # one ffmpeg per video, all its sizes
     for real, rung in todo:
         per_video.setdefault(real, []).append(rung)
 
+    def parts() -> int:
+        return sum(os.path.getsize(t) for t in list(PARTS) if os.path.isfile(t))
+
     def one(real):
         if STOP.is_set():
             raise RuntimeError("stopped")
+        if full.is_set():
+            return None
         src = probe(real)
-        return make_copies(real, per_video[real], out_dir, src, a.crf, a.preset)
+        need = estimate_bytes(src, per_video[real])
+        with room:                    # room for this video's copies, and the reserve?
+            others = max(0, sum(pending.values()) - parts())
+            if min_free and free_bytes(out_dir) - others < need + min_free:
+                full.set()
+                return None
+            pending[real] = need
+        try:
+            return make_copies(real, per_video[real], out_dir, src, a.crf, a.preset)
+        finally:
+            with room:
+                pending.pop(real, None)
+
+    def watch():                      # the disk nearly full while encoding: stop
+        while not (STOP.is_set() or done.wait(5)):
+            if free_bytes(out_dir) < min_free / 2:
+                DISK_LOW.set()
+                full.set()
+                for p in list(RUNNING):
+                    p.terminate()
+                return
+
+    done = threading.Event()
+    if min_free:
+        threading.Thread(target=watch, daemon=True).start()
 
     ex = cf.ThreadPoolExecutor(max(1, a.jobs))
     futs = {ex.submit(one, real): real for real in per_video}
@@ -478,6 +905,9 @@ def main() -> int:
                 res = fut.result()
             except Exception as e:          # noqa: BLE001 – report and go on
                 res = {r: e for r in per_video[real]}
+            if res is None:                 # not started: no room
+                skipped += 1
+                continue
             with lock:
                 ent = index.setdefault(real, {"src": source_key(real), "rungs": {}})
                 for rung, got in res.items():
@@ -498,18 +928,26 @@ def main() -> int:
         for p in list(RUNNING):
             p.terminate()
         ex.shutdown(wait=True)
-        for name in os.listdir(out_dir):
+        for name in _files_all(out_dir):
             if name.endswith(".part.mp4"):
-                _rm(os.path.join(out_dir, name))
+                _drop(out_dir, name)
         with lock:
             save_index(movies, index)
         _touch_changed(movies)
         print("\nstopped – the copies made so far are kept; run again to carry on")
         return 130
+    done.set()
     ex.shutdown()
+    _touch_changed(movies)
+    if full.is_set():
+        print(f"\nSTOPPED: the copies' disk is getting full ({_gb(free_bytes(out_dir))} free "
+              f"in {out_dir}; {_gb(min_free)} is kept free, --min-free).  "
+              f"{skipped} video(s) not started.  The copies made so far are kept and "
+              f"used.  Free some space, or move the copies to a bigger disk with "
+              f"--copies-dir DIR, then run again to carry on.")
+        return 3
     print("done" + (f" – {failed} failed" if failed else "") +
           ".  The browser player uses the copies within a few seconds.")
-    _touch_changed(movies)
     return 1 if failed else 0
 
 

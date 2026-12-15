@@ -406,13 +406,52 @@ the files a little tighter if time doesn't matter).  One Ctrl-C stops
 a run cleanly and keeps the copies already made – to keep it going after
 you log out, run it in `tmux`, with `| tee -a web_copies.log` for a log.
 
-They go in `movies/.web/`.  Sync is kept: only the picture is re-encoded,
+They go in a folder of their own, `pytv-copies`, each named after its
+original and in the same folders, so you can always see what a copy is
+a copy of:
+
+```
+/srv/films/Interviews/Marker 01/01_a.mov
+  → pytv-copies/srv/films/Interviews/Marker 01/01_a.mov [720p].mp4
+  → pytv-copies/srv/films/Interviews/Marker 01/01_a.mov [480p].mp4
+  → pytv-copies/srv/films/Interviews/Marker 01/01_a.mov [captions].srt
+```
+
+(With the copies next to the originals' folder, e.g. `/srv/pytv-copies`,
+the start they share is left out: `pytv-copies/films/Interviews/…`.)  The
+setup page marks the folder *copies made by web_copies.py* and each copy
+*copy of …* with its original; copies can't be added to channels (add
+the original – its copies come along) and searches skip them.  Copies
+made by older versions, named by a number (`2930500511672991-720.mp4`)
+in the hidden `movies/.web/` or `.pytv-copies`, are renamed on the next
+run, folder too – nothing is made again, and a run stopped half-way
+loses nothing.
+
+Sync is kept: only the picture is re-encoded,
 every frame keeps its timestamp and the audio is copied untouched (a copy
 that does not line up with its original is thrown away, not used).  It
 runs at low priority, one copy at a time (`--jobs 2` for more), so the
 players carry on.  Every video gets every size, even one whose original
 is already light, so each video has the same set of files (a picture is
 never enlarged: the "720" copy of a 576-line original stays 576 lines).
+
+**Where the copies go, and disk space.**  The copies take many GB.  On the
+first run the script asks where to keep them: in `movies/pytv-copies/`,
+or in a folder next to the originals (`pytv-copies` in the parent of
+their folder, on their disk), showing how much is free on each.  Either
+way `movies/.web` is where the players find them: a link to that folder.  Move them later, copies already made included, with
+`--copies-dir DIR` (it checks there is room first; stop it and run it
+again to carry on – the copies stay in use until all are moved):
+
+```bash
+.venv/bin/python utilities/web_copies.py --copies-dir /mnt/storage/pytv-copies
+```
+
+The script keeps 5 GB free on the copies' disk (`--min-free GB`): it
+starts no video without room for its copies plus that, and stops encoding
+(deleting the half-made copies, keeping the finished ones) if the disk
+gets within half of it.  Only one run at a time: a second one says so and
+stops.
 
 The browser player times the viewer's connection when it starts and takes
 the best version that both the line (with room to spare) and the screen
@@ -444,9 +483,9 @@ The local player plays the originals (or the copy of one that was deleted).
 Once a video's copies are made, its original may go: PyTV then uses the
 copies in its place, with nothing to switch on.  The video stays in its
 channel, in the same place, with the same length (measured from the
-original and kept in `movies/.web/index.json`), so the schedule doesn't
-move; its captions are kept in `movies/.web/` too.  The setup page marks
-it *copies only*; Save, the service's restart and new playlists keep it.
+original and kept in `pytv-copies/index.json`), so the schedule doesn't
+move; its captions are kept beside its copies too.  The setup page marks
+it *copies only* (pointing at the copy it plays); Save, the service's restart and new playlists keep it.
 
 ```bash
 .venv/bin/python utilities/web_copies.py --rungs 720,480 --deletable > deletable.txt

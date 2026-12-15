@@ -73,6 +73,17 @@ WEB_DIR = ".web"                 # in the movies folder
 WEB_INDEX = "index.json"
 
 
+def copy_path(root: str, name) -> str | None:
+    """A file named in the index (a path inside movies/.web, sub-folders
+    and all, e.g. "library/Interviews/01_a.mov [720p].mp4"), or None if
+    the name would lead outside it."""
+    name = str(name or "")
+    parts = name.replace("\\", "/").split("/")
+    if not name or os.path.isabs(name) or ".." in parts or "" in parts:
+        return None
+    return os.path.join(root, WEB_DIR, name)
+
+
 class Copies:
     """What movies/.web/index.json says, for originals that are gone."""
 
@@ -88,9 +99,9 @@ class Copies:
                 continue
             rungs = ent.get("rungs") if isinstance(ent.get("rungs"), dict) else {}
             have = sorted(((int(e.get("height") or 0), int(e.get("kbps") or 0),
-                            os.path.join(root, WEB_DIR, os.path.basename(str(e.get("file", "")))))
+                            copy_path(root, e.get("file")) or "")
                            for e in rungs.values() if isinstance(e, dict)), reverse=True)
-            have = [fp for _, _, fp in have if os.path.isfile(fp)]
+            have = [fp for _, _, fp in have if fp and os.path.isfile(fp)]
             if not have:
                 continue
             self.files[real], self.entry[real] = have, ent
@@ -183,5 +194,5 @@ def copy_srt(fp: str, root: str | None = None) -> str | None:
     name = copy_info(fp, root).get("srt")
     if not (root and isinstance(name, str)):
         return None
-    sp = os.path.join(root, WEB_DIR, os.path.basename(name))
-    return sp if os.path.isfile(sp) else None
+    sp = copy_path(root, name)
+    return sp if sp and os.path.isfile(sp) else None
