@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 import time
 import config
-from channel_manager import BADGE_DEFAULT, PAUSE_SENTINEL, badge_text
+from channel_manager import (BADGE_DEFAULT, PAUSE_SENTINEL, TITLE_FADE, TITLE_POS,
+                             badge_text)
 import captions
 
 
@@ -59,6 +60,8 @@ def draw_badge(display, ch_num: int, ch_mgr) -> int:
     sw, sh = display.size
     chan = ch_mgr.channels.get(ch_num)
     b = chan.badge if chan else BADGE_DEFAULT
+    if not b.get("show", True):                 # the channel has no badge
+        return 0
     font_fp = chan.badge_font if chan else None
     text = badge_text(b, f"{ch_num:02d}", chan.name if chan else None)
     px = max(8, int(sh * b["size"] / 100))
@@ -80,7 +83,38 @@ def draw_badge(display, ch_num: int, ch_mgr) -> int:
 
 def badge_always(ch_mgr, ch_num: int) -> bool:
     chan = ch_mgr.channels.get(ch_num)
-    return bool(chan and chan.badge.get("always"))
+    return bool(chan and chan.badge.get("always") and chan.badge.get("show", True))
+
+
+def title_showing(ch_mgr, ch_num: int, age: float) -> bool:
+    """Is the channel's title on screen *age* s after tuning in?"""
+    chan = ch_mgr.channels.get(ch_num)
+    return bool(chan and chan.title["on"] and 0 <= age <= chan.title["sec"])
+
+
+def draw_title(display, ch_num: int, ch_mgr, age: float) -> None:
+    """The channel's title, *age* s after tuning in: placed on the grid or
+    the thirds, fading in and out (the browser player draws the same)."""
+    chan = ch_mgr.channels.get(ch_num)
+    if not title_showing(ch_mgr, ch_num, age):
+        return
+    t = chan.title
+    sw, sh = display.size
+    text = badge_text(t, f"{ch_num:02d}", chan.name)
+    px = max(8, int(sh * t["size"] / 100))
+    fx, fy, ax, ay = TITLE_POS.get(t["pos"], (0.5, 0.5, 0.5, 0.5))
+    bg = (*_rgb(t["box_color"]), int(round(t["box_alpha"] * 255))) if t["box"] else (0, 0, 0, 0)
+    key = ("title", text, chan.title_font, px, t["color"], t["outline"], t["outline_color"], bg, ax)
+
+    def make():
+        font = captions.pil_font(chan.title_font, px)
+        return captions.text_block(text.split("\n"), font, t["color"], t["outline"],
+                                   t["outline_color"], ax, bg, (int(px * 0.3), int(px * 0.1)))
+    w, h = display.measure(key, make)
+    x = int(max(0, min(sw - w, fx * sw - ax * w)))
+    y = int(max(0, min(sh - h, fy * sh - ay * h)))
+    alpha = max(0.0, min(1.0, age / TITLE_FADE, (t["sec"] - age) / TITLE_FADE))
+    display.draw_image(key, make, x, y, alpha)
 
 
 def _compute_font_sizes(h: int) -> tuple[int, int, int]:

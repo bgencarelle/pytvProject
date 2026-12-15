@@ -180,7 +180,20 @@ to change channels.  It closes itself after 30 idle minutes too.
   Teletext, Corner bug) or one you saved with **save this look as a
   preset** (kept in `movies/pytv.json`, offered on every channel); a preset
   changes the look and keeps each channel's own words.  Both players draw
-  the same badge.
+  the same badge.  Untick **show the badge** to have none (e.g. when the
+  title below says it all).
+* **Title** (per channel, off by default, drawn in the badge's preview):
+  up to three lines – `{name}` by default, `{n}` and `{name}` work as in
+  the badge – shown for a few seconds (1–30, with a short fade) when
+  someone tunes in or a player starts, instead of the badge or as well.
+  Font, size, colour, outline (colour and thickness), optional box behind
+  it, and its place: the corners, the middle of each edge and the centre,
+  or the rule of thirds – on the upper or lower third line (left, middle,
+  right) or on one of the four points where the thirds cross (the preview
+  shows the thirds while the title is on).  **same title style on all
+  channels** copies the look and keeps each channel's own words; a group
+  can copy the open channel's title look to its members.  Both players
+  draw the same title.
 * **Groups** (above the channel buttons): *All*, *Numbered* and *Hidden*
   are made for you; **+ group** makes your own (e.g. *Interviewees*), and
   ticking channels in its panel picks the members.  With a group open,
@@ -196,6 +209,9 @@ to change channels.  It closes itself after 30 idle minutes too.
   files on the **Look & fonts** tab (or put them there and reload the page)
   – so every machine and browser uses the same file (check the font's
   licence before serving it publicly).
+  The captions' **colour, outline colour and outline thickness** (0–25 %
+  of the letters' size; 0 = none) are set once for every channel on the
+  **Look & fonts** tab, with a preview, and kept in `movies/pytv.json`.
   `cc` marks videos that have captions.  **Captions on at start** (top of
   the page, saved in `movies/pytv.json`) decides whether players start
   with them shown; viewers switch them with **`c`** (a browser remembers its

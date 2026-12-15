@@ -19,7 +19,7 @@ from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOAD
                              code_changed, code_files)
 from ordering         import playable
 from display          import Display, FrameClock, get_font, text_image
-from overlays         import badge_always, draw_badge, draw_overlay
+from overlays         import badge_always, draw_badge, draw_overlay, draw_title, title_showing
 import captions
 from renderer         import render_frame
 from video_player     import VideoPlayer
@@ -156,6 +156,7 @@ class TVEmulator:
         self.force_overlay  = False
         self.show_captions  = self.ch_mgr.captions_default   # "c" switches
         self._cc_toast      = 0.0                             # "Captions on/off" until
+        self.title_at       = time.time()                     # tuned in: the title shows
         self._overlay_shown = False
         self._pause_key     = None
         if not hasattr(config, "SHOW_OVERLAYS"):
@@ -290,6 +291,7 @@ class TVEmulator:
         # correct *now* (the static open may have taken a while)
         self.curr_ch = self.next_ch
         self.phase   = "normal"
+        self.title_at = time.time()
         self._open_channel(self.curr_ch, overlay=False)
 
     # ── main loop ---------------------------------------------------------
@@ -317,9 +319,11 @@ class TVEmulator:
         text = captions.cue_at(cues, off)
         if not text:
             return
-        key = ("cap", text, chan.caption_font, chan.caption_size, w, h)
+        style = self.ch_mgr.caption_style           # colour and outline, all channels
+        key = ("cap", text, chan.caption_font, chan.caption_size, w, h,
+               tuple(sorted(style.items())))
         make = lambda: captions.caption_image(text, chan.caption_font,
-                                              chan.caption_size, w, h)
+                                              chan.caption_size, w, h, style)
         cw, chh = self.display.measure(key, make)
         self.display.draw_image(key, make, (w - cw) // 2, h - chh - int(h * 0.06))
 
@@ -388,13 +392,17 @@ class TVEmulator:
             # pause card.  Between video frames the loop just sleeps.
             new_frame = self.player.poll()
             show = self.force_overlay or (time.time() < self.overlay_expire)
+            # the channel's title, for a few seconds after tuning in (it fades:
+            # redrawn every frame meanwhile)
+            titling = self.phase == "normal" and title_showing(
+                self.ch_mgr, self.curr_ch, time.time() - self.title_at)
 
             # (during a static burst the static video plays, even if the
             # channel we left was on a pause card)
             if self.phase == "normal" and self.curr_path == PAUSE_SENTINEL:
                 key = _pause_card_key(self.ch_mgr, self.curr_ch,
                                       self.ref_time + self.time_offset)
-                if key != self._pause_key or self._dirty or show or self._overlay_shown:
+                if key != self._pause_key or self._dirty or show or titling or self._overlay_shown:
                     self._pause_key = key
                     _draw_pause_card(self.display, self.ch_mgr, self.curr_ch,
                                      self.ref_time + self.time_offset)
@@ -403,13 +411,15 @@ class TVEmulator:
                     redraw = False
             else:
                 self._pause_key = None
-                redraw = new_frame or self._dirty or show or self._overlay_shown
+                redraw = new_frame or self._dirty or show or titling or self._overlay_shown
                 if redraw:
                     render_frame(self.display, self.player.frame)
                     if self.phase == "normal":
                         self._draw_captions()
 
             badge_ch = self.curr_ch if self.phase == "normal" else self.next_ch
+            if titling and redraw:
+                draw_title(self.display, self.curr_ch, self.ch_mgr, time.time() - self.title_at)
             if show and redraw:
                 draw_overlay(
                     self.display,
@@ -423,7 +433,7 @@ class TVEmulator:
                 )
             elif redraw and badge_always(self.ch_mgr, badge_ch):
                 draw_badge(self.display, badge_ch, self.ch_mgr)
-            self._overlay_shown = show
+            self._overlay_shown = show or titling
             self._dirty = False
 
             if redraw:

@@ -446,6 +446,7 @@ function beginStatic(dest) {
 function finishStatic() {
   S.ch = S.nextCh;
   S.phase = 'normal';
+  S.titleAt = wallNow();             // its title, if it has one
   showChInUrl();
   if (hiss) hiss.off(S.look);
   fxStatic.end(() => { if (S.phase === 'normal') cv.classList.remove('on'); });
@@ -522,12 +523,54 @@ function clipRate(chan, idx) {
   return clipRates.get(key);
 }
 
+// an outline of *pct* % of the letters' height: shadows all round (the same
+// thickness as the local player's Pillow stroke)
+function outline(pct, color) {
+  if (!(pct > 0)) return 'none';
+  const w = pct / 100, out = [];
+  for (let i = 0; i < 16; i++) {
+    const a = i * Math.PI / 8;
+    out.push(`${(Math.cos(a) * w).toFixed(3)}em ${(Math.sin(a) * w).toFixed(3)}em 0 ${color}`);
+  }
+  return out.join(',');
+}
+
+// the channel's title: for a few seconds after tuning in, where the setup
+// page placed it (on the grid or the thirds), fading in and out
+function drawTitle(t) {
+  const el = $('title');
+  const chan = chanOf(S.ch), ti = chan && chan.title;
+  const age = t - (S.titleAt || -1e9), fade = S.sched.title_fade || 0.4;
+  if (S.phase !== 'normal' || !ti || !ti.on || age < 0 || age > ti.sec) {
+    el.classList.remove('on');
+    return;
+  }
+  const [fx, fy, ax, ay] = (S.sched.title_pos || {})[ti.pos] || [0.5, 0.5, 0.5, 0.5];
+  const fam = capFont(ti.font);
+  const css = `font-size:calc(var(--h)*${ti.size});color:${ti.color};` +
+    `text-shadow:${outline(ti.outline, ti.outline_color)};` +
+    `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
+    `background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'};` +
+    (fam ? `font-family:"${fam}","DejaVu Sans",Arial,sans-serif;` : '');
+  if (el.dataset.css !== css) { el.style.cssText = css; el.dataset.css = css; }
+  const text = ti.text.split('{n}').join(chanLabel(S.ch)).split('{name}').join(chanName(S.ch) || chanLabel(S.ch));
+  if (el.textContent !== text) el.textContent = text;
+  el.classList.add('on');
+  // place it: its anchor point on the spot, kept inside the screen
+  const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
+  el.style.top = Math.max(0, Math.min(H - h, fy * H - ay * h)) + 'px';
+  el.style.opacity = String(Math.max(0, Math.min(1, age / fade, (ti.sec - age) / fade)));
+}
+
 function drawOverlays(t) {
   const ch = S.phase === 'static' ? S.nextCh : S.ch;
   const badge = $('badge');
   const b = chanOf(ch)?.badge;
   styleBadge(badge, b, chanLabel(ch), chanName(ch));
-  badge.classList.toggle('on', S.info || t < S.overlayUntil || !!(b && b.always));
+  badge.classList.toggle('on', (!b || b.show !== false) && (S.info || t < S.overlayUntil || !!(b && b.always)));
+  drawTitle(t);
 
   const info = $('info');
   info.classList.toggle('on', S.info);
@@ -766,6 +809,13 @@ function drawCaptions() {
       if (el.style.fontFamily !== ff) el.style.fontFamily = ff;
       const fs = `calc(var(--h) * ${chan.caption_size || 4.5})`;
       if (el.style.fontSize !== fs) el.style.fontSize = fs;
+      const cs = S.sched.caption_style;               // colour and outline, all channels
+      const look = cs ? cs.color + '|' + cs.outline + '|' + cs.outline_color : '';
+      if (cs && el.dataset.look !== look) {
+        el.style.color = cs.color;
+        el.style.textShadow = outline(cs.outline, cs.outline_color);
+        el.dataset.look = look;
+      }
     }
   }
   if (el.textContent !== text) el.textContent = text;
@@ -869,6 +919,7 @@ async function newSettings(v) {
 
 async function start() {
   S.started = true;
+  S.titleAt = wallNow();
   $('start').classList.remove('on');
   initAudio();
   if (actx.state !== 'running') await actx.resume().catch(() => {});

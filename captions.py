@@ -225,20 +225,38 @@ def _wrap(text: str, font, max_w: int) -> list[str]:
     return lines
 
 
-def caption_image(text: str, font_path: str | None, size_pct: float, w: int, h: int):
-    """White text, black outline, centred and wrapped to 90 % of the width."""
+def _rgba(hex_: str, a: float = 1.0) -> tuple:
+    n = int(hex_[1:], 16)
+    return (n >> 16 & 255, n >> 8 & 255, n & 255, int(round(a * 255)))
+
+
+def text_block(lines: list[str], font, color: str, outline_pct: float,
+               outline_color: str, align: float = 0.5, bg=(0, 0, 0, 0), pad=(0, 0)):
+    """Lines of text with an outline of *outline_pct* % of the font size, lined up left (0), centred (0.5) or right (1), on *bg*."""
     from PIL import Image, ImageDraw
+    asc, desc = font.getmetrics()
+    em = getattr(font, "size", asc + desc)          # as the browser's em
+    stroke = max(1, round(em * outline_pct / 100)) if outline_pct > 0 else 0
+    lh = int((asc + desc) * 1.15)
+    widths = [int(font.getlength(t)) for t in lines] or [0]
+    iw = max(widths) + 2 * stroke + 2 * pad[0]
+    ih = lh * len(lines) + 2 * stroke + 2 * pad[1]
+    img = Image.new("RGBA", (max(1, iw), max(1, ih)), bg)
+    d = ImageDraw.Draw(img)
+    inner = iw - 2 * stroke - 2 * pad[0]
+    for i, (t, tw) in enumerate(zip(lines, widths)):
+        x = pad[0] + stroke + int((inner - tw) * align)
+        d.text((x, pad[1] + stroke + i * lh), t, font=font, fill=_rgba(color),
+               stroke_width=stroke, stroke_fill=_rgba(outline_color))
+    return img
+
+
+def caption_image(text: str, font_path: str | None, size_pct: float, w: int, h: int,
+                  style: dict | None = None):
+    """Captions: centred, wrapped to 90 % of the width, in the site's
+    colour and outline (movies/pytv.json "caption_style")."""
+    style = style or {"color": "#ffffff", "outline_color": "#000000", "outline": 8.0}
     px = max(10, round(h * size_pct / 100))
     font = pil_font(font_path, px)
-    stroke = max(1, px // 12)
     lines = _wrap(text, font, int(w * 0.9))
-    asc, desc = font.getmetrics()
-    lh = int((asc + desc) * 1.15)
-    widths = [int(font.getlength(t)) for t in lines]
-    iw, ih = max(widths) + 4 * stroke, lh * len(lines) + 2 * stroke
-    img = Image.new("RGBA", (max(1, iw), max(1, ih)), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    for i, (t, tw) in enumerate(zip(lines, widths)):
-        d.text(((iw - tw) // 2, stroke + i * lh), t, font=font, fill=(255, 255, 255, 255),
-               stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
-    return img
+    return text_block(lines, font, style["color"], style["outline"], style["outline_color"])

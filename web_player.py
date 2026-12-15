@@ -52,6 +52,7 @@ import captions
 import chrony_status
 import config
 from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
+                             TITLE_FADE, TITLE_POS,
                              ChannelManager, code_changed, code_files)
 from ordering import playable
 
@@ -206,6 +207,10 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "badge": {**chan.badge, "font": (
             f"/fonts/{urllib.parse.quote(os.path.basename(chan.badge_font))}"
             if chan.badge_font else None)},
+        # its title, shown when someone tunes in (when "on")
+        "title": {**chan.title, "font": (
+            f"/fonts/{urllib.parse.quote(os.path.basename(chan.title_font))}"
+            if chan.title_font else None)},
         "card": (f"{media_prefix}/{urllib.parse.quote(os.path.basename(chan.card))}"
                  if chan.card else None),
         "name": chan.name,                # its own name ({name} in the badge)
@@ -239,6 +244,8 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "screen": ch_mgr.screen,                  # shape and fit of the picture
         "overlay_duration": config.OVERLAY_DURATION,
         "captions_default": ch_mgr.captions_default,
+        "caption_style": ch_mgr.caption_style,    # colour and outline, every channel
+        "title_pos": TITLE_POS, "title_fade": TITLE_FADE,
         # lighter copies the browser can ask for (?q=720 on a clip's URL)
         "qualities": web_copies(ch_mgr.root_dir)["rungs"],
         "fps": config.FPS,

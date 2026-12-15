@@ -41,6 +41,10 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #                                             the channel badge ({n}: number,
 #                                             {name}: the channel's name)
 #                                              and height in % of the screen
+#   (badge "show": false – no badge, e.g. when the title says it all)
+#   {"title": {"on": true, "text": "{name}", "pos": "b3l", "size": 8, ...}}
+#                                             a title shown when someone
+#                                             tunes in (see TITLE_DEFAULT)
 #   {"name": "Questions"}     the channel's name ({name} in its badge)
 #   {"transition": {...}}     its own change-over (see TRANSITION_DEFAULT);
 #                             without it, the site's (movies/pytv.json)
@@ -49,7 +53,7 @@ SETTINGS_FILE = "channel.json"
 # with "always", the whole time); these defaults are the classic green box
 BADGE_DEFAULT = {"text": "CH {n}", "font": None, "size": 6.6,
                  "color": "#00ff00", "box": True, "box_color": "#000000",
-                 "box_alpha": 0.7, "pos": "tr", "always": False}
+                 "box_alpha": 0.7, "pos": "tr", "always": False, "show": True}
 BADGE_POS = ("tl", "tc", "tr", "c", "bl", "bc", "br")
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -70,7 +74,7 @@ def normalize_badge(b) -> dict:
     for k in ("color", "box_color"):
         if isinstance(b.get(k), str) and _HEX.match(b[k]):
             out[k] = b[k].lower()
-    for k in ("box", "always"):
+    for k in ("box", "always", "show"):
         if k in b:
             out[k] = bool(b[k])
     if b.get("pos") in BADGE_POS:
@@ -78,9 +82,78 @@ def normalize_badge(b) -> dict:
     return out
 
 
+# ── the channel's title: shown for a few seconds when someone tunes in ─────
+# Instead of the badge, or as well.  Placed on a grid: the edges and middle,
+# or the rule-of-thirds lines and points.  Sizes in % of the screen height,
+# the outline in % of the letters' height.
+TITLE_DEFAULT = {"on": False, "text": "{name}", "font": None, "size": 8.0,
+                 "color": "#ffffff", "outline": 6.0, "outline_color": "#000000",
+                 "box": False, "box_color": "#000000", "box_alpha": 0.5,
+                 "pos": "b3l", "sec": 4.0}
+# place → (x, y) of its anchor as parts of the screen, and which point of
+# the title sits there (0 left/top, 0.5 middle, 1 right/bottom); the text
+# lines up the same way.  Edges keep a 5 % margin.
+TITLE_POS = {
+    "tl": (0.05, 0.06, 0.0, 0.0), "tc": (0.5, 0.06, 0.5, 0.0), "tr": (0.95, 0.06, 1.0, 0.0),
+    "ml": (0.05, 0.5, 0.0, 0.5), "c": (0.5, 0.5, 0.5, 0.5), "mr": (0.95, 0.5, 1.0, 0.5),
+    "bl": (0.05, 0.94, 0.0, 1.0), "bc": (0.5, 0.94, 0.5, 1.0), "br": (0.95, 0.94, 1.0, 1.0),
+    # rule of thirds: on its lines ...
+    "t3l": (0.05, 1 / 3, 0.0, 0.5), "t3": (0.5, 1 / 3, 0.5, 0.5), "t3r": (0.95, 1 / 3, 1.0, 0.5),
+    "b3l": (0.05, 2 / 3, 0.0, 0.5), "b3": (0.5, 2 / 3, 0.5, 0.5), "b3r": (0.95, 2 / 3, 1.0, 0.5),
+    # ... and on its four points
+    "p1": (1 / 3, 1 / 3, 0.5, 0.5), "p2": (2 / 3, 1 / 3, 0.5, 0.5),
+    "p3": (1 / 3, 2 / 3, 0.5, 0.5), "p4": (2 / 3, 2 / 3, 0.5, 0.5),
+}
+TITLE_FADE = 0.4                    # s, in and out
+
+
+def normalize_title(t) -> dict:
+    """A channel.json "title" with every key present and sane."""
+    t = t if isinstance(t, dict) else {}
+    out = dict(TITLE_DEFAULT)
+    if isinstance(t.get("text"), str):
+        lines = t["text"].replace("\r", "").split("\n")[:3]
+        out["text"] = "\n".join(x[:80] for x in lines)
+    if isinstance(t.get("font"), str) and t["font"]:
+        out["font"] = os.path.basename(t["font"])
+    for k, lo, hi in (("size", 1.0, 30.0), ("outline", 0.0, 25.0), ("box_alpha", 0.0, 1.0),
+                      ("sec", 1.0, 30.0)):
+        try:
+            out[k] = round(min(hi, max(lo, float(t.get(k, out[k])))), 3)
+        except (TypeError, ValueError):
+            pass
+    for k in ("color", "outline_color", "box_color"):
+        if isinstance(t.get(k), str) and _HEX.match(t[k]):
+            out[k] = t[k].lower()
+    for k in ("on", "box"):
+        if k in t:
+            out[k] = bool(t[k])
+    if t.get("pos") in TITLE_POS:
+        out["pos"] = t["pos"]
+    return out
+
+
+# ── captions' look, for every channel (movies/pytv.json "caption_style") ──
+CAPTION_STYLE_DEFAULT = {"color": "#ffffff", "outline_color": "#000000", "outline": 8.0}
+
+
+def normalize_caption_style(c) -> dict:
+    c = c if isinstance(c, dict) else {}
+    out = dict(CAPTION_STYLE_DEFAULT)
+    for k in ("color", "outline_color"):
+        if isinstance(c.get(k), str) and _HEX.match(c[k]):
+            out[k] = c[k].lower()
+    try:
+        out["outline"] = round(min(25.0, max(0.0, float(c.get("outline", out["outline"])))), 2)
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
 def badge_text(badge: dict, label: str, name: str | None = None) -> str:
-    """The badge's words for a channel labelled *label* ("01", or a hidden
-    channel's name); {name} is the channel's own name, else the label."""
+    """The badge's (or title's) words for a channel labelled *label* ("01",
+    or a hidden channel's name); {name} is the channel's own name, else the
+    label."""
     return badge["text"].replace("{n}", label).replace("{name}", name or label)
 
 
@@ -212,6 +285,8 @@ class Channel:
     caption_size: float         = 4.5       # % of the screen height
     badge:        dict          = field(default_factory=lambda: dict(BADGE_DEFAULT))
     badge_font:   Optional[str] = None      # badge font file (movies/fonts/…)
+    title:        dict          = field(default_factory=lambda: dict(TITLE_DEFAULT))
+    title_font:   Optional[str] = None      # title font file (movies/fonts/…)
     name:         Optional[str] = None      # its own name ({name} in the badge)
     transition:   Optional[dict] = None     # its own change-over, else the site's
 
@@ -258,6 +333,11 @@ class ChannelManager:
     def transition(self) -> dict:
         """The site's change-over between channels (movies/pytv.json)."""
         return normalize_transition(self.settings.get("transition"))
+
+    @property
+    def caption_style(self) -> dict:
+        """Captions' colour and outline, the same on every channel."""
+        return normalize_caption_style(self.settings.get("caption_style"))
 
     @property
     def captions_default(self) -> bool:
@@ -321,6 +401,10 @@ class ChannelManager:
         if chan.badge["font"]:
             fp = os.path.join(self.root_dir, "fonts", chan.badge["font"])
             chan.badge_font = fp if os.path.isfile(fp) else None
+        chan.title = normalize_title(st.get("title"))
+        if chan.title["font"]:
+            fp = os.path.join(self.root_dir, "fonts", chan.title["font"])
+            chan.title_font = fp if os.path.isfile(fp) else None
         if isinstance(st.get("name"), str) and st["name"].strip():
             chan.name = st["name"].strip()[:40]
         if isinstance(st.get("transition"), dict):

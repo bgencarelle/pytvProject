@@ -46,6 +46,9 @@
   .tprev .pic { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 700 2.2rem/1 monospace; color: #0f0;
                 background: linear-gradient(135deg, #2a4d6e, #1b2a3a 55%, #4a3a22); }
   .tprev .fxhost { position: absolute; inset: 0; display: none; background: #000; }
+  #bprev.thirds { background-image: linear-gradient(#fff3, #fff3), linear-gradient(#fff3, #fff3), linear-gradient(#fff3, #fff3), linear-gradient(#fff3, #fff3), linear-gradient(135deg, #345, #123) !important;
+                  background-size: 1px 100%, 1px 100%, 100% 1px, 100% 1px, 100% 100% !important;
+                  background-position: 33.33% 0, 66.67% 0, 0 33.33%, 0 66.67%, 0 0 !important; background-repeat: no-repeat !important; }
   .fontrow { display: flex; align-items: center; gap: .8rem; padding: .35rem 0; border-bottom: 1px solid var(--line); }
   .fontrow .sample { flex: 1; font-size: 1.6rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #drop { border: 2px dashed var(--line); border-radius: .5rem; padding: 1rem; text-align: center; margin: .4rem 0; max-width: 40rem; }
@@ -110,6 +113,9 @@
   <h2>Channel change – the site's look</h2>
   <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channels → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
   <div id="sitelook"></div>
+  <h2>Captions – every channel</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channels tab).</p>
+  <div id="capstyle"></div>
   <h2>Fonts</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">Fonts in movies/fonts can be used for badges and captions, in both players. Add .ttf or .otf files here (up to 32 MB each).</p>
   <div id="drop">Drop font files here, or <input type="file" id="fontfile" accept=".ttf,.otf" multiple></div>
@@ -175,6 +181,9 @@ function loadState(st) {
   S.tdef = st.transition_default;
   S.siteLook = { ...(st.site && st.site.transition || st.transition_default) };
   S.screen = { ...(st.site && st.site.screen || { aspect: '4:3', fit: 'contain' }) };
+  S.capStyle = { ...CAP_STYLE_DEFAULT, ...(st.site && st.site.caption_style || {}) };
+  if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
+  if (st.title_pos) TITLE_POS = st.title_pos;
   S.remoteKey = st.site && st.site.remote_key || '';
   S.playerPort = st.player_port || 8080;
   S.stay = !!st.stay;
@@ -187,6 +196,7 @@ function loadState(st) {
     up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true },
     captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null },
     badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
+    title: { ...(cs.title || TITLE_DEFAULT), font: cs.title && cs.title.font ? { folder: cs.title.font } : null },
     name: cs.name || '', transition: cs.transition ? { ...cs.transition } : null };
   for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
   for (const [name, items] of Object.entries(st.hidden || {})) {
@@ -199,7 +209,26 @@ function loadState(st) {
 
 const st_settings = st => st.settings || {};
 // the classic green "CH 01" box; players draw whatever a channel's badge says
-const BADGE_DEFAULT = { text: 'CH {n}', font: null, size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', always: false };
+const BADGE_DEFAULT = { text: 'CH {n}', font: null, size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', always: false, show: true };
+// the channel's title on tuning in (channel_manager.py TITLE_DEFAULT / TITLE_POS, sent by the server)
+let TITLE_DEFAULT = { on: false, text: '{name}', font: null, size: 8, color: '#ffffff', outline: 6, outline_color: '#000000',
+                      box: false, box_color: '#000000', box_alpha: 0.5, pos: 'b3l', sec: 4 };
+let TITLE_POS = { c: [0.5, 0.5, 0.5, 0.5] };
+const TITLE_PLACES = [
+  ['Edges and middle', [['tl', 'top left'], ['tc', 'top middle'], ['tr', 'top right'], ['ml', 'middle left'], ['c', 'centre'],
+                        ['mr', 'middle right'], ['bl', 'bottom left'], ['bc', 'bottom middle'], ['br', 'bottom right']]],
+  ['Rule of thirds – on the lines', [['t3l', 'upper third, left'], ['t3', 'upper third, middle'], ['t3r', 'upper third, right'],
+                                     ['b3l', 'lower third, left'], ['b3', 'lower third, middle'], ['b3r', 'lower third, right']]],
+  ['Rule of thirds – on the points', [['p1', 'upper left point'], ['p2', 'upper right point'], ['p3', 'lower left point'], ['p4', 'lower right point']]],
+];
+const CAP_STYLE_DEFAULT = { color: '#ffffff', outline_color: '#000000', outline: 8 };
+// an outline of pct % of the font size, as the players draw it
+function outlineCss(pct, color) {
+  if (!(pct > 0)) return 'none';
+  const w = pct / 100, out = [];
+  for (let i = 0; i < 16; i++) { const a = i * Math.PI / 8; out.push(`${(Math.cos(a) * w).toFixed(3)}em ${(Math.sin(a) * w).toFixed(3)}em 0 ${color}`); }
+  return out.join(',');
+}
 // ready-made looks (text is kept when one is applied); saved ones are added after
 const BADGE_PRESETS = [
   { name: 'Classic (green box)', style: { ...BADGE_DEFAULT } },
@@ -213,6 +242,7 @@ const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringif
 const settingsOf = k => {
   const st = S.settings[k] || (S.settings[k] = { up_next: true, card: null, captions: { on: true, size: 4.5, font: null } });
   if (!st.badge) st.badge = { ...BADGE_DEFAULT };
+  if (!st.title) st.title = { ...TITLE_DEFAULT };
   return st;
 };
 let FONTS = null;                  // { folder: [{file, name}], other: [{path, name}] }
@@ -267,7 +297,22 @@ function drawPreview() {
   tag.textContent = b.text.split('{n}').join(lbl).split('{name}').join(settingsOf(S.ch).name || lbl);
   tag.style.cssText = `position:absolute;${POS_CSS[b.pos]};white-space:pre;padding:.15em .3em;` +
     `font-size:${b.size * h / 100}px;color:${b.color};background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
-    `font-family:${fam ? `"${fam}",` : ''}"DejaVu Sans Mono",monospace;` + (b.box ? '' : 'text-shadow:0 0 .12em #000,0 0 .12em #000;');
+    `font-family:${fam ? `"${fam}",` : ''}"DejaVu Sans Mono",monospace;` + (b.box ? '' : 'text-shadow:0 0 .12em #000,0 0 .12em #000;') +
+    (b.show === false ? 'display:none;' : '');
+  // the title, as the players place it (its anchor on the spot, kept inside)
+  const ti = settingsOf(S.ch).title, tt = box.children[1], W = box.clientWidth || 320;
+  box.classList.toggle('thirds', !!ti.on);
+  if (!ti.on) { tt.style.display = 'none'; return; }
+  const tfam = previewFont(ti.font);
+  const [fx, fy, ax, ay] = TITLE_POS[ti.pos] || [0.5, 0.5, 0.5, 0.5];
+  tt.textContent = ti.text.split('{n}').join(lbl).split('{name}').join(settingsOf(S.ch).name || lbl);
+  tt.style.cssText = `position:absolute;left:0;top:0;white-space:pre;line-height:1.15;padding:.1em .3em;` +
+    `font-size:${ti.size * h / 100}px;color:${ti.color};text-shadow:${outlineCss(ti.outline, ti.outline_color)};` +
+    `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'};` +
+    `font-family:${tfam ? `"${tfam}",` : ''}"DejaVu Sans",Arial,sans-serif;`;
+  const w = tt.offsetWidth, th = tt.offsetHeight;
+  tt.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
+  tt.style.top = Math.max(0, Math.min(h - th, fy * h - ay * th)) + 'px';
 }
 function badgeEditor(st) {
   const b = st.badge, ch = () => { markDirty(); drawPreview(); };
@@ -285,12 +330,16 @@ function badgeEditor(st) {
     ...(S.presets && S.presets.length ? [el('optgroup', { label: 'Saved' }, ...S.presets.map((p, i) => el('option', { value: BADGE_PRESETS.length + i, textContent: p.name })))] : []));
   const saved = (S.presets || []).map((p, i) => el('span', { className: 'tag', title: 'A saved look' }, p.name + ' ',
     el('a', { textContent: '✕', style: 'cursor:pointer', title: 'Forget this preset', onclick: () => { S.presets.splice(i, 1); markDirty(); render(); } })));
-  const preview = el('div', { id: 'bprev', style: 'position:relative;width:320px;aspect-ratio:16/9;background:linear-gradient(135deg,#345,#123);overflow:hidden;border:1px solid var(--line);flex:none' }, el('span'));
+  const preview = el('div', { id: 'bprev', title: 'Badge and title as they look on a 16:9 screen (lines: the thirds)',
+                              style: 'position:relative;width:320px;aspect-ratio:16/9;background:linear-gradient(135deg,#345,#123);overflow:hidden;border:1px solid var(--line);flex:none' },
+    el('span'), el('span'));
   setTimeout(drawPreview);
   return el('div', { style: 'flex-basis:100%;display:flex;gap:1rem;align-items:flex-start;flex-wrap:wrap;margin-top:.4rem' },
     preview,
     el('div', { style: 'display:flex;flex-direction:column;gap:.35rem;min-width:280px;flex:1' },
       el('strong', { textContent: 'Channel badge – shown when someone tunes in' }),
+      el('label', {}, el('input', { type: 'checkbox', checked: b.show !== false, onchange: e => { b.show = e.target.checked; ch(); } }),
+        ' show the badge (off: only the title below, if it is on)'),
       el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' }, presetSel,
         el('button', { textContent: 'save this look as a preset', onclick: () => {
           const name = (prompt('Name for this badge look:') || '').trim(); if (!name) return;
@@ -309,6 +358,55 @@ function badgeEditor(st) {
         el('button', { textContent: 'same badge style on all channels', title: 'Copy font, size, colours, box and place to every channel – each keeps its own text',
                        onclick: () => { for (const k of keys()) if (k !== S.ch) settingsOf(k).badge = { ...b, text: settingsOf(k).badge.text }; markDirty(); status('Badge style copied to every channel (texts kept).'); } }), ' ',
         el('button', { textContent: 'classic badge', title: 'Back to the green “CH 01” box', onclick: () => { st.badge = { ...BADGE_DEFAULT }; markDirty(); render(); } }))));
+}
+
+// ── the channel's title on tuning in (drawn in the badge's preview) ─────
+function titleEditor(st) {
+  const t = st.title, ch = () => { markDirty(); drawPreview(); };
+  const num = (k, min, max, step, w) => el('input', { type: 'number', min, max, step, value: t[k], style: `width:${w}`,
+    oninput: e => { const v = Number(e.target.value); t[k] = Number.isFinite(v) && e.target.value !== '' ? v : TITLE_DEFAULT[k]; ch(); } });
+  const pos = el('select', { onchange: e => { t.pos = e.target.value; ch(); } },
+    ...TITLE_PLACES.map(([g, opts]) => el('optgroup', { label: g }, ...opts.map(([v, x]) => el('option', { value: v, textContent: x })))));
+  pos.value = t.pos;
+  const rows = [
+    el('label', {}, 'Text ', el('textarea', { value: t.text, rows: 2, maxLength: 240, style: 'width:18em;vertical-align:top', placeholder: '{name}',
+      oninput: e => { t.text = e.target.value || '{name}'; ch(); } }),
+      el('span', { className: 'muted', textContent: ' {n} = number, {name} = name; up to 3 lines' })),
+    el('label', {}, 'Place ', pos, ' for ', num('sec', 1, 30, 0.5, '4em'), ' s (fades in and out)'),
+    el('label', {}, 'Font ', fontSelect(t, drawPreview), ' size ', num('size', 1, 30, 0.5, '4.5em'), ' % of screen height'),
+    el('label', {}, 'Colour ', el('input', { type: 'color', value: t.color, oninput: e => { t.color = e.target.value; ch(); } }),
+      ' outline ', el('input', { type: 'color', value: t.outline_color, oninput: e => { t.outline_color = e.target.value; ch(); } }),
+      ' thickness ', el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: t.outline, oninput: e => { t.outline = Number(e.target.value); ch(); } })),
+    el('label', {}, el('input', { type: 'checkbox', checked: t.box, onchange: e => { t.box = e.target.checked; ch(); } }), ' box behind it ',
+      el('input', { type: 'color', value: t.box_color, oninput: e => { t.box_color = e.target.value; ch(); } }),
+      ' opacity ', el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: t.box_alpha, oninput: e => { t.box_alpha = Number(e.target.value); ch(); } })),
+    el('div', {},
+      el('button', { textContent: 'same title style on all channels', title: 'Copy place, font, size, colours, outline, box and time to every channel – each keeps its own text and on/off',
+                     onclick: () => { for (const k of keys()) if (k !== S.ch) { const d = settingsOf(k).title; settingsOf(k).title = { ...t, text: d.text, on: d.on }; } markDirty(); status('Title style copied to every channel (texts kept).'); } }), ' ',
+      el('button', { textContent: 'title on for all channels', onclick: () => { for (const k of keys()) settingsOf(k).title.on = true; markDirty(); render(); status('Every channel shows its title when tuned to.'); } })),
+  ];
+  return el('div', { style: 'flex-basis:100%;display:flex;flex-direction:column;gap:.35rem;margin-top:.6rem' },
+    el('label', {}, el('input', { type: 'checkbox', checked: t.on, onchange: e => { t.on = e.target.checked; markDirty(); render(); } }),
+      el('strong', { textContent: ' Title – shown for a few seconds when someone tunes in' }),
+      el('span', { className: 'muted', textContent: ' (instead of the badge, or as well)' })),
+    ...(t.on ? rows : []));
+}
+
+// ── captions: colour and outline for every channel (Look & fonts tab) ───
+function renderCapStyle() {
+  const c = S.capStyle, sample = el('div', { textContent: 'This is how the captions look.\nA second line, for good measure.' });
+  const paint = () => { sample.style.cssText = `font:600 1.6rem "DejaVu Sans",Arial,sans-serif;white-space:pre;text-align:center;color:${c.color};text-shadow:${outlineCss(c.outline, c.outline_color)};`; };
+  const ch = () => { markDirty(); paint(); val.textContent = c.outline ? c.outline + ' %' : 'none'; };
+  const val = el('span', { className: 'muted' });
+  paint(); val.textContent = c.outline ? c.outline + ' %' : 'none';
+  $('capstyle').replaceChildren(el('div', { style: 'display:flex;gap:1rem;align-items:center;flex-wrap:wrap' },
+    el('div', { style: 'padding:1rem 1.4rem;background:linear-gradient(135deg,#8a9,#345 45%,#dde 100%);border:1px solid var(--line)' }, sample),
+    el('div', { style: 'display:flex;flex-direction:column;gap:.4rem' },
+      el('label', {}, 'Text colour ', el('input', { type: 'color', value: c.color, oninput: e => { c.color = e.target.value; ch(); } })),
+      el('label', {}, 'Outline colour ', el('input', { type: 'color', value: c.outline_color, oninput: e => { c.outline_color = e.target.value; ch(); } })),
+      el('label', { title: 'How heavy the outline is, in % of the letters\' size (0: none)' }, 'Outline thickness ',
+        el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: c.outline, oninput: e => { c.outline = Number(e.target.value); ch(); } }), ' ', val),
+      el('button', { textContent: 'classic (white, black outline)', onclick: () => { Object.assign(c, CAP_STYLE_DEFAULT); markDirty(); renderCapStyle(); } }))));
 }
 
 // ── channel change: look and sound (web/static.js draws it, here and in the player) ──
@@ -406,6 +504,7 @@ function fontUsers(file) {
     const st = settingsOf(k);
     if (st.captions.font && st.captions.font.folder === file) out.push(`${label(k)} captions`);
     if (st.badge.font && st.badge.font.folder === file) out.push(`${label(k)} badge`);
+    if (st.title && st.title.font && st.title.font.folder === file) out.push(`${label(k)} title`);
   }
   for (const p of S.presets || []) if (p.style.font && p.style.font.folder === file) out.push(`preset “${p.name}”`);
   return out;
@@ -462,6 +561,7 @@ function renderRemote() {
 }
 function renderLook() {
   renderScreen();
+  renderCapStyle();
   renderRemote();
   $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
@@ -498,6 +598,7 @@ async function removeFont(file, users) {
       const st = settingsOf(k);
       if (st.captions.font && st.captions.font.folder === file) st.captions.font = null;
       if (st.badge.font && st.badge.font.folder === file) st.badge.font = null;
+      if (st.title && st.title.font && st.title.font.folder === file) st.title.font = null;
     }
     for (const p of S.presets || []) if (p.style.font && p.style.font.folder === file) p.style.font = null;
     if (users.length) markDirty();
@@ -703,6 +804,7 @@ function renderGroups() {
       applyPreset,
       el('span', { className: 'muted', textContent: from === null ? '' : ` or copy from channel ${from}:` }),
       copy('badge look', (d, s) => { d.badge = { ...styleOf(s.badge), text: d.badge.text }; }),
+      copy('title look', (d, s) => { d.title = { ...s.title, text: d.title.text }; }),
       copy('captions', (d, s) => { d.captions = { ...s.captions }; }),
       copy('card', (d, s) => { d.card = !s.card ? null : s.card.src ? { ...s.card, keep: false } : d.card; }),
       copy('“coming up next”', (d, s) => { d.up_next = s.up_next; }),
@@ -759,6 +861,7 @@ function renderChannels() {
         for (const k of keys()) settingsOf(k).captions = { ...st.captions };
         markDirty(); status('Caption settings copied to every channel.'); } })),
     badgeEditor(st),
+    titleEditor(st),
     el('div', { style: 'flex-basis:100%;margin-top:.6rem' },
       el('label', { title: 'What a viewer sees and hears while this channel loads' },
         el('strong', { textContent: 'Tuning to this channel: ' }),
@@ -940,14 +1043,14 @@ function planBody() {
     const st = settingsOf(k);
     settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
                     captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
-                    badge: st.badge, name: (st.name || '').trim(), transition: st.transition };
+                    badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition };
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
     } else channels[k] = S.plan[k].map(entry);
   }
   return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, caption_style: S.capStyle,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }

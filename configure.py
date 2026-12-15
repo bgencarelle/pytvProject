@@ -93,6 +93,7 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              code_changed, code_files,
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS,
                              TRANSITION_DEFAULT, normalize_transition,
+                             TITLE_DEFAULT, TITLE_POS, normalize_title, normalize_caption_style,
                              normalize_screen)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
@@ -323,6 +324,7 @@ def state(lib: Library) -> dict:
                    for name, d in sorted(lib.hidden_dirs().items())},
         "site": _site(lib),
         "transition_default": TRANSITION_DEFAULT,
+        "title_default": TITLE_DEFAULT, "title_pos": TITLE_POS,
         "stay": lib.stay,
         "player_port": int(getattr(config, "WEB_PORT", 8080)),
         "settings": {**{str(ch): _settings(lib, d)
@@ -351,6 +353,7 @@ def _site(lib: Library) -> dict:
     st.setdefault("pause_cards", bool(getattr(config, "PAUSE_CARDS", True)))
     st["transition"] = normalize_transition(st.get("transition"))
     st["screen"] = normalize_screen(st.get("screen"))
+    st["caption_style"] = normalize_caption_style(st.get("caption_style"))
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -380,6 +383,8 @@ def _write_site(lib: Library, new: dict) -> None:
         st["transition"] = normalize_transition(new["transition"])
     if isinstance(new.get("screen"), dict):            # shape of the picture
         st["screen"] = normalize_screen(new["screen"])
+    if isinstance(new.get("caption_style"), dict):     # captions' colour, outline
+        st["caption_style"] = normalize_caption_style(new["caption_style"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off
         rk = new["remote_key"].strip()
         st["remote_key"] = rk if _REMOTE_KEY.match(rk) else ""
@@ -431,12 +436,15 @@ def _settings(lib: Library, d: str) -> dict:
     badge = normalize_badge(st.get("badge"))
     if badge["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, badge["font"])):
         badge["font"] = None
+    title = normalize_title(st.get("title"))
+    if title["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, title["font"])):
+        title["font"] = None
     name = st.get("name").strip()[:40] if isinstance(st.get("name"), str) else ""
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
     return {"up_next": bool(st.get("up_next", True)), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
-            "badge": badge, "name": name, "transition": trans}
+            "badge": badge, "title": title, "name": name, "transition": trans}
 
 
 def _font_choice(lib: Library, font) -> str | None:
@@ -459,6 +467,15 @@ def _badge_settings(lib: Library, b) -> dict:
     font = _font_choice(lib, b.get("font"))
     full = normalize_badge({**b, "font": font})
     return {k: v for k, v in full.items() if v != BADGE_DEFAULT[k]}
+
+
+def _title_settings(lib: Library, t) -> dict:
+    """Title part of channel.json: only what differs from the default."""
+    if not isinstance(t, dict):
+        return {}
+    font = _font_choice(lib, t.get("font"))
+    full = normalize_title({**t, "font": font})
+    return {k: v for k, v in full.items() if v != TITLE_DEFAULT[k]}
 
 
 def _caption_settings(lib: Library, cap: dict) -> dict:
@@ -509,10 +526,11 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     up_next = bool(st.get("up_next", True))
     cap = _caption_settings(lib, st.get("captions") or {})
     badge = _badge_settings(lib, st.get("badge"))
+    title = _title_settings(lib, st.get("title"))
     chname = str(st.get("name") or "").replace("\n", " ").strip()[:40]
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
     sf = os.path.join(d, SETTINGS_FILE)
-    if up_next and not name and not cap and not badge and not chname and not trans:
+    if up_next and not name and not cap and not badge and not title and not chname and not trans:
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -523,6 +541,8 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["captions"] = cap
     if badge:
         data["badge"] = badge
+    if title:
+        data["title"] = title
     if chname:
         data["name"] = chname
     if trans:

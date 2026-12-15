@@ -51,6 +51,13 @@ video.on { visibility: visible; }
   font-size: calc(var(--h) * 6.6); padding: 0.15em 0.3em; background: rgba(0,0,0,.7);
 }
 #badge.on { display: block; }
+/* the channel's title on tuning in (player.js places it and fades it) */
+#title {
+  position: absolute; display: none; white-space: pre; line-height: 1.15;
+  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif; padding: 0.1em 0.3em;
+  max-width: 90%; overflow: hidden;
+}
+#title.on { display: block; }
 
 #info {
   position: absolute; top: 10px; left: 10px; margin: 0; display: none;
