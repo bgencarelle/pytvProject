@@ -408,8 +408,12 @@ quality (see *Lighter copies*), `?debug` sync diagnostics,
 clips they already have.
 `?remote=<name>` names the screen for remote controls (see *Remotes*).
 
-On phones and tablets: swipe left (or up) for the next channel, right (or
-down) for the previous one; tap to show the channel badge.
+Tap or click the right side of the screen (its outer 30 %) for the next
+channel, the left side for the previous one, the middle to show the channel
+badge; a moving mouse shows the arrow of the side it is over.  On phones and
+tablets a swipe works too: left (or up) for the next channel, right (or
+down) for the previous one.  The first tap, the one that turns the sound
+on, only does that.
 
 ### Remotes: TV remotes, HDMI-CEC, IR on a Raspberry Pi
 

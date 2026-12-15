@@ -768,22 +768,52 @@ document.addEventListener('keydown', (e) => {
   if (/^[0-9]$/.test(e.key) && !S.debug) { typeDigit(e.key); e.preventDefault(); }
 });
 
-// touch: swipe to change channel (left or up: next), tap to see which it is
+// touch and mouse: tap or click the right side for the next channel, the
+// left side for the one before, the middle to see which it is; on a touch
+// screen a swipe changes channel too (left or up: next).  The tap that
+// turns the sound on only does that.
 let touch0 = null;
+const SIDE = 0.3;                                    // each side: 30 % of the width
+const sideOf = (x) => x < innerWidth * SIDE ? -1 : x > innerWidth * (1 - SIDE) ? 1 : 0;
+function sideTap(x) {
+  const side = sideOf(x);
+  if (!side) { act(BADGE); return; }
+  act(side > 0 ? NEXT : PREV);
+  const el = $(side > 0 ? 'edgeR' : 'edgeL');       // a flash of the arrow
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
 addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'mouse') return;
-  touch0 = { x: e.clientX, y: e.clientY, t: performance.now() };
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  touch0 = { x: e.clientX, y: e.clientY, t: performance.now(), mouse: e.pointerType === 'mouse',
+             wasMuted: S.muted, wasStarted: S.started };
 });
 addEventListener('pointerup', (e) => {
   if (!touch0 || !S.started) { touch0 = null; return; }
   const dx = e.clientX - touch0.x, dy = e.clientY - touch0.y, dt = performance.now() - touch0.t;
+  const { mouse, wasMuted, wasStarted } = touch0;
   touch0 = null;
   const far = Math.max(40, Math.min(innerWidth, innerHeight) * 0.08);
-  if (dt < 900 && Math.abs(dx) > far && Math.abs(dx) > Math.abs(dy) * 1.5) act(dx < 0 ? NEXT : PREV);
-  else if (dt < 900 && Math.abs(dy) > far && Math.abs(dy) > Math.abs(dx) * 1.5) act(dy < 0 ? NEXT : PREV);
-  else if (dt < 400 && Math.abs(dx) < 15 && Math.abs(dy) < 15) act(BADGE);
+  if (!mouse && dt < 900 && Math.abs(dx) > far && Math.abs(dx) > Math.abs(dy) * 1.5) act(dx < 0 ? NEXT : PREV);
+  else if (!mouse && dt < 900 && Math.abs(dy) > far && Math.abs(dy) > Math.abs(dx) * 1.5) act(dy < 0 ? NEXT : PREV);
+  else if (dt < (mouse ? 1500 : 400) && Math.abs(dx) < 15 && Math.abs(dy) < 15) {
+    if (!wasStarted) { /* this tap started the player */ }
+    else if (wasMuted && !S.muted) act(BADGE);         // this tap turned the sound on
+    else sideTap(e.clientX);
+  }
 });
 addEventListener('pointercancel', () => { touch0 = null; });
+// a mouse shows its pointer, and the arrow of the side it is over, while it moves
+let mouseIdle = 0;
+addEventListener('pointermove', (e) => {
+  if (e.pointerType !== 'mouse' || !S.started) return;
+  const side = sideOf(e.clientX);
+  document.body.classList.add('mouse');
+  document.body.classList.toggle('overL', side < 0);
+  document.body.classList.toggle('overR', side > 0);
+  clearTimeout(mouseIdle);
+  mouseIdle = setTimeout(() => document.body.classList.remove('mouse', 'overL', 'overR'), 2500);
+});
+document.documentElement.addEventListener('pointerleave', () => document.body.classList.remove('overL', 'overR'));
 
 // headphone, Bluetooth-remote and lock-screen buttons: next / previous
 function mediaButtons() {

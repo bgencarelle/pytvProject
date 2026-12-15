@@ -147,6 +147,19 @@ video.on { visibility: visible; }
 #sound.on { display: block; }
 @keyframes pytv-wait { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 
+/* the sides: tap or click for the channel before (left) or next (right) */
+body.mouse { cursor: pointer; }
+.edge {
+  position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; opacity: 0;
+  font: bold calc(var(--h) * 14) / 1 "DejaVu Sans", Arial, sans-serif; color: #fff;
+  text-shadow: 0 0 .1em #000, 0 0 .2em #000; transition: opacity .25s;
+}
+#edgeL { left: calc(var(--h) * 2); }
+#edgeR { right: calc(var(--h) * 2); }
+body.overL #edgeL, body.overR #edgeR { opacity: .55; }
+.edge.flash { animation: pytv-edge .6s ease-out; }
+@keyframes pytv-edge { 0% { opacity: .9; } 100% { opacity: 0; } }
+
 #start {
   display: none; align-items: center; justify-content: center;
   text-align: center; font-size: calc(var(--h) * 8); background: #000; cursor: pointer;
