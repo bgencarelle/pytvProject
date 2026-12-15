@@ -46,6 +46,11 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #                                             a title shown when someone
 #                                             tunes in (see TITLE_DEFAULT)
 #   {"name": "Questions"}     the channel's name ({name} in its badge)
+#   {"meta": {"names": {"haru": "Haru Tanaka"}, "markers": {"1": "…"},
+#             "videos": {"01_haru_H264_Marker 1.mov": "{person}\nown words"}}}
+#                             its metadata block: names and phrases (over
+#                             the site's), each video's own line under the
+#                             title (see normalize_meta)
 #   {"transition": {...}}     its own change-over (see TRANSITION_DEFAULT);
 #                             without it, the site's (movies/pytv.json)
 SETTINGS_FILE = "channel.json"
@@ -180,10 +185,43 @@ def normalize_file_text(d) -> dict:
     return out
 
 
-def under_text(template: str, fp: str, table: dict) -> str:
-    """A title's "under" line for video *fp*: lines whose words are all
-    missing are left out (no phrase for a marker: no phrase line)."""
-    if not template or fp == PAUSE_SENTINEL:
+def video_key(fp: str) -> str:
+    """A video's name in a channel's metadata: its own file name (the
+    original's, not a link's), the same wherever its folder is linked from."""
+    return os.path.basename(os.path.realpath(fp))
+
+
+def normalize_meta(d) -> dict:
+    """A channel's metadata block (channel.json "meta"): its own names and
+    phrases (over the site's), and each video's own line ("" = from the
+    file name), by video_key."""
+    d = d if isinstance(d, dict) else {}
+    out = normalize_file_text(d)
+    vids = d.get("videos") if isinstance(d.get("videos"), dict) else {}
+    out["videos"] = {}
+    for k, v in list(vids.items())[:20000]:
+        k = os.path.basename(str(k))
+        if k and len(k) <= 255 and isinstance(v, str) and v.strip():
+            out["videos"][k] = "\n".join(" ".join(x.split())[:200]
+                                         for x in v.replace("\r", "").split("\n")[:3]).strip()
+    return out
+
+
+def meta_table(site: dict, meta: dict) -> dict:
+    """The names and phrases a channel uses: its own, then the site's."""
+    return {"names": {**site.get("names", {}), **meta.get("names", {})},
+            "markers": {**site.get("markers", {}), **meta.get("markers", {})}}
+
+
+def under_text(template: str, fp: str, table: dict, videos: dict | None = None) -> str:
+    """A title's "under" line for video *fp* – the video's own line if the
+    channel's metadata has one, else *template*; {person} etc. work in
+    both.  Lines whose words are all missing are left out (no phrase for a
+    marker: no phrase line)."""
+    if fp == PAUSE_SENTINEL:
+        return ""
+    template = (videos or {}).get(video_key(fp)) or template
+    if not template:
         return ""
     w = file_words(fp, table["names"])
     vals = {"who": w["who"], "marker": w["marker"],
@@ -232,12 +270,13 @@ def normalize_guide(g) -> dict:
     return out
 
 
-def listing_text(template: str, fp: str, table: dict) -> str:
-    """A video's words in the guide: its line from *template*, else its
-    file name made readable ("01_haru_H264_Marker 1" → "01 haru H264 Marker 1")."""
+def listing_text(template: str, fp: str, table: dict, videos: dict | None = None) -> str:
+    """A video's words in the guide: its own line (the channel's metadata),
+    else its line from *template*, else its file name made readable
+    ("01_haru_H264_Marker 1" → "01 haru H264 Marker 1")."""
     if fp == PAUSE_SENTINEL:
         return ""
-    text = under_text(template, fp, table)
+    text = under_text(template, fp, table, videos)
     if text:
         return text
     stem = os.path.splitext(os.path.basename(os.path.realpath(fp)))[0]
@@ -407,6 +446,7 @@ class Channel:
     name:         Optional[str] = None      # its own name ({name} in the badge)
     under:        List[str]     = field(default_factory=list)  # per file: its title's line under
     listing:      List[str]     = field(default_factory=list)  # per file: its words in the guide
+    meta:         dict          = field(default_factory=dict)  # its metadata block (normalize_meta)
     transition:   Optional[dict] = None     # its own change-over, else the site's
 
     dir:          Optional[str] = None      # the channel folder
@@ -536,11 +576,14 @@ class ChannelManager:
             chan.name = st["name"].strip()[:40]
         if isinstance(st.get("transition"), dict):
             chan.transition = normalize_transition(st["transition"])
-        table = getattr(self, "file_text", None) or normalize_file_text(None)
-        chan.under = [under_text(chan.title["under"], fp, table) for fp in chan.files]
+        chan.meta = normalize_meta(st.get("meta"))
+        table = meta_table(getattr(self, "file_text", None) or {}, chan.meta)
+        chan.under = [under_text(chan.title["under"], fp, table, chan.meta["videos"])
+                      for fp in chan.files]
         guide = getattr(self, "guide", None) or GUIDE_DEFAULT
         if guide["on"]:
-            chan.listing = [listing_text(guide["text"], fp, table) for fp in chan.files]
+            chan.listing = [listing_text(guide["text"], fp, table, chan.meta["videos"])
+                            for fp in chan.files]
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:

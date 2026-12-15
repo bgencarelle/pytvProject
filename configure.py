@@ -95,10 +95,12 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              TRANSITION_DEFAULT, normalize_transition,
                              TITLE_DEFAULT, TITLE_POS, normalize_title, normalize_caption_style,
                              normalize_screen, file_words, normalize_file_text,
-                             FILE_TEXT_HELP, normalize_guide, GUIDE_SPANS)
+                             FILE_TEXT_HELP, normalize_guide, GUIDE_SPANS,
+                             normalize_meta, meta_table, video_key)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
-from ordering import channel_videos, copies, natural_key, natural_sorted  # noqa: E402
+from ordering import (channel_videos, copies, copy_srt, natural_key,  # noqa: E402
+                      natural_sorted)
 
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 VIDEO_RE = re.compile(r"\.(mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
@@ -317,22 +319,28 @@ def _items(lib: Library, d: str) -> list[dict]:
 
 def _file_words(lib: Library) -> dict:
     """The names and marker numbers in the channels' file names (for the
-    names-and-phrases table), and each channel's first video's (its preview)."""
-    names = normalize_file_text(_site(lib).get("file_text"))["names"]
+    names-and-phrases tables), and every channel's videos with theirs (its
+    metadata block and preview)."""
+    site = normalize_file_text(_site(lib).get("file_text"))
     who: dict[str, str] = {}
     markers: set[str] = set()
-    first = {}
+    chans = {}
     dirs = {**{str(k): d for k, d in lib.chan_dirs().items()},
             **{"~" + k: d for k, d in lib.hidden_dirs().items()}}
     for key, d in dirs.items():
+        meta = _settings(lib, d)["meta"]
+        names = meta_table(site, meta)["names"]
+        out = chans.setdefault(key, [])
         for rel in channel_videos(d, lib.movies):
-            w = file_words(os.path.join(d, rel), names)
-            first.setdefault(key, {**w, "file": os.path.basename(os.path.realpath(os.path.join(d, rel)))})
+            fp = os.path.join(d, rel)
+            w = file_words(fp, names)
+            if len(out) < 5000:
+                out.append({**w, "file": video_key(fp)})
             if w["who"]:
                 who.setdefault(w["who"].lower(), w["who"])
             if w["marker"]:
                 markers.add(w["marker"])
-    return {"channels": first, "who": natural_sorted(who.values()),
+    return {"channels": chans, "who": natural_sorted(who.values()),
             "markers": sorted(markers, key=int), "help": FILE_TEXT_HELP}
 
 
@@ -348,12 +356,14 @@ def state(lib: Library) -> dict:
                      if (items := _items(lib, d))},
         "hidden": {name: _items(lib, d)
                    for name, d in sorted(lib.hidden_dirs().items())},
-        "site": _site(lib),
+        "site": (site := _site(lib)),
+        "channel_presets": _page_presets(lib, site),
         "renders": renders(lib),          # copies there are, for "best picture"
         "transition_default": TRANSITION_DEFAULT,
         "title_default": TITLE_DEFAULT, "title_pos": TITLE_POS,
         "stay": lib.stay,
         "player_port": int(getattr(config, "WEB_PORT", 8080)),
+        "copies_only": sum(1 for r in copies(lib.movies).gone if lib.allowed(r)),
         "settings": {**{str(ch): _settings(lib, d)
                         for ch, d in lib.chan_dirs().items()},
                      **{"~" + name: _settings(lib, d)
@@ -386,6 +396,21 @@ def renders(lib: Library) -> dict:
             "with_copies": len(cp.entry), "originals_gone": len(cp.gone)}
 
 
+def _meta_presets(ps) -> list:
+    """Saved metadata blocks (names and phrases) to apply to channels."""
+    out = []
+    for p in (ps if isinstance(ps, list) else [])[:50]:
+        if isinstance(p, dict) and str(p.get("name", "")).strip():
+            m = normalize_file_text(p)
+            out.append({"name": str(p["name"]).strip()[:40], **m})
+    return out
+
+
+def _title_look(t: dict) -> dict:
+    """A title's look for a preset: without its own words and on/off."""
+    return {k: v for k, v in t.items() if k not in ("text", "on", "under")}
+
+
 def _site(lib: Library) -> dict:
     """Site-wide settings, movies/pytv.json."""
     try:
@@ -402,6 +427,7 @@ def _site(lib: Library) -> dict:
     st["max_quality"] = normalize_max_quality(st.get("max_quality"))
     st["file_text"] = normalize_file_text(st.get("file_text"))
     st["guide"] = normalize_guide(st.get("guide"))
+    st["meta_presets"] = _meta_presets(st.get("meta_presets"))
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -415,11 +441,60 @@ def _site(lib: Library) -> dict:
          "members": [m for m in g.get("members", []) if isinstance(m, str) and _GROUP_KEY.match(m)]}
         for g in (groups if isinstance(groups, list) else [])
         if isinstance(g, dict) and isinstance(g.get("name"), str)]
-    for p in st["badge_presets"]:           # font gone from movies/fonts: default
+    presets = st.get("title_presets")
+    st["title_presets"] = [
+        {"name": str(p["name"])[:40], "style": _title_look(normalize_title(p.get("style")))}
+        for p in (presets if isinstance(presets, list) else [])
+        if isinstance(p, dict) and isinstance(p.get("name"), str)]
+    for p in st["badge_presets"] + st["title_presets"]:   # font gone from movies/fonts: default
         f = p["style"]["font"]
         if f and not os.path.isfile(os.path.join(lib.fonts_dir, f)):
             p["style"]["font"] = None
+    presets = st.get("channel_presets")
+    st["channel_presets"] = [
+        {"name": str(p["name"])[:40], "settings": _stored_preset(lib, p.get("settings"))}
+        for p in (presets if isinstance(presets, list) else [])
+        if isinstance(p, dict) and isinstance(p.get("name"), str)]
     return st
+
+
+def _stored_preset(lib: Library, s) -> dict:
+    """A channel preset as kept in pytv.json: everything a channel has but
+    its videos and its name.  Fonts or a card image that are gone fall
+    back to the default."""
+    s = s if isinstance(s, dict) else {}
+    font = lambda f: f if isinstance(f, str) and os.path.isfile(  # noqa: E731
+        os.path.join(lib.fonts_dir, os.path.basename(f))) else None
+    cap = s.get("captions") if isinstance(s.get("captions"), dict) else {}
+    try:
+        size = round(min(20.0, max(1.0, float(cap.get("size", captions.DEFAULT_SIZE)))), 2)
+    except (TypeError, ValueError):
+        size = captions.DEFAULT_SIZE
+    badge = normalize_badge(s.get("badge"))
+    badge["font"] = font(badge["font"])
+    title = normalize_title(s.get("title"))
+    title["font"] = font(title["font"])
+    card = s.get("card")
+    card = card if isinstance(card, str) and CARD_RE.search(card) and os.path.isfile(card) else None
+    return {"up_next": bool(s.get("up_next", True)), "card": card,
+            "captions": {"on": bool(cap.get("on", True)), "size": size,
+                         "font": font(cap.get("font"))},
+            "badge": badge, "title": title,
+            "meta": normalize_file_text(s.get("meta")),  # its names, phrases
+            "transition": normalize_transition(s["transition"])
+            if isinstance(s.get("transition"), dict) else None}
+
+
+def _page_presets(lib: Library, site: dict) -> list:
+    """Channel presets for the page: the card as the page shows a card."""
+    out = []
+    for p in site["channel_presets"]:
+        s = dict(p["settings"])
+        real = s["card"]
+        s["card"] = {"name": os.path.basename(real), "real": real,
+                     "src": lib.locate(real)} if real and lib.locate(real) else None
+        out.append({"name": p["name"], "settings": s})
+    return out
 
 
 def _write_site(lib: Library, new: dict) -> None:
@@ -439,6 +514,8 @@ def _write_site(lib: Library, new: dict) -> None:
         st["file_text"] = normalize_file_text(new["file_text"])
     if isinstance(new.get("guide"), dict):             # the guide channel
         st["guide"] = normalize_guide(new["guide"])
+    if isinstance(new.get("meta_presets"), list):      # saved metadata blocks
+        st["meta_presets"] = _meta_presets(new["meta_presets"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off
         rk = new["remote_key"].strip()
         st["remote_key"] = rk if _REMOTE_KEY.match(rk) else ""
@@ -452,6 +529,35 @@ def _write_site(lib: Library, new: dict) -> None:
             style.pop("text", None)
             out.append({"name": str(p["name"]).strip()[:40], "style": style})
         st["badge_presets"] = out
+    if isinstance(new.get("channel_presets"), list):   # whole channels' looks
+        out = []
+        for p in new["channel_presets"][:30]:
+            if not (isinstance(p, dict) and str(p.get("name", "")).strip()):
+                continue
+            s = p.get("settings") if isinstance(p.get("settings"), dict) else {}
+            card = s.get("card")
+            real = None
+            if isinstance(card, dict) and "root" in card:
+                real = lib.resolve(int(card["root"]), str(card["rel"]))
+            cap = s.get("captions") if isinstance(s.get("captions"), dict) else {}
+            b = s.get("badge") if isinstance(s.get("badge"), dict) else {}
+            t = s.get("title") if isinstance(s.get("title"), dict) else {}
+            out.append({"name": str(p["name"]).strip()[:40], "settings": _stored_preset(lib, {
+                "up_next": s.get("up_next", True), "card": real,
+                "captions": {**cap, "font": _font_choice(lib, cap.get("font"))},
+                "badge": {**b, "font": _font_choice(lib, b.get("font"))},
+                "title": {**t, "font": _font_choice(lib, t.get("font"))},
+                "transition": s.get("transition"), "meta": s.get("meta")})})
+        st["channel_presets"] = out
+    if isinstance(new.get("title_presets"), list):     # your saved title looks
+        out = []
+        for p in new["title_presets"][:30]:
+            if not (isinstance(p, dict) and str(p.get("name", "")).strip()):
+                continue
+            style = p.get("style") if isinstance(p.get("style"), dict) else {}
+            style = normalize_title({**style, "font": _font_choice(lib, style.get("font"))})
+            out.append({"name": str(p["name"]).strip()[:40], "style": _title_look(style)})
+        st["title_presets"] = out
     if isinstance(new.get("groups"), list):            # your channel groups
         st["groups"] = [
             {"name": str(g["name"]).strip()[:40],
@@ -498,7 +604,8 @@ def _settings(lib: Library, d: str) -> dict:
     return {"up_next": bool(st.get("up_next", True)), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
-            "badge": badge, "title": title, "name": name, "transition": trans}
+            "badge": badge, "title": title, "name": name, "transition": trans,
+            "meta": normalize_meta(st.get("meta"))}
 
 
 def _font_choice(lib: Library, font) -> str | None:
@@ -583,8 +690,10 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     title = _title_settings(lib, st.get("title"))
     chname = str(st.get("name") or "").replace("\n", " ").strip()[:40]
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
+    meta = normalize_meta(st.get("meta"))
+    meta = {k: v for k, v in meta.items() if v}          # only what it has
     sf = os.path.join(d, SETTINGS_FILE)
-    if up_next and not name and not cap and not badge and not title and not chname and not trans:
+    if up_next and not name and not cap and not badge and not title and not chname and not trans and not meta:
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -601,6 +710,8 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["name"] = chname
     if trans:
         data["transition"] = trans
+    if meta:
+        data["meta"] = meta
     with open(sf, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
@@ -609,6 +720,50 @@ def _video_info(name: str, real: str) -> dict:
     return {"name": name, "real": real, "size": os.path.getsize(real),
             "faststart": is_faststart(real),
             "subs": captions.find_srt(real) is not None}
+
+
+# ── deleted originals that live on as copies (utilities/web_copies.py) ─────
+# They stay where they were, for the page: listed in their old folder
+# (a folder whose videos were all deleted too), found by Find, offered by
+# "copies only" – and they can be put in channels again (the link points at
+# the original's place; the players play the copy).
+def _gone_info(lib: Library, real: str) -> dict:
+    cp = copies(lib.movies)
+    have = cp.files.get(real) or []
+    return {"name": os.path.basename(real), "real": real,
+            "size": os.path.getsize(have[0]) if have else 0,
+            "faststart": True, "copy": True,
+            "subs": copy_srt(real, lib.movies) is not None}
+
+
+def _is_gone(lib: Library, real: str) -> bool:
+    """A deleted original with copies, or a deleted folder that held some."""
+    cp = copies(lib.movies)
+    return real in cp.gone or real in cp.kids and not os.path.exists(real)
+
+
+def gone_list(lib: Library) -> dict:
+    """Every deleted original that has copies, as Find results, from the
+    narrowest library folder that holds them all."""
+    cp = copies(lib.movies)
+    reals = sorted(r for r in cp.gone if lib.allowed(r))
+    if not reals:
+        return {"root": 0, "path": "", "q": "copies only", "videos": [],
+                "images": [], "more": False, "gone": True}
+    top = os.path.dirname(os.path.commonpath(reals)) if len(reals) == 1 \
+        else os.path.commonpath(reals)
+    while not os.path.isdir(top) and os.path.dirname(top) != top:
+        top = os.path.dirname(top)
+    loc = lib.locate(top) or {"root": 0, "rel": ""}
+    root, base = loc["root"], "" if loc["rel"] == "." else loc["rel"]
+    found = []
+    for r in reals:
+        where = os.path.relpath(os.path.dirname(r), top)
+        found.append({**_gone_info(lib, r), "folder": "" if where == "." else where,
+                      "rel": "/".join(p for p in (base, os.path.relpath(r, top)) if p)})
+    found.sort(key=lambda v: (natural_key(v["name"]), natural_key(v["folder"])))
+    return {"root": root, "path": base, "q": "copies only", "videos": found,
+            "images": [], "more": False, "gone": True}
 
 
 FIND_MAX = 2000                     # results; a whole disk can hold many more
@@ -715,6 +870,12 @@ def find(lib: Library, root: int, rel: str, q: str) -> dict:
                 else:      # images, for pause cards
                     imgs.append({"name": ent.name, "real": real, "folder": where,
                                  "size": os.path.getsize(real)})
+    have = {v["real"] for v in found}
+    for real in copies(lib.movies).gone:              # deleted, copies kept
+        if real not in have and Library._inside(real, top) and lib.allowed(real) \
+                and VIDEO_RE.search(real) and match(os.path.basename(real)) and not more:
+            where = os.path.relpath(os.path.dirname(real), top)
+            found.append({**_gone_info(lib, real), "folder": "" if where == "." else where})
     for lst in (found, imgs):
         lst.sort(key=lambda v: (natural_key(v["name"]), natural_key(v["folder"])))
     base = os.path.relpath(top, lib.roots[root])
@@ -728,20 +889,26 @@ def find(lib: Library, root: int, rel: str, q: str) -> dict:
 def tree(lib: Library, root: int, rel: str) -> dict:
     """The videos in each sub-folder of a folder (one level), for grouping."""
     d = lib.resolve(root, rel)
+    cp = copies(lib.movies)
     folders = []
-    for ent in sorted(os.scandir(d), key=lambda e: natural_key(e.name)):
-        real_dir = os.path.realpath(ent.path)
-        if ent.name.startswith(".") or real_dir in SYSTEM_DIRS \
-                or not os.path.isdir(real_dir) or not lib.allowed(real_dir):
+    names = set(os.listdir(d)) if os.path.isdir(d) else set()
+    for name in sorted(names | cp.kids.get(d, set()), key=natural_key):
+        real_dir = os.path.realpath(os.path.join(d, name))
+        if name.startswith(".") or real_dir in SYSTEM_DIRS or not lib.allowed(real_dir) \
+                or not (os.path.isdir(real_dir) or real_dir in cp.kids):
             continue
         vids = []
-        for name in sorted(os.listdir(real_dir), key=str.lower):
-            real = os.path.realpath(os.path.join(real_dir, name))
-            if (VIDEO_RE.search(name) and not name.startswith(".")
-                    and os.path.isfile(real) and lib.allowed(real)):
-                vids.append(_video_info(name, real))
+        inner = set(os.listdir(real_dir)) if os.path.isdir(real_dir) else set()
+        for vname in sorted(inner | cp.kids.get(real_dir, set()), key=str.lower):
+            real = os.path.realpath(os.path.join(real_dir, vname))
+            if not VIDEO_RE.search(vname) or vname.startswith(".") or not lib.allowed(real):
+                continue
+            if os.path.isfile(real):
+                vids.append(_video_info(vname, real))
+            elif real in cp.gone:
+                vids.append(_gone_info(lib, real))
         if vids:
-            folders.append({"name": ent.name, "videos": vids})
+            folders.append({"name": name, "videos": vids})
     if not lib._inside(d, lib.roots[root]):     # a link led elsewhere
         root = lib.goto(d)[0]
     rel = os.path.relpath(d, lib.roots[root])
@@ -752,10 +919,11 @@ def tree(lib: Library, root: int, rel: str) -> dict:
 
 def listing(lib: Library, root: int, rel: str) -> dict:
     d = lib.resolve(root, rel)
-    if not os.path.isdir(d):
+    cp = copies(lib.movies)
+    if not (os.path.isdir(d) or d in cp.kids):
         raise ValueError("not a folder")
     dirs, dreal, vids, imgs = [], {}, [], []
-    for ent in sorted(os.scandir(d), key=lambda e: natural_key(e.name)):
+    for ent in sorted(os.scandir(d) if os.path.isdir(d) else [], key=lambda e: natural_key(e.name)):
         if ent.name.startswith("."):
             continue
         real = os.path.realpath(ent.path)
@@ -777,10 +945,23 @@ def listing(lib: Library, root: int, rel: str) -> dict:
         elif CARD_RE.search(ent.name) and os.path.isfile(real):
             imgs.append({"name": ent.name, "real": real,
                          "size": os.path.getsize(real)})
-    if not lib._inside(d, lib.roots[root]):     # a link led elsewhere
+    gone_dirs = []
+    for name in sorted(cp.kids.get(d, set()), key=natural_key):   # deleted, copies kept
+        real = os.path.join(d, name)
+        if name.startswith(".") or os.path.lexists(real) or not lib.allowed(real):
+            continue
+        if real in cp.gone and VIDEO_RE.search(name):
+            vids.append(_gone_info(lib, real))
+        elif real in cp.kids:
+            dirs.append(name)
+            dreal[name] = real
+            gone_dirs.append(name)
+    dirs.sort(key=natural_key)
+    vids.sort(key=lambda v: natural_key(v["name"]))
+    if os.path.isdir(d) and not lib._inside(d, lib.roots[root]):   # a link led elsewhere
         root = lib.goto(d)[0]
     rel = os.path.relpath(d, lib.roots[root])
-    return {"root": root, "path": "" if rel == "." else rel,
+    return {"root": root, "path": "" if rel == "." else rel, "gone_dirs": gone_dirs,
             "dirs": dirs, "dreal": dreal, "videos": vids, "images": imgs}
 
 
@@ -791,10 +972,10 @@ def _link_target(lib: Library, real: str, chan_dir: str) -> str:
     return real
 
 
-def _link_name(name: str, real: str) -> str:
+def _link_name(name: str, real: str, is_dir: bool = False) -> str:
     """A safe link name that keeps the library file's extension."""
     name = name.replace("/", "-").replace("\\", "-").strip().lstrip(".")
-    if os.path.isdir(real):
+    if is_dir or os.path.isdir(real):
         return name[:200] or "folder"
     stem = os.path.splitext(name)[0] if VIDEO_RE.search(name) else name
     stem = stem[:200] or "video"
@@ -805,7 +986,7 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
                notes: list, settings: dict | None = None) -> None:
     """Make folder *d* hold exactly *entries* (links); real files stay."""
     keep = {e["keep"] for e in entries if "keep" in e}
-    add, names = [], {}
+    add, names, gone_dirs = [], {}, set()
     for e in entries:
         if "keep" in e:
             continue
@@ -815,11 +996,14 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
             if Library._inside(lib.movies, real):
                 raise ValueError(f"{real} holds the movies folder "
                                  "itself – pick a folder further in")
+        elif _is_gone(lib, real):
+            if real not in copies(lib.movies).gone:
+                gone_dirs.add(real)  # a deleted folder: plays its videos' copies
         elif not (os.path.isfile(real) and VIDEO_RE.search(real)):
             raise ValueError(f"not a video or folder: {e['rel']}")
         add.append(real)
         if e.get("name"):
-            names[real] = _link_name(str(e["name"]), real)
+            names[real] = _link_name(str(e["name"]), real, real in gone_dirs)
 
     have = {}                                      # real path → name
     if os.path.isdir(d):
@@ -841,7 +1025,7 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
         os.makedirs(d, exist_ok=True)
     for real in new:
         base, ext = os.path.splitext(names.get(real) or os.path.basename(real))
-        if os.path.isdir(real):
+        if os.path.isdir(real) or real in gone_dirs:
             base, ext = names.get(real) or os.path.basename(real) or "folder", ""
         name, n = base + ext, 2
         while os.path.lexists(os.path.join(d, name)):
@@ -1164,6 +1348,8 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     return self._send(200, tree(
                         lib, int(q.get("root", ["0"])[0]),
                         q.get("path", [""])[0]))
+                if u.path == "/api/gone":
+                    return self._send(200, gone_list(lib))
                 if u.path == "/api/find":
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, find(

@@ -217,7 +217,7 @@ def _chan_json(chan, media_prefix: str) -> dict:
             names.append(os.path.basename(os.path.realpath(fp)))
     return {
         "files": files, "names": names,
-        "under": [u or None for u in chan.under] if chan.title["under"] else None,
+        "under": [u or None for u in chan.under] if any(chan.under) else None,
         "listing": [x or None for x in chan.listing] if chan.listing else None,   # the guide's words
         "durations_us": chan.durations_us,
         "start_us": chan.start_us,

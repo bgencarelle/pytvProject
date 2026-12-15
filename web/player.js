@@ -581,7 +581,7 @@ function drawTitle(t) {
   if (S.phase === 'normal' && ti) {
     const age = t - (S.titleAt || -1e9);
     if (ti.on) aT = alpha(age);
-    if (ti.under && chan.under) {
+    if (chan.under) {
       const [idx, offUs] = locate(chan, t, effRef());
       under = chan.under[idx] || '';
       if (under) aU = Math.max(alpha(age), ti.under_each ? alpha(offUs / 1e6) : 0);

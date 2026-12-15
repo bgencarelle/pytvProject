@@ -192,7 +192,12 @@ to change channels.  It closes itself after 30 idle minutes too.
   right) or on one of the four points where the thirds cross (the preview
   shows the thirds while the title is on).  **same title style on all
   channels** copies the look and keeps each channel's own words; a group
-  can copy the open channel's title look to its members.  Both players
+  can copy the open channel's title look to its members.  **Presets…**
+  applies a ready-made look (Lower third, in a box, Title card, Bottom
+  strip, Small top left) or one of yours; **save this title look as a
+  preset** keeps the place, font, sizes, colours, outline, box and time
+  (not the words, not on/off) in `movies/pytv.json`, and a group can
+  apply any of them to its channels.  Both players
   draw the same title.
 * **Line under the title – from the file name** (per channel): who is
   speaking and the marker's phrase, e.g. `{person}` and `{phrase}` on two
@@ -208,11 +213,32 @@ to change channels.  It closes itself after 30 idle minutes too.
   tunes in and, unless switched off, for the first seconds of every
   video – also without the title, in the title's place and look, at its
   own size.  Both players draw it.
+* **Channel presets** (top of a channel's settings): **save this channel
+  as a preset** keeps everything a channel has except its videos and its
+  name – “coming up next”, the card image, captions, the badge and the
+  title (look and words), the channel change and the metadata block's
+  names and phrases (each video's own line stays) – in `movies/pytv.json`.
+  Pick one from **Channel presets…** to give a channel all of it at once,
+  or apply it to a whole group from the group's panel; ✕ forgets a preset
+  (channels keep what they have).  A card image outside the library is
+  left out of a preset.
+* **Metadata** (per channel, saved in its `channel.json` as `"meta"`): the
+  channel's own names and phrases, used before the site's table, and each
+  video's own line under the title (empty: the channel's line; `{person}`
+  and the rest work in it too).  **re-import from file names** adds the
+  names and markers in the channel's file names that the block lacks,
+  keeping what is there.  **save as a preset** keeps the names and phrases
+  (in `movies/pytv.json`) to apply to other channels.  **download (.csv)**
+  gives the block as a spreadsheet – columns `kind` (name, marker or
+  video), `key`, `text` – and **upload…** reads one back (or a `.json`
+  block), replacing the channel's; lines for videos it doesn't have are
+  left out.
 * **Groups** (above the channel buttons): *All*, *Numbered* and *Hidden*
   are made for you; **+ group** makes your own (e.g. *Interviewees*), and
   ticking channels in its panel picks the members.  With a group open,
-  apply a badge preset to all of it, or copy the open channel's badge
-  look, captions, card, “coming up next” or channel change to every member.  Your groups
+  apply a channel or badge preset to all of it, or copy the open channel's
+  everything, badge look, title look, captions, card, “coming up next” or
+  channel change to every member.  Your groups
   are kept in `movies/pytv.json` and follow channels you renumber or rename.
 * **Several channels at once:** **select…** (next to *+ hidden*) turns
   the channel buttons into tick boxes – pick channels one by one, or
@@ -567,9 +593,17 @@ What goes with the originals:
   only made 720 and 480 – add `1080` to `--rungs` first for a full-HD one);
 * making copies again – another `--crf`, a new size, a remake: the
   copies stay as they are;
-* `--clean` for a video taken out of every channel deletes the last copy;
-* the setup page can't add it to another channel (only what is in the
-  library can be added; the channels that have it keep it).
+* `--clean` for a video taken out of every channel deletes the last copy
+  – after that it is gone for good.
+
+Until then it can always be found again and put in any channel: the
+setup page lists a deleted original where it was – in its old folder
+(tagged *copy only*; a folder deleted whole is still there, tagged
+*copies only*, and its **+ folder** still works), in **Find**, and all
+together under **copies only (N)** next to the library buttons, with the
+folder each was in.  Add it like any video; the channel links to its old
+place and both players play its copy, with the recorded length and
+captions.
 
 Putting an original back where it was makes PyTV use it again.
 

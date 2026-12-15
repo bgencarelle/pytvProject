@@ -89,7 +89,7 @@ def badge_always(ch_mgr, ch_num: int) -> bool:
 def _under_age(chan, path, clip_age):
     """Seconds since the line under the title last started: at tune-in, and
     (under_each) at the start of every video.  None: no line for *path*."""
-    if not chan or not chan.title["under"] or path not in chan.files:
+    if not chan or path not in chan.files:
         return None
     return clip_age if chan.title["under_each"] else None
 
