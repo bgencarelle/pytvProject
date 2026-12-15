@@ -17,6 +17,8 @@
 #   bash setup_server.sh --domain tv.example.com           # nginx + service
 #   bash setup_server.sh --domain tv.example.com --movies /srv/films
 #   bash setup_server.sh                                   # no domain: by IP
+#   bash setup_server.sh --add-domain tv2.example.org      # one more name
+#   bash setup_server.sh --add-domain tv2.example.org --certbot   # …and its certificate
 #   bash setup_server.sh --setup-always                    # setup page always on too
 #   bash setup_server.sh --no-nginx                        # service only
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
@@ -44,6 +46,14 @@
 #   Not done, because a mistake there can lock you out: SSH password /
 #   root-login changes.  Do those yourself once key login works.
 # Re-running is safe: certbot's SSL lines in the PyTV site are kept.
+#
+# Domains (as videoInterleaving's setup_nginx.sh): a re-run keeps every
+# name the PyTV site already has; --add-domain NAME adds one (repeat it for
+# more), --domain / --replace-domain NAME replaces them all (repeat it for
+# several).  The script then says which names the certificate does not
+# cover yet and prints the one certbot command that brings it up to date
+# (the same certificate, all names); --certbot runs it.  No www. names are
+# added by themselves – add them like any other if their DNS exists.
 
 # --- re-run as root (like videoInterleaving's setup_nginx.sh) ---
 if [ "$(id -u)" -ne 0 ]; then
@@ -59,7 +69,12 @@ SITE_AVAILABLE="/etc/nginx/sites-available/pytv"
 SITE_ENABLED="/etc/nginx/sites-enabled/pytv"
 PORT=8180
 MOVIES="movies"
-DOMAINS=()
+DOMAINS=()          # --domain / --replace-domain: the whole set
+ADD_DOMAINS=()      # --add-domain: kept names plus these
+RUN_CERTBOT=false
+CERTBOT_DONE=false
+UNCOVERED=()        # names the certificate does not cover yet
+CERT_EXTRA=()       # names it covers that the site no longer has
 USE_NGINX=true
 HARDEN=true
 UFW_SETUP=true
@@ -75,6 +90,11 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --domain)    [ "$#" -ge 2 ] || usage 2; DOMAINS+=("$2"); shift 2 ;;
         --domain=*)  DOMAINS+=("${1#*=}"); shift ;;
+        --replace-domain) [ "$#" -ge 2 ] || usage 2; DOMAINS+=("$2"); shift 2 ;;
+        --replace-domain=*) DOMAINS+=("${1#*=}"); shift ;;
+        --add-domain) [ "$#" -ge 2 ] || usage 2; ADD_DOMAINS+=("$2"); shift 2 ;;
+        --add-domain=*) ADD_DOMAINS+=("${1#*=}"); shift ;;
+        --certbot)   RUN_CERTBOT=true; shift ;;
         --port)      [ "$#" -ge 2 ] || usage 2; PORT="$2"; shift 2 ;;
         --port=*)    PORT="${1#*=}"; shift ;;
         --movies)    [ "$#" -ge 2 ] || usage 2; MOVIES="$2"; shift 2 ;;
@@ -151,7 +171,7 @@ if ! sudo -u "$RUN_USER" test -r "$MOVIES_DIR" -a -x "$MOVIES_DIR"; then
 fi
 
 # Same strict check as videoInterleaving: names go straight into nginx.
-for d in "${DOMAINS[@]}"; do
+for d in "${DOMAINS[@]}" "${ADD_DOMAINS[@]}"; do
     if ! echo "$d" | grep -qE '^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$'; then
         log_error "Invalid domain name: $d"; exit 2
     fi
@@ -310,12 +330,40 @@ if [ "$USE_NGINX" = true ]; then
         fi
     fi
 
-    SERVER_NAME="${DOMAINS[*]:-}"
-    # Re-run without --domain: keep the names already configured.
-    if [ -z "$SERVER_NAME" ] && [ -f "$SITE_AVAILABLE" ]; then
-        SERVER_NAME="$(sed -n 's/^[[:space:]]*server_name[[:space:]]\+\([^;]*\);.*/\1/p' "$SITE_AVAILABLE" | head -1)"
-        [ "$SERVER_NAME" = "_" ] && SERVER_NAME=""
+    # The names: every one the site has (all server_name lines), unless
+    # --domain/--replace-domain gives a new set; plus --add-domain's.
+    EXISTING=()
+    if [ -f "$SITE_AVAILABLE" ]; then
+        while IFS= read -r d; do [ -n "$d" ] && EXISTING+=("$d"); done < <(awk '
+            /^[[:space:]]*server_name[[:space:]]/ {
+                sub(/^[[:space:]]*server_name[[:space:]]+/, ""); sub(/;.*/, "")
+                n = split($0, names, /[[:space:]]+/)
+                for (i = 1; i <= n; i++)
+                    if (names[i] != "" && names[i] != "_" && !seen[names[i]]++) print names[i]
+            }' "$SITE_AVAILABLE")
     fi
+    NAMES=()
+    add_name() {
+        local d="${1,,}" x
+        for x in "${NAMES[@]}"; do [ "$x" = "$d" ] && return 0; done
+        NAMES+=("$d")
+    }
+    if [ "${#DOMAINS[@]}" -gt 0 ]; then
+        for d in "${DOMAINS[@]}"; do add_name "$d"; done
+    else
+        for d in "${EXISTING[@]}"; do add_name "$d"; done
+    fi
+    for d in "${ADD_DOMAINS[@]}"; do add_name "$d"; done
+    SERVER_NAME="${NAMES[*]:-}"
+    for d in "${NAMES[@]}"; do
+        case " ${EXISTING[*]} " in
+            *" $d "*) log_info "Domain: $d" ;;
+            *)        log_info "Domain: $d  (new)" ;;
+        esac
+    done
+    for d in "${EXISTING[@]}"; do
+        case " $SERVER_NAME " in *" $d "*) ;; *) log_info "Domain: $d  (dropped)" ;; esac
+    done
 
     # Keep certbot's SSL lines from the HTTPS server block, as
     # videoInterleaving's script does.
@@ -327,6 +375,33 @@ if [ "$USE_NGINX" = true ]; then
                 sub(/^[[:space:]]+/, ""); print "    " $0 }' "$SITE_AVAILABLE")"
         log_info "Keeping the existing SSL (certbot) configuration"
     fi
+    # The certificate those lines use, and the names it does not cover yet
+    CERT_NAME="$(printf '%s\n' "$SSL_BLOCK" | sed -n 's#.*/etc/letsencrypt/live/\([^/]*\)/.*#\1#p' | head -1)"
+    UNCOVERED=()
+    if [ -n "$CERT_NAME" ]; then
+        CERT_FILE="/etc/letsencrypt/live/$CERT_NAME/fullchain.pem"
+        CERT_NAMES=""
+        if command -v openssl >/dev/null 2>&1 && [ -r "$CERT_FILE" ]; then
+            CERT_NAMES=" $(openssl x509 -in "$CERT_FILE" -noout -ext subjectAltName 2>/dev/null \
+                | grep -o 'DNS:[^,[:space:]]*' | sed 's/^DNS://' | tr '\n' ' ')"
+        fi
+        for d in "${NAMES[@]}"; do
+            case "$CERT_NAMES " in *" $d "*) ;; *) UNCOVERED+=("$d") ;; esac
+        done
+        if [ -n "${CERT_NAMES// /}" ]; then
+            log_info "Certificate '$CERT_NAME' covers:$CERT_NAMES"
+            # names the site no longer has: renewing fails once their DNS moves away
+            for d in $CERT_NAMES; do
+                case " $SERVER_NAME " in *" $d "*) ;; *) CERT_EXTRA+=("$d") ;; esac
+            done
+        fi
+    elif [ -n "$SERVER_NAME" ]; then
+        UNCOVERED=("${NAMES[@]}")
+    fi
+    # one command for all names: the same certificate, brought up to date
+    CERTBOT_CMD=(certbot --nginx)
+    [ -n "$CERT_NAME" ] && CERTBOT_CMD+=(--cert-name "$CERT_NAME")
+    for d in "${NAMES[@]}"; do CERTBOT_CMD+=(-d "$d"); done
 
     if [ -z "$SERVER_NAME" ]; then
         log_warning "No --domain: PyTV answers on port 80 for any name nginx has no other site for."
@@ -431,6 +506,29 @@ EOF
             log_error "nginx rejected the configuration; PyTV's site was disabled again."
             rm -f "$SITE_ENABLED"
             exit 1
+        fi
+    fi
+
+    if [ "$RUN_CERTBOT" = true ]; then
+        if [ -z "$SERVER_NAME" ]; then
+            log_warning "--certbot: no domain to get a certificate for (use --domain or --add-domain)"
+        elif [ "${#UNCOVERED[@]}" -eq 0 ] && [ "${#CERT_EXTRA[@]}" -eq 0 ]; then
+            log_success "Certificate '$CERT_NAME' already covers every name – certbot not needed"
+        else
+            what=""
+            [ "${#UNCOVERED[@]}" -gt 0 ] && what="adding ${UNCOVERED[*]}"
+            [ "${#CERT_EXTRA[@]}" -gt 0 ] && what="${what:+$what, }dropping ${CERT_EXTRA[*]}"
+            log_step "🔒 certbot ($what)"
+            if ! command -v certbot >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+                run apt-get install -y certbot python3-certbot-nginx
+            fi
+            if run "${CERTBOT_CMD[@]}"; then
+                CERTBOT_DONE=true
+                [ "$DRY_RUN" = true ] || { UNCOVERED=(); CERT_EXTRA=(); log_success "Certificate up to date: ${NAMES[*]}"; }
+            else
+                log_warning "certbot did not finish – each name's DNS must point to this server first."
+                log_warning "The site still works over http; run it again later:  sudo ${CERTBOT_CMD[*]}"
+            fi
         fi
     fi
 fi
@@ -591,13 +689,23 @@ fi
 echo "   service:  sudo systemctl status $SERVICE     log: $LOG_FILE"
 if [ "$USE_NGINX" = true ]; then
     if [ -n "${SERVER_NAME:-}" ]; then
-        for d in $SERVER_NAME; do echo "   player:   http://$d/"; done
-        if [ -z "$SSL_BLOCK" ]; then
+        for d in $SERVER_NAME; do
+            case " ${UNCOVERED[*]} " in
+                *" $d "*) echo "   player:   http://$d/   (no certificate yet)" ;;
+                *)        echo "   player:   https://$d/" ;;
+            esac
+        done
+        if [ "${#UNCOVERED[@]}" -gt 0 ] && [ "$CERTBOT_DONE" != true ]; then
             echo ""
-            log_info "For HTTPS, once DNS points here:"
-            echo -n "   sudo certbot --nginx"
-            for d in $SERVER_NAME; do echo -n " -d $d"; done
+            log_info "For HTTPS on ${UNCOVERED[*]}, once their DNS points here:"
+            echo "   sudo ${CERTBOT_CMD[*]}"
+            echo "   (or re-run this script with --certbot)"
+        elif [ "${#CERT_EXTRA[@]}" -gt 0 ] && [ "$CERTBOT_DONE" != true ]; then
             echo ""
+            log_info "The certificate still covers ${CERT_EXTRA[*]}, which this site no longer has;"
+            log_info "renewing fails once their DNS points elsewhere.  To take them out:"
+            echo "   sudo ${CERTBOT_CMD[*]}"
+            echo "   (or re-run this script with --certbot)"
         fi
     else
         echo "   player:   http://<this server's IP>/"

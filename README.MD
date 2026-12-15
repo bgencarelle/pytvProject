@@ -530,6 +530,20 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
   (unless you make a remote key – see *Remotes*).
   Re-running the script keeps certbot's SSL lines and adds the
   HTTP→HTTPS redirect.
+* Domains, as in videoInterleaving's script: a re-run keeps every name
+  the site has; `--add-domain NAME` adds one, `--domain` /
+  `--replace-domain NAME` replaces them all (repeat either for several).
+  The script then says which names the certificate doesn't cover yet (or
+  covers but the site dropped) and prints the one certbot command that
+  updates the same certificate to exactly the site's names;
+  `--certbot` runs it (each name's DNS must point here first):
+
+  ```bash
+  sudo ./setup_server.sh --add-domain tv.another-domain.org --certbot
+  ```
+
+  No `www.` names are added by themselves – add one like any other if its
+  DNS exists.
 * Next to videoInterleaving: give PyTV its own (sub)domain.  It avoids
   videoInterleaving's ports (8080, 1978, 1980, 2323, 2324, 2423, 2424,
   8888, 8890) and never touches its site, service or log files.
