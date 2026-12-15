@@ -52,7 +52,7 @@ import captions
 import chrony_status
 import config
 from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
-                             TITLE_FADE, TITLE_POS,
+                             TITLE_FADE, TITLE_POS, TITLE_DEFAULT,
                              ChannelManager, code_changed, code_files)
 from ordering import copy_path, playable
 
@@ -218,6 +218,7 @@ def _chan_json(chan, media_prefix: str) -> dict:
     return {
         "files": files, "names": names,
         "under": [u or None for u in chan.under] if chan.title["under"] else None,
+        "listing": [x or None for x in chan.listing] if chan.listing else None,   # the guide's words
         "durations_us": chan.durations_us,
         "start_us": chan.start_us,
         "total_us": chan.total_us,
@@ -241,6 +242,54 @@ def _chan_json(chan, media_prefix: str) -> dict:
     }
 
 
+def guide_number(ch_mgr: ChannelManager) -> int | None:
+    """The guide channel's number (None: no guide): the one set on the setup
+    page, or after the last channel when that is 0 or a channel has it."""
+    g = ch_mgr.guide
+    if not g["on"]:
+        return None
+    if g["number"] and g["number"] not in ch_mgr.channels:
+        return g["number"]
+    return max(ch_mgr.channels, default=0) + 1
+
+
+def _guide_json(ch_mgr: ChannelManager) -> dict:
+    """The guide as a channel of the schedule: no videos, one long empty
+    stretch; the player draws the guide in its place."""
+    g = ch_mgr.guide
+    first = ch_mgr.channels.get(ch_mgr.min_ch) if ch_mgr.channels else None
+    hour = 3600 * TICK_HZ
+    return {
+        "guide": True, "files": [None], "names": [None], "under": None, "listing": None,
+        "durations_us": [hour], "start_us": [0], "total_us": hour,
+        "up_next": False, "subs": [None], "caption_font": None, "caption_size": 4.5,
+        # the badge of the first channel, so it looks like the others
+        "badge": ({**first.badge, "font": (f"/fonts/{urllib.parse.quote(os.path.basename(first.badge_font))}"
+                                           if first.badge_font else None)}
+                  if first else {"text": "CH {n}", "show": True}),
+        "title": {**TITLE_DEFAULT, "on": False, "under": "", "font": None},
+        "card": None, "name": g["name"], "transition": None,
+        "span_min": g["span"],
+    }
+
+
+def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
+    """The hidden channels this viewer has opened (?seen=a,b – the player
+    remembers them), for the guide: timing and words only, no files."""
+    out = []
+    if ch_mgr.guide["on"]:
+        for name in [x.strip() for x in seen.split(",") if x.strip()][:20]:
+            found = ch_mgr.find_hidden(name)
+            if not found or any(o["label"] == found[0] for o in out):
+                continue
+            label, chan = found
+            out.append({"label": label, "name": chan.name,
+                         "files": [None if fp == PAUSE_SENTINEL else 1 for fp in chan.files],
+                         "durations_us": chan.durations_us, "start_us": chan.start_us,
+                         "total_us": chan.total_us, "listing": [x or None for x in chan.listing]})
+    return {"hidden": out}
+
+
 def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
     """Everything the browser needs to apply the scheduling rule itself.
 
@@ -249,6 +298,9 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
     chans = {}
     for ch, chan in sorted(ch_mgr.channels.items()):
         chans[str(ch)] = _chan_json(chan, f"/media/{ch}")
+    gn = guide_number(ch_mgr)
+    if gn is not None:
+        chans[str(gn)] = _guide_json(ch_mgr)
     found = ch_mgr.find_hidden(hidden) if hidden else None
     if found:
         name, chan = found
@@ -368,6 +420,9 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             sched["tester"] = True        # the player's q key: picture versions
         sched["version"] = versions(ch_mgr)   # to notice a Save while it plays
         return _json(h, sched)
+    if path == "/api/guide":                      # hidden channels in the guide
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+        return _json(h, guide_hidden_json(ch_mgr, q.get("seen", [""])[0]))
     if path == "/api/speed":                      # connection test, 1 MB
         h.send_response(200)
         h.send_header("Content-Type", "application/octet-stream")

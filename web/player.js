@@ -289,6 +289,12 @@ function swap() {
 function enforce(t) {
   const chan = chanOf(S.ch);
   if (!chan || !S.started) return;
+  if (chan.guide) {                           // the guide: no video (drawGuide)
+    if (active._state !== 'idle') stop(active);
+    if (standby._state !== 'idle') stop(standby);
+    hidePause();
+    return;
+  }
   const [idx, offUs] = locate(chan, t, effRef());
 
   if (chan.files[idx] === null) {             // pause card
@@ -632,7 +638,7 @@ function drawOverlays(t) {
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '') +          // the viewer's connection
                  `  load ${S.loadLag.toFixed(2)} s`];                             // cue → ready, learned
   if (chan) {
-    const name = chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
+    const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
     lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}`,
       `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
       `Next       ${chan.names[nextReal(chan, idx, +1)]}`);
@@ -871,12 +877,127 @@ function drawCaptions() {
   el.classList.toggle('on', !!text);
 }
 
+// ── the guide channel: bars for what is on now and coming up ─────────────
+// A row per public channel, and one per hidden channel this viewer has
+// opened (remembered in the browser); rows share the height, and when
+// there are too many for it they turn over page by page – the same page
+// on every screen, as on a TV.  Each bar is one video, as long as it
+// plays, with its words from the file name (setup page → guide).
+const gEl = $('guide');
+let gLast = 0;
+function seenHidden() {
+  try { return JSON.parse(localStorage.getItem('pytv.seenHidden') || '[]').filter((x) => typeof x === 'string'); }
+  catch (_) { return []; }
+}
+function rememberHidden(label) {
+  const xs = seenHidden().filter((x) => x.toLowerCase() !== label.toLowerCase());
+  localStorage.setItem('pytv.seenHidden', JSON.stringify([label, ...xs].slice(0, 20)));
+}
+async function loadGuideHidden() {
+  const seen = seenHidden();
+  if (!seen.length || !Object.values(S.sched.channels).some((c) => c.guide)) { S.guideHidden = []; return; }
+  try {
+    const r = await (await fetch('/api/guide?seen=' + encodeURIComponent(seen.join(',')), { cache: 'no-store' })).json();
+    S.guideHidden = r.hidden || [];
+  } catch (_) { /* keep what we had */ }
+}
+function guideRows() {
+  const rows = chanList().filter((k) => !chanOf(k).guide)
+    .map((k) => ({ chan: chanOf(k), num: chanLabel(k), name: chanName(k) || '' }));
+  for (const h of S.guideHidden || []) rows.push({ chan: h, num: '', name: h.name || h.label, hidden: true });
+  return rows;
+}
+const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const hhmm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+// the videos of *chan* between wall times ws and we: [{i, s, e}]
+function guideBars(chan, ws, we) {
+  const out = [];
+  if (!chan.total_us) return out;
+  let [i, off] = locate(chan, ws, effRef());
+  let s = ws - off / 1e6;
+  for (let n = 0; s < we && n < 300; n++) {
+    const e = s + chan.durations_us[i] / 1e6;
+    out.push({ i, s, e });
+    s = e;
+    i = (i + 1) % chan.files.length;
+  }
+  return out;
+}
+// how much time the guide shows: as set, or ("fit") about five videos of
+// the usual length across, so their words have room
+const NICE_MIN = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
+function guideSpan(rows) {
+  const set = chanOf(S.ch).span_min;
+  if (set) return set * 60;
+  const ds = [];
+  for (const r of rows) {
+    r.chan.durations_us.forEach((d, i) => { if (r.chan.files[i] !== null && ds.length < 5000) ds.push(d / 1e6); });
+  }
+  ds.sort((a, b) => a - b);
+  const med = ds.length ? ds[ds.length >> 1] : 300;
+  return (NICE_MIN.find((m) => m * 60 >= med * 5) || 240) * 60;
+}
+function drawGuide(t, show) {
+  gEl.classList.toggle('on', show);
+  if (!show || t - gLast < 0.5) return;
+  gLast = t;
+  const rows = guideRows();
+  const span = guideSpan(rows);
+  const ws = t - span * 0.08, we = ws + span;       // "now" a little in from the left
+  const H = $('screen').clientHeight || innerHeight;
+  const bodyH = H * 0.8;
+  // rows share the height (at most 16 % each); too many: pages of them
+  let rowH = Math.min(H * 0.16, bodyH / Math.max(1, rows.length));
+  let per = rows.length, pages = 1;
+  if (rowH < H * 0.075) {
+    rowH = H * 0.075;
+    per = Math.max(1, Math.floor(bodyH / rowH));
+    pages = Math.ceil(rows.length / per);
+  }
+  const page = Math.floor(t / 8) % pages;
+  const shown = rows.slice(page * per, page * per + per);
+  const two = rowH >= H * 0.095;                     // room for name and phrase
+  const fs = rowH * (two ? 0.27 : 0.4);
+  const step = [60, 120, 300, 600, 900, 1800, 3600].find((x) => x * 7 >= span) || 3600;   // ≤ 7 marks
+  // the channel column: as wide as its longest number or name needs
+  const W = $('screen').clientWidth || innerWidth;
+  const chars = Math.max(2, ...shown.map((r) => Math.max(r.num.length, r.name.length)));
+  const colW = Math.min(0.28, Math.max(0.08, (chars * fs * 0.62 + fs * 1.4) / W));
+  const trackPx = W * (1 - colW) - H * 0.04;
+  const pct = (x) => ((x - ws) / span * 100).toFixed(3) + '%';
+  let ruler = '';
+  for (let x = Math.ceil(ws / step) * step; x < we; x += step) ruler += `<span style="left:${pct(x)}">${hhmm(x)}</span>`;
+  let body = '';
+  for (const r of shown) {
+    let bars = '';
+    for (const b of guideBars(r.chan, ws, we)) {
+      const l = Math.max(b.s, ws), w = Math.min(b.e, we) - l;
+      if (w <= 0) continue;
+      const now = b.s <= t && t < b.e;
+      if (r.chan.files[b.i] === null) { bars += `<i class="gap" style="left:${pct(l)};width:${(w / span * 100).toFixed(3)}%"></i>`; continue; }
+      const words = (r.chan.listing && r.chan.listing[b.i]) || (r.chan.names && r.chan.names[b.i]) || '';
+      const lines = words.split('\n').filter(Boolean);
+      const roomy = w / span * trackPx > fs * 3.2;     // too thin for words: a plain bar
+      const text = !roomy ? '' : two ? lines.slice(0, 2).map((x) => `<span>${esc(x)}</span>`).join('') : `<span>${esc(lines.join(' – '))}</span>`;
+      bars += `<b class="${now ? 'now' : ''}" style="left:${pct(l)};width:${(w / span * 100).toFixed(3)}%">${text}</b>`;
+    }
+    body += `<div class="grow${r.hidden ? ' hid' : ''}" style="height:${rowH.toFixed(1)}px;font-size:${fs.toFixed(1)}px">` +
+      `<div class="gch" style="flex-basis:${colW * 100}%"><span class="gnum">${esc(r.num)}</span><span class="gname">${esc(r.name)}</span></div>` +
+      `<div class="gtrack">${bars}<i class="gnow" style="left:${pct(t)}"></i></div></div>`;
+  }
+  gEl.innerHTML =
+    `<div class="ghead"><span>${esc(chanName(S.ch) || 'Guide')}</span><span>${hhmm(t)}</span>` +
+    (pages > 1 ? `<span class="gpage">${page + 1} / ${pages}</span>` : '') + '</div>' +
+    `<div class="grow gruler"><div class="gch" style="flex-basis:${colW * 100}%"></div><div class="gtrack">${ruler}</div></div>` +
+    `<div class="gbody">${body}</div>`;
+}
+
 // ── waiting for a video: a "tuning" sign, so a slow line doesn't look dead ──
 function showBusy(t) {
   let busy;
   if (!S.started) busy = false;                        // the start screen is up
   else if (S.phase === 'static') busy = t > S.staticEnd + 0.3;   // longer than the burst
-  else busy = !$('pause').classList.contains('on') &&
+  else busy = !chanOf(S.ch)?.guide && !$('pause').classList.contains('on') &&
     (!active.classList.contains('on') || active.readyState < 3 && !active.ended);
   if (!busy) S.busySince = 0;
   else if (!S.busySince) S.busySince = t;
@@ -915,6 +1036,7 @@ function tick() {
     if (t >= S.staticEnd && (ready || t > S.staticEnd + 20)) finishStatic();
   }
   if (S.phase === 'normal') enforce(t);
+  drawGuide(t, S.phase === 'normal' && !!chanOf(S.ch)?.guide);
   showBusy(t);
   drawCaptions();
   drawOverlays(t);
@@ -1022,6 +1144,7 @@ async function newSettings(v) {
       vids.forEach((x) => { stop(x); x.dataset.key = ''; });   // load the new clip now
     }
     clipRates.clear();
+    await loadGuideHidden();
   } catch (_) {
     /* keep playing what we have */
   } finally {
@@ -1091,6 +1214,8 @@ async function main() {
   S.cards = Object.values(S.sched.channels)        // preload card images
     .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
   const want = named ? Number(hiddenKey) : Number(qch || S.sched.start_channel);
+  if (named && hiddenKey) rememberHidden(S.sched.channels[hiddenKey].label);   // for the guide
+  await loadGuideHidden();
   S.ch = chanOf(want) ? want : chanList()[0];
   S.overlayUntil = wallNow() + S.sched.overlay_duration;
   vids.forEach((v) => {

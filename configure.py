@@ -95,7 +95,7 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              TRANSITION_DEFAULT, normalize_transition,
                              TITLE_DEFAULT, TITLE_POS, normalize_title, normalize_caption_style,
                              normalize_screen, file_words, normalize_file_text,
-                             FILE_TEXT_HELP)
+                             FILE_TEXT_HELP, normalize_guide, GUIDE_SPANS)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
 from ordering import channel_videos, copies, natural_key, natural_sorted  # noqa: E402
@@ -339,6 +339,7 @@ def _file_words(lib: Library) -> dict:
 def state(lib: Library) -> dict:
     return {
         "file_words": _file_words(lib),   # for the names and phrases table
+        "guide_spans": list(GUIDE_SPANS),
         "movies": lib.movies,
         "roots": [{"id": i, "path": r, "label": lib.labels[i]}
                   for i, r in enumerate(lib.roots)],
@@ -400,6 +401,7 @@ def _site(lib: Library) -> dict:
     st["caption_style"] = normalize_caption_style(st.get("caption_style"))
     st["max_quality"] = normalize_max_quality(st.get("max_quality"))
     st["file_text"] = normalize_file_text(st.get("file_text"))
+    st["guide"] = normalize_guide(st.get("guide"))
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -435,6 +437,8 @@ def _write_site(lib: Library, new: dict) -> None:
         st["max_quality"] = normalize_max_quality(new["max_quality"])
     if isinstance(new.get("file_text"), dict):         # real names, markers' phrases
         st["file_text"] = normalize_file_text(new["file_text"])
+    if isinstance(new.get("guide"), dict):             # the guide channel
+        st["guide"] = normalize_guide(new["guide"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off
         rk = new["remote_key"].strip()
         st["remote_key"] = rk if _REMOTE_KEY.match(rk) else ""

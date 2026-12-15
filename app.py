@@ -354,7 +354,8 @@ class TVEmulator:
                         dest = self.ch_mgr.next(self.curr_ch)
                     elif dest == "prev":
                         dest = self.ch_mgr.prev(self.curr_ch)
-                    self._begin_static(dest)
+                    if dest in self.ch_mgr.channels:      # not the browser's guide
+                        self._begin_static(dest)
                 elif t == "toggle_fullscreen":
                     if getattr(config, "HEADLESS", False):
                         continue                # no real display to toggle

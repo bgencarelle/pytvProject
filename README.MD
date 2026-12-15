@@ -331,6 +331,27 @@ iPhone in low power mode), the start screen asks for one tap.  That start
 screen – the page's only "landing page" – is the `#start` block in
 `web/player.html` (text) and `#start` in `web/player.css` (look).
 
+**Guide channel** (setup page, *Look & fonts*, saved in `movies/pytv.json`
+as `guide`): a channel of its own that shows what is on and coming up.
+Every public channel gets a row of bars – one per video, as long as it
+plays, the one on now highlighted, a line at the present moment – with
+words from the video's file name (*On each bar*, the same `{person}`,
+`{phrase}`, `{marker}`, `{who}` as a title's line under it, from *Names
+and phrases*; a video with none of them shows its file name).
+
+- **Rows share the screen**: few channels get tall rows with two lines
+  (name, phrase), many get thinner ones with one; past ten they turn over
+  page by page every 8 s, the same page on every screen.
+- **Hidden channels a viewer has opened** (`?ch=<name>`, remembered in
+  that browser) get a row of their own, in italics, for that viewer only.
+- **How much time it shows**: *fit the videos* (the default: about five
+  videos of the usual length across, so the words fit) or 5 minutes to
+  4 hours; bars too thin for words are left plain.
+- **Its number**: as set, or after the last channel (0, or when a channel
+  has that number).  It is silent, has the first channel's badge, and is
+  in channel up/down like any other.  Browser player only: the local
+  player doesn't show it and ignores a remote asking for it.
+
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
 channel (the address bar follows channel changes, so a reload or a copied
 link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture

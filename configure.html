@@ -123,6 +123,9 @@
   <h2>Names and phrases – from file names</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The word for the person in each file name (“haru” in “01_haru_H264_Marker 1.mov”) and its marker number (1) turn into the real name and the marker's phrase. A channel shows them on a line under its title (Channels → that channel → Title → “Line under it”), in both players.</p>
   <div id="filetext"></div>
+  <h2>Guide channel – browser player</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">A channel of its own that shows what is on and coming up: a row of bars for every public channel – and for the hidden ones each viewer has opened – each bar a video, as long as it plays, with words from its file name (the names and phrases above). The rows share the screen; when there are too many they turn over page by page. Silent; the local player doesn't show it.</p>
+  <div id="guideset"></div>
   <h2>Captions – every channel</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channels tab).</p>
   <div id="capstyle"></div>
@@ -197,6 +200,8 @@ function loadState(st) {
   const ft = st.site && st.site.file_text || {};
   S.fileText = { names: { ...(ft.names || {}) }, markers: { ...(ft.markers || {}) } };
   S.fileWords = st.file_words || { channels: {}, who: [], markers: [], help: '' };
+  S.guide = { on: false, number: 0, name: 'Guide', span: 0, text: '{person}\n{phrase}', ...(st.site && st.site.guide || {}) };
+  S.guideSpans = st.guide_spans || [0, 5, 10, 15, 30, 60, 120, 240];
   if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
   if (st.title_pos) TITLE_POS = st.title_pos;
   S.remoteKey = st.site && st.site.remote_key || '';
@@ -482,6 +487,42 @@ function renderFileText() {
         'A name not in the list shows as it is written in the file; a marker without a phrase shows nothing.' })));
 }
 
+// ── the guide channel (movies/pytv.json guide; web/player.js draws it) ──
+function guideNumber() {
+  const nums = keys().filter(k => !isHidden(k)).map(Number);
+  const n = Number(S.guide.number) || 0;
+  return n && !nums.includes(n) ? n : Math.max(0, ...nums) + 1;
+}
+function renderGuide() {
+  const G = S.guide, ch = () => { markDirty(); renderGuide(); };
+  const W = S.fileWords;
+  // what the bars say, for a video of the first channel or two
+  const sample = Object.keys(W.channels || {}).slice(0, 2).map(k => {
+    const w = W.channels[k], vals = { who: w.who, marker: w.marker, person: S.fileText.names[w.who.toLowerCase()] || w.who, phrase: S.fileText.markers[w.marker] || '' };
+    const text = (G.text || '').split('\n').map(line => {
+      const ks = [...line.matchAll(/\{(who|marker|person|phrase)\}/g)].map(m => m[1]);
+      const t = line.replace(/\{(who|marker|person|phrase)\}/g, (m, x) => vals[x]).trim();
+      return t && !(ks.length && !ks.some(x => vals[x])) ? t : null;
+    }).filter(x => x !== null).join(' / ');
+    return `${k}: ${text || '(its file name)'}`;
+  });
+  const taken = Number(G.number) && keys().some(k => !isHidden(k) && Number(k) === Number(G.number));
+  const kids = [el('label', {}, el('input', { type: 'checkbox', checked: G.on, onchange: e => { G.on = e.target.checked; ch(); } }), ' a guide channel')];
+  if (G.on) kids.push(
+    el('div', { style: 'display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:.4rem' },
+      el('label', { title: '0: after the last channel' }, 'Number ', el('input', { type: 'number', min: 0, max: 999, value: G.number, style: 'width:5em',
+        onchange: e => { G.number = Math.max(0, Math.min(999, Math.round(Number(e.target.value) || 0))); ch(); } })),
+      el('span', { className: 'muted', textContent: (taken ? `channel ${G.number} is taken – ` : '') + `it will be channel ${guideNumber()}` }),
+      el('label', {}, 'Name ', el('input', { type: 'text', maxLength: 40, value: G.name, style: 'width:10em', onchange: e => { G.name = e.target.value.trim() || 'Guide'; ch(); } })),
+      el('label', { title: 'How much time the bars cover' }, 'Shows ', el('select', { onchange: e => { G.span = Number(e.target.value); ch(); } },
+        ...S.guideSpans.map(m => el('option', { value: m, selected: m === G.span, textContent: m ? (m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`) : 'fit the videos (about five across)' }))))),
+    el('label', { style: 'display:block;margin-top:.4rem' }, el('strong', { textContent: 'On each bar' }),
+      el('span', { className: 'muted', textContent: ' – two lines at most; ' + (W.help || '') + '. A video with none of these shows its file name.' }),
+      el('textarea', { rows: 2, spellcheck: false, style: 'width:100%;font-family:monospace', value: G.text, onchange: e => { G.text = e.target.value.split('\n').slice(0, 2).join('\n'); ch(); } })),
+    el('div', { className: 'muted', style: 'white-space:pre-wrap', textContent: sample.length ? 'For example – ' + sample.join('   ') : '' }));
+  $('guideset').replaceChildren(...kids);
+}
+
 // ── captions: colour and outline for every channel (Look & fonts tab) ───
 function renderCapStyle() {
   const c = S.capStyle, sample = el('div', { textContent: 'This is how the captions look.\nA second line, for good measure.' });
@@ -672,6 +713,7 @@ function renderLook() {
   renderMaxQuality();
   renderCapStyle();
   renderFileText();
+  renderGuide();
   renderRemote();
   $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
@@ -1281,7 +1323,7 @@ function planBody() {
     }
   }
   return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }

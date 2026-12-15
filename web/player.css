@@ -20,6 +20,44 @@ video, #static, .card, #start {
 video { object-fit: var(--fit, contain); background: #000; visibility: hidden; }
 video.on { visibility: visible; }
 
+/* the guide channel (player.js drawGuide): a row of bars per channel */
+#guide {
+  position: absolute; inset: 0; display: none; flex-direction: column; overflow: hidden;
+  background: linear-gradient(180deg, #0b1630, #050a18); color: #e8eefc;
+  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+  padding: calc(var(--h) * 2) calc(var(--h) * 2) 0;
+}
+#guide.on { display: flex; }
+#guide .ghead {
+  display: flex; gap: 1.2em; align-items: baseline; height: calc(var(--h) * 9);
+  font-size: calc(var(--h) * 5); font-weight: bold; letter-spacing: .03em;
+}
+#guide .ghead span:nth-child(2) { color: #ffd34d; }
+#guide .gpage { font-size: .6em; opacity: .7; font-weight: normal; }
+#guide .grow { display: flex; border-top: 1px solid rgba(255,255,255,.12); }
+#guide .gruler { height: calc(var(--h) * 4.5); border: 0; font-size: calc(var(--h) * 2.6); color: #9fb0d8; }
+#guide .gch {
+  flex: 0 0 24%; display: flex; flex-direction: column; justify-content: center;
+  padding: 0 .6em; overflow: hidden; white-space: nowrap; line-height: 1.15;
+}
+#guide .gnum { font-weight: bold; color: #ffd34d; }
+#guide .gname { overflow: hidden; text-overflow: ellipsis; }
+#guide .hid .gch { color: #c9b6ff; font-style: italic; }
+#guide .gtrack { position: relative; flex: 1; overflow: hidden; }
+#guide .gruler .gtrack span { position: absolute; bottom: .3em; transform: translateX(-50%); }
+#guide .gtrack b {
+  position: absolute; top: 8%; bottom: 8%; box-sizing: border-box; overflow: hidden;
+  display: flex; flex-direction: column; justify-content: center; padding: 0 .5em;
+  background: #1d3a78; border: 1px solid #3c62b8; border-radius: .3em;
+  font-weight: normal; line-height: 1.2; white-space: nowrap;
+}
+#guide .gtrack b span { overflow: hidden; text-overflow: ellipsis; }
+#guide .gtrack b span + span { opacity: .8; }
+#guide .gtrack b.now { background: #2f5fc4; border-color: #9fc0ff; }
+#guide .gtrack .gap { position: absolute; top: 40%; bottom: 40%; background: rgba(255,255,255,.12); }
+#guide .gnow { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ffd34d; }
+#guide .gbody { flex: 1; overflow: hidden; }
+
 #static { display: none; background: #000; overflow: hidden; }   /* web/static.js draws in it */
 #static.on { display: block; }
 

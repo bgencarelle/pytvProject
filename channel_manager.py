@@ -198,6 +198,52 @@ def under_text(template: str, fp: str, table: dict) -> str:
     return "\n".join(out)
 
 
+# ── the guide channel: what is on, and what is coming up (browser player) ──
+# movies/pytv.json "guide": a channel of its own that shows, for every
+# public channel (and the hidden ones this viewer has opened), bars for
+# the videos coming up, each with words from its file name ("text", the
+# same {person}/{phrase} words as a title's line under it).
+GUIDE_DEFAULT = {"on": False,
+                 "number": 0,          # its channel number; 0 = after the last
+                 "name": "Guide",      # its name (the badge's {name}, the header)
+                 "span": 0,            # minutes it shows; 0 = fit the videos' length
+                 "text": "{person}\n{phrase}"}
+GUIDE_SPANS = (0, 5, 10, 15, 30, 60, 120, 240)
+
+
+def normalize_guide(g) -> dict:
+    g = g if isinstance(g, dict) else {}
+    out = dict(GUIDE_DEFAULT)
+    out["on"] = bool(g.get("on", False))
+    try:
+        out["number"] = min(999, max(0, int(g.get("number", 0))))
+    except (TypeError, ValueError):
+        pass
+    if isinstance(g.get("name"), str) and g["name"].strip():
+        out["name"] = " ".join(g["name"].split())[:40]
+    try:
+        span = int(g.get("span", 0))
+        out["span"] = min(GUIDE_SPANS, key=lambda x: abs(x - span))
+    except (TypeError, ValueError):
+        pass
+    if isinstance(g.get("text"), str):
+        lines = g["text"].replace("\r", "").split("\n")[:2]
+        out["text"] = "\n".join(x[:120] for x in lines).strip()
+    return out
+
+
+def listing_text(template: str, fp: str, table: dict) -> str:
+    """A video's words in the guide: its line from *template*, else its
+    file name made readable ("01_haru_H264_Marker 1" → "01 haru H264 Marker 1")."""
+    if fp == PAUSE_SENTINEL:
+        return ""
+    text = under_text(template, fp, table)
+    if text:
+        return text
+    stem = os.path.splitext(os.path.basename(os.path.realpath(fp)))[0]
+    return " ".join(re.split(r"[_\s]+", stem)).strip()[:120]
+
+
 # ── captions' look, for every channel (movies/pytv.json "caption_style") ──
 def normalize_max_quality(q) -> str:
     """ "source", or the height of a copy (utilities/web_copies.py rungs)."""
@@ -360,6 +406,7 @@ class Channel:
     title_font:   Optional[str] = None      # title font file (movies/fonts/…)
     name:         Optional[str] = None      # its own name ({name} in the badge)
     under:        List[str]     = field(default_factory=list)  # per file: its title's line under
+    listing:      List[str]     = field(default_factory=list)  # per file: its words in the guide
     transition:   Optional[dict] = None     # its own change-over, else the site's
 
     dir:          Optional[str] = None      # the channel folder
@@ -392,6 +439,7 @@ class ChannelManager:
         if not isinstance(self.settings, dict):
             self.settings = {}
         self.file_text = normalize_file_text(self.settings.get("file_text"))
+        self.guide = normalize_guide(self.settings.get("guide"))
         self._discover()
 
         self.min_ch = min(self.channels) if self.channels else None
@@ -490,6 +538,9 @@ class ChannelManager:
             chan.transition = normalize_transition(st["transition"])
         table = getattr(self, "file_text", None) or normalize_file_text(None)
         chan.under = [under_text(chan.title["under"], fp, table) for fp in chan.files]
+        guide = getattr(self, "guide", None) or GUIDE_DEFAULT
+        if guide["on"]:
+            chan.listing = [listing_text(guide["text"], fp, table) for fp in chan.files]
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:
