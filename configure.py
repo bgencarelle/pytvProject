@@ -774,6 +774,7 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
 def apply(lib: Library, plan: dict) -> list[str]:
     """plan = {"channels": {"<n>": entries}, "hidden": {"<name>": entries},
                "renames": {"<old hidden name>": "<new>"},
+               "renumber": {"<old n>": <new n>},
                "settings": {"<n>" | "~<name>": {"up_next": bool,
                             "card": None | {"keep": 1} | {"root", "rel"}}}}
     entries = [{"keep": name} | {"root": i, "rel": path[, "name": n]}, …]
@@ -793,17 +794,46 @@ def apply(lib: Library, plan: dict) -> list[str]:
             raise ValueError(f"hidden channel name {name!r}: use letters, "
                              "digits, - and _ (up to 40)")
 
-    # renames of hidden channels first (the folder keeps its links)
+    # renumbered channels and renamed hidden ones first: their folders
+    # move, keeping their links, cards and real files
+    renum = {}
+    for old, new in (plan.get("renumber") or {}).items():
+        old, new = int(old), int(new)
+        if not (0 <= new <= MAX_CHANNEL):
+            raise ValueError(f"channel {new} out of range")
+        if old != new:
+            renum[old] = new
+    if len(set(renum.values())) != len(renum):
+        raise ValueError("two channels would get the same number")
+    cdirs = lib.chan_dirs()
+    moves = [(cdirs[o], os.path.join(lib.movies, f"chan_{n:02d}"),
+              f"channel {o}: now channel {n}") for o, n in sorted(renum.items()) if o in cdirs]
     hroot = os.path.join(lib.movies, HIDDEN_DIR)
     for old, new in plan.get("renames", {}).items():
-        src, dst = os.path.join(hroot, old), os.path.join(hroot, new)
+        src = os.path.join(hroot, old)
         if old != new and HIDDEN_RE.match(old) and os.path.isdir(src):
-            if os.path.lexists(dst) and old.lower() != new.lower():
-                raise ValueError(f"hidden channel {new} already exists")
-            tmp = src + ".renaming"
-            os.rename(src, tmp)                    # also works for a case change
-            os.rename(tmp, dst)
-            notes.append(f"hidden {old}: renamed to {new}")
+            moves.append((src, os.path.join(hroot, new), f"hidden {old}: renamed to {new}"))
+    leaving = {os.path.realpath(src) for src, _, _ in moves}
+    for ch, d in cdirs.items():
+        # a channel that keeps its number and is in the way of a moved one
+        if ch in renum.values() and os.path.realpath(d) not in leaving:
+            _apply_one(lib, f"channel {ch}", d, [], notes)   # removed: links go
+            if os.path.lexists(d):
+                raise ValueError(f"channel {ch} still holds files of its own "
+                                 f"({d}) – move them, or pick another number")
+    hdirs = lib.hidden_dirs()
+    for old, new in plan.get("renames", {}).items():
+        dst = hdirs.get(new)
+        if dst and os.path.realpath(dst) not in leaving and new.lower() != old.lower():
+            raise ValueError(f"hidden channel {new} already exists")
+    staged = []
+    for i, (src, dst, note) in enumerate(moves):     # two steps: swaps work
+        tmp = os.path.join(os.path.dirname(src), f".pytv-moving-{i}")
+        os.rename(src, tmp)                    # also works for a case change
+        staged.append((tmp, dst, note))
+    for tmp, dst, note in staged:
+        os.rename(tmp, dst)
+        notes.append(note)
 
     if isinstance(plan.get("site"), dict):
         _write_site(lib, plan["site"])

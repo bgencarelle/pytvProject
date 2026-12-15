@@ -34,6 +34,8 @@
   #group input[type=number] { width: 5em; }
   #group input[type=text], #hname { width: 12em; font-family: ui-monospace, monospace; }
   .chips button.hidden { border-style: dashed; }
+  .chips.selecting button { opacity: .55; }
+  .chips.selecting button.picked { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
   #gpreview { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: .85em; margin: .4rem 0; }
   #done { display: none; padding: 3rem; text-align: center; }
   .tabs button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -98,9 +100,11 @@
   </section>
   <section>
     <h2>Channels <button id="addch" title="New numbered channel">+ channel</button>
-      <button id="addhidden" title="New hidden channel, reachable only by its link">+ hidden</button></h2>
+      <button id="addhidden" title="New hidden channel, reachable only by its link">+ hidden</button>
+      <button id="selmode" title="Pick several channels to remove, name, renumber or rename at once">select…</button></h2>
     <div class="bar chips" id="groups"></div>
     <div class="bar" id="grpanel" style="display:none"></div>
+    <div class="bar" id="selbar" style="display:none"></div>
     <div class="bar chips" id="chans"></div>
     <div class="bar" id="chbar"></div>
     <div class="list" id="entries"></div>
@@ -198,7 +202,11 @@ function loadState(st) {
     badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
     title: { ...(cs.title || TITLE_DEFAULT), font: cs.title && cs.title.font ? { folder: cs.title.font } : null },
     name: cs.name || '', transition: cs.transition ? { ...cs.transition } : null };
-  for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
+  for (const [ch, items] of Object.entries(st.channels)) {
+    S.plan[ch] = items.map(i => ({ ...i, keep: true }));
+    S.orig[ch] = ch;                     // its number on disk (renumbering moves the folder)
+  }
+  S.picked = new Set();
   for (const [name, items] of Object.entries(st.hidden || {})) {
     S.plan['~' + name] = items.map(i => ({ ...i, keep: true }));
     S.orig['~' + name] = name;
@@ -811,7 +819,12 @@ function renderGroups() {
       copy('channel change', (d, s) => { d.transition = s.transition ? JSON.parse(JSON.stringify(s.transition)) : null; })));
 }
 function renderChanChips() {
+  $('chans').classList.toggle('selecting', !!S.selecting);
+  renderSelBar();
   $('chans').replaceChildren(...keys().map(k =>
+    S.selecting ? el('button', { className: (S.picked.has(k) ? 'picked ' : '') + (isHidden(k) ? 'hidden' : ''),
+                   textContent: (S.picked.has(k) ? '☑ ' : '☐ ') + label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + ` (${S.plan[k].length})`,
+                   onclick: () => { S.picked.has(k) ? S.picked.delete(k) : S.picked.add(k); renderChanChips(); } }) :
     el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''),
                    textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + ` (${S.plan[k].length})`,
                    title: isHidden(k) ? 'Hidden: not in channel up/down; open with /player?ch=' + hname(k) : '',
@@ -924,6 +937,92 @@ function removeChannel() {
   if (!S.plan[S.ch].length) delete S.plan[S.ch];
   S.ch = keys()[0] ?? null; markDirty(); render();
 }
+// ── several channels at once: remove, name, renumber, rename hidden ones ──
+// move channel key old → k (its entries, settings, folder on disk, groups)
+function moveKey(old, k) {
+  S.plan[k] = S.plan[old]; delete S.plan[old];
+  if (old in S.settings) { S.settings[k] = S.settings[old]; delete S.settings[old]; }
+  if (old in S.orig) { S.orig[k] = S.orig[old]; delete S.orig[old]; }
+  for (const g of S.groups || []) g.members = g.members.map(m => m === old ? k : m);
+  if (S.ch === old) S.ch = k;
+}
+// the words a pattern can use: {n} number, {i} 1, 2, 3 …, {name} the channel's
+// name now, {first} its first video or folder (without the extension)
+function fillPattern(pat, k, i) {
+  const first = [...S.plan[k]].sort(byName)[0];
+  const words = { n: isHidden(k) ? hname(k) : k, i: String(i + 1), name: settingsOf(k).name || '',
+                  first: first ? (first.dir ? first.name : first.name.replace(/\.[^.]+$/, '')) : '' };
+  return pat.replace(/\{(n|i|name|first)\}/g, (_, w) => words[w]).trim();
+}
+function renderSelBar() {
+  const bar = $('selbar');
+  bar.style.display = S.selecting ? '' : 'none';
+  if (!S.selecting) return;
+  for (const k of [...S.picked]) if (!(k in S.plan)) S.picked.delete(k);
+  const picked = keys().filter(k => S.picked.has(k));        // in channel order
+  const nums = picked.filter(k => !isHidden(k)), hid = picked.filter(isHidden);
+  const g = groupList().find(x => x.name === S.group);
+  const done = msg => { markDirty(); render(); status(msg + ' – Save to make it so.'); };
+  bar.replaceChildren(...[
+    el('strong', { textContent: `${picked.length} picked ` }),
+    el('button', { textContent: 'all', onclick: () => { S.picked = new Set(keys()); renderChanChips(); } }),
+    el('button', { textContent: 'none', onclick: () => { S.picked.clear(); renderChanChips(); } }),
+    g && g.name !== 'All' ? el('button', { textContent: `group “${g.name}”`, onclick: () => { S.picked = new Set(g.members); renderChanChips(); } }) : null,
+    el('span', { className: 'muted', textContent: ' – ' }),
+    el('button', { textContent: 'Remove…', disabled: !picked.length, onclick: () => {
+      const real = picked.reduce((n, k) => n + S.plan[k].filter(e => e.kind === 'file').length, 0);
+      if (!confirm(`Remove ${picked.length} channel(s): ${picked.map(label).join(', ')}?` +
+                   (real ? `\n${real} real file(s) stored in their folders stay where they are.` : ''))) return;
+      for (const k of picked) {
+        S.plan[k] = S.plan[k].filter(e => e.kind === 'file');
+        if (!S.plan[k].length) { delete S.plan[k]; delete S.orig[k]; }
+      }
+      S.picked.clear();
+      if (!(S.ch in S.plan)) S.ch = keys()[0] ?? null;
+      done(`Removed ${picked.length} channel(s)`);
+    } }),
+    el('button', { textContent: 'Name…', disabled: !picked.length, title: 'Give the picked channels names (shown in buttons, badge and title {name})', onclick: () => {
+      const pat = prompt(`Name for the ${picked.length} channel(s) – up to 40 letters.\n` +
+                         `{n} number   {i} 1, 2, 3 … in channel order   {first} first video's name   {name} the name now\n` +
+                         'e.g. "Interview {i}" or "{first}".  Empty: no names.', picked.length === 1 ? settingsOf(picked[0]).name || '' : '');
+      if (pat === null) return;
+      picked.forEach((k, i) => { settingsOf(k).name = fillPattern(pat, k, i).slice(0, 40); });
+      done(`Named ${picked.length} channel(s)`);
+    } }),
+    el('button', { textContent: 'Renumber…', disabled: !nums.length, title: 'Give the picked numbered channels new numbers, keeping their order', onclick: () => {
+      const v = prompt(`New numbers for ${nums.length} numbered channel(s) (${nums.join(', ')}), in this order.\n` +
+                       'First number, and optionally the step: e.g. "11" (11, 12, 13 …) or "10 10" (10, 20, 30 …)', nums[0]);
+      if (v === null) return;
+      const [a, st = 1] = v.trim().split(/[\s,]+/).map(x => parseInt(x, 10));
+      if (!Number.isFinite(a) || !Number.isFinite(st) || st < 1) return status('⚠ Give the first number, e.g. 11, or the first number and the step, e.g. 10 10');
+      const to = nums.map((k, i) => String(a + i * st));
+      if (to.some(n => n < 0 || n > 999)) return status('⚠ Channel numbers go from 0 to 999');
+      const clash = to.filter(n => n in S.plan && !nums.includes(n));
+      if (clash.length) return status(`⚠ Channel(s) ${clash.join(', ')} are taken by channels you did not pick – pick them too, or start elsewhere`);
+      const tmp = nums.map((k, i) => { const t = '#' + i; moveKey(k, t); return t; });   // two steps: swaps work
+      tmp.forEach((t, i) => moveKey(t, to[i]));
+      S.picked = new Set([...to, ...hid]);
+      done(`Renumbered ${nums.length} channel(s): ${nums.map((k, i) => k + '→' + to[i]).join(', ')}`);
+    } }),
+    el('button', { textContent: 'Rename hidden…', disabled: !hid.length, title: 'New link names for the picked hidden channels', onclick: () => {
+      const pat = prompt(`New names for ${hid.length} hidden channel(s) (their links …/player?ch=<name> change).\n` +
+                         `{n} the name now   {i} 1, 2, 3 …   {first} first video's name   {name} the channel's name\n` +
+                         'Letters, digits, - and _ only (others become -).  e.g. "guest-{i}"', hid.length === 1 ? hname(hid[0]) : '{n}');
+      if (pat === null) return;
+      const to = hid.map((k, i) => slug(fillPattern(pat, k, i)));
+      const bad = to.find(n => !NAME_RE.test(n));
+      if (bad !== undefined) return status(`⚠ “${bad}” is not a usable name: letters, digits, - and _ (up to 40), starting with a letter or digit`);
+      if (new Set(to.map(n => n.toLowerCase())).size !== to.length) return status('⚠ Two channels would get the same name – add {i} to the pattern');
+      const clash = to.filter(n => keys().some(k => isHidden(k) && !hid.includes(k) && hname(k).toLowerCase() === n.toLowerCase()));
+      if (clash.length) return status(`⚠ Already a hidden channel: ${clash.join(', ')}`);
+      const tmp = hid.map((k, i) => { const t = '#h' + i; moveKey(k, t); return t; });
+      tmp.forEach((t, i) => moveKey(t, '~' + to[i]));
+      S.picked = new Set([...nums, ...to.map(n => '~' + n)]);
+      done(`Renamed ${hid.length} hidden channel(s)`);
+    } }),
+    el('button', { textContent: 'done', style: 'margin-left:auto', onclick: () => { S.selecting = false; render(); } })].filter(Boolean));
+}
+$('selmode').onclick = () => { S.selecting = !S.selecting; render(); };
 $('addch').onclick = () => {
   const nums = keys().filter(k => !isHidden(k)).map(Number);
   const v = prompt('Channel number', nums.length ? Math.max(...nums) + 1 : 1);
@@ -1036,7 +1135,7 @@ $('gapply').onclick = () => {
 };
 
 function planBody() {
-  const channels = {}, hidden = {}, renames = {}, settings = {};
+  const channels = {}, hidden = {}, renames = {}, renumber = {}, settings = {};
   const entry = e => e.keep ? { keep: e.name }
     : e.rename ? { root: e.src.root, rel: e.src.rel, name: e.name } : { root: e.src.root, rel: e.src.rel };
   for (const k of keys()) {
@@ -1047,9 +1146,12 @@ function planBody() {
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
-    } else channels[k] = S.plan[k].map(entry);
+    } else {
+      channels[k] = S.plan[k].map(entry);
+      if (S.orig[k] && S.orig[k] !== k) renumber[S.orig[k]] = Number(k);
+    }
   }
-  return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
+  return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
                                                   transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, caption_style: S.capStyle,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };

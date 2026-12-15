@@ -199,7 +199,23 @@ to change channels.  It closes itself after 30 idle minutes too.
   ticking channels in its panel picks the members.  With a group open,
   apply a badge preset to all of it, or copy the open channel's badge
   look, captions, card, “coming up next” or channel change to every member.  Your groups
-  are kept in `movies/pytv.json` and follow hidden channels you rename.
+  are kept in `movies/pytv.json` and follow channels you renumber or rename.
+* **Several channels at once:** **select…** (next to *+ hidden*) turns
+  the channel buttons into tick boxes – pick channels one by one, or
+  *all*, *none* or the open group – then:
+  * **Remove…** – the picked channels go (real files stored in their
+    folders stay where they are).
+  * **Name…** – one pattern for all of them: `{n}` the number, `{i}`
+    1, 2, 3 … in channel order, `{first}` the first video's name, `{name}`
+    the name now; e.g. `Interview {i}`.  Empty clears the names.
+  * **Renumber…** – new numbers for the picked numbered channels, in
+    their order: `11` gives 11, 12, 13 …, `10 10` gives 10, 20, 30 ….
+    Numbers taken by channels you did not pick are refused; shifting a run
+    (1, 2, 3 → 2, 3, 4) works.  On Save each folder is moved whole
+    (`chan_01` → `chan_02`), its links, card and settings with it.
+  * **Rename hidden…** – new link names for the picked hidden channels,
+    with the same pattern words, e.g. `guest-{i}`.
+  Nothing changes on disk until **Save**.
 * **Captions:** a video's `.srt` (same name, next to it or in a `subs`
   folder beside it; case, punctuation and words like `H264` may differ) is
   shown as captions in both players, from the same parsed cues.  Per
