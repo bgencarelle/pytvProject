@@ -271,13 +271,15 @@ def _site(lib: Library) -> dict:
         st = {}
     st = st if isinstance(st, dict) else {}
     st.setdefault("captions_default", bool(getattr(config, "CAPTIONS_DEFAULT", True)))
+    st.setdefault("pause_cards", bool(getattr(config, "PAUSE_CARDS", True)))
     return st
 
 
 def _write_site(lib: Library, new: dict) -> None:
     st = _site(lib)
-    if "captions_default" in new:
-        st["captions_default"] = bool(new["captions_default"])
+    for k in ("captions_default", "pause_cards"):
+        if k in new:
+            st[k] = bool(new[k])
     with open(os.path.join(lib.movies, GLOBAL_SETTINGS), "w", encoding="utf-8") as f:
         json.dump(st, f, indent=2)
 
@@ -402,13 +404,13 @@ def name_matcher(q: str):
 
 
 def find(lib: Library, root: int, rel: str, q: str) -> dict:
-    """Videos whose names match *q*, in this folder and every folder below,
-    in natural order of name (then folder)."""
+    """Videos (and card images) whose names match *q*, in this folder and
+    every folder below, in natural order of name (then folder)."""
     match = name_matcher(q)
     top = lib.resolve(root, rel)
     if not os.path.isdir(top):
         raise ValueError("not a folder")
-    found, seen, more = [], set(), False
+    found, imgs, seen, more = [], [], set(), False
     stack = [top]
     while stack and not more:
         d = stack.pop()
@@ -429,22 +431,29 @@ def find(lib: Library, root: int, rel: str, q: str) -> dict:
                     continue
             except OSError:
                 continue
-            if VIDEO_RE.search(ent.name) and match(ent.name):
+            is_vid, is_img = VIDEO_RE.search(ent.name), CARD_RE.search(ent.name)
+            if (is_vid or is_img) and match(ent.name):
                 real = os.path.realpath(ent.path)
                 if not (os.path.isfile(real) and lib.allowed(real)):
                     continue
-                if len(found) >= FIND_MAX:
+                if len(found) + len(imgs) >= FIND_MAX:
                     more = True
                     break
                 where = os.path.relpath(d, top)
-                found.append({**_video_info(ent.name, real),
-                              "folder": "" if where == "." else where})
-    found.sort(key=lambda v: (natural_key(v["name"]), natural_key(v["folder"])))
+                where = "" if where == "." else where
+                if is_vid:
+                    found.append({**_video_info(ent.name, real), "folder": where})
+                else:      # images, for pause cards
+                    imgs.append({"name": ent.name, "real": real, "folder": where,
+                                 "size": os.path.getsize(real)})
+    for lst in (found, imgs):
+        lst.sort(key=lambda v: (natural_key(v["name"]), natural_key(v["folder"])))
     base = os.path.relpath(top, lib.roots[root])
     base = "" if base == "." else base
-    for v in found:   # library path of each result, for adding
+    for v in found + imgs:   # library path of each result, for adding
         v["rel"] = "/".join(p for p in (base, v["folder"], v["name"]) if p)
-    return {"root": root, "path": base, "q": q, "videos": found, "more": more}
+    return {"root": root, "path": base, "q": q, "videos": found,
+            "images": imgs, "more": more}
 
 
 def tree(lib: Library, root: int, rel: str) -> dict:

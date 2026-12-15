@@ -38,7 +38,19 @@ def _probe_duration_us(fp: str) -> int:
         return 0
 
 
-def _build_channel(dir_path: str) -> Tuple[List[str], List[int]]:
+def pause_cards_on(root: str) -> bool:
+    """Pause cards between videos?  movies/pytv.json, else config."""
+    try:
+        with open(os.path.join(root, "pytv.json"), encoding="utf-8") as f:
+            st = json.load(f)
+        if isinstance(st, dict) and "pause_cards" in st:
+            return bool(st["pause_cards"])
+    except (OSError, ValueError):
+        pass
+    return bool(getattr(config, "PAUSE_CARDS", True))
+
+
+def _build_channel(dir_path: str, pauses: bool = True) -> Tuple[List[str], List[int]]:
     """Return (files, durations_us) including pause sentinels."""
     files, durs = [], []
     # videos, and folders of videos (sub-folders too), in natural order
@@ -48,7 +60,7 @@ def _build_channel(dir_path: str) -> Tuple[List[str], List[int]]:
             files.append(rel)
             durs.append(dur)
 
-    add_pause = len(files) > 1 or getattr(config, "SINGLE_VID_PAUSE", False)
+    add_pause = pauses and (len(files) > 1 or getattr(config, "SINGLE_VID_PAUSE", False))
     if not add_pause:
         return files, durs
 
@@ -101,12 +113,13 @@ def build_all_playlists(root: str | None = None) -> None:
     if not os.path.isdir(root):
         sys.exit(f"Movies path not found: {root}")
 
-    print(f"Scanning {root}")
+    pauses = pause_cards_on(root)
+    print(f"Scanning {root}" + ("" if pauses else "  (no pause cards)"))
     for ent in os.scandir(root):
         if ent.is_dir() and CHAN_RE.match(ent.name):
             ch = int(CHAN_RE.match(ent.name).group(1))
             print(f"· Channel {ch:02d} ({ent.path})")
-            files, durs = _build_channel(ent.path)
+            files, durs = _build_channel(ent.path, pauses)
             _write_playlist(ent.path, files, durs)
 
     hidden = os.path.join(root, "hidden")          # link-only channels
@@ -114,7 +127,7 @@ def build_all_playlists(root: str | None = None) -> None:
         for ent in sorted(os.scandir(hidden), key=lambda e: e.name):
             if ent.is_dir() and not ent.name.startswith("."):
                 print(f"· Hidden channel {ent.name} ({ent.path})")
-                files, durs = _build_channel(ent.path)
+                files, durs = _build_channel(ent.path, pauses)
                 _write_playlist(ent.path, files, durs)
 
 

@@ -43,6 +43,7 @@
 <header>
   <h1>PyTV channels</h1>
   <label title="Whether players start with captions shown – viewers switch them with the “c” key"><input type="checkbox" id="ccdefault"> Captions on at start</label>
+  <label title="A 3-second card between videos, on every channel. Off: videos play back to back (the schedule changes when saved – both players follow it)"><input type="checkbox" id="pausecards"> Pause cards between videos</label>
   <span id="dirty" class="muted"></span>
   <button id="save">Save</button>
   <button id="finish" class="primary">Finish &amp; close</button>
@@ -132,6 +133,7 @@ function markDirty(v = true) { S.dirty = v; $('dirty').textContent = v ? 'unsave
 function loadState(st) {
   S.roots = st.roots;
   $('ccdefault').checked = st.site ? st.site.captions_default !== false : true;
+  $('pausecards').checked = st.site ? st.site.pause_cards !== false : true;
   S.plan = {}; S.orig = {};
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
@@ -224,11 +226,25 @@ function videoRow(v, src, extra, entry) {
                    title: canAdd ? `Add to channel ${to}` : 'Pick or create a channel first',
                    onclick: () => addFile(entry || { name: v.name, real: v.real, subs: v.subs, src }) }));
 }
+function imageRow(im, src, extra) {
+  const canAdd = S.ch !== null, to = canAdd ? label(S.ch) : '';
+  const card = { name: im.name, real: im.real, src };
+  const on = keys().filter(k => settingsOf(k).card?.real === im.real);
+  return el('div', { className: 'row' },
+    el('span', { className: 'name', textContent: '🖼 ' + im.name }),
+    extra || null,
+    on.length ? el('span', { className: 'tag on', textContent: 'card: ' + on.map(label).join(', ') }) : null,
+    el('span', { className: 'muted', textContent: fmtSize(im.size) }),
+    el('button', { textContent: 'card', disabled: !canAdd, title: canAdd ? `Show this image on channel ${to}'s pause cards` : 'Pick or create a channel first',
+                   onclick: () => { settingsOf(S.ch).card = card; markDirty(); render(); status(`Card set on channel ${to}.`); } }),
+    el('button', { textContent: 'card for all', disabled: !keys().length, title: 'Show this image on every channel\'s pause cards',
+                   onclick: () => { for (const k of keys()) settingsOf(k).card = card; markDirty(); render(); status('Card set on every channel.'); } }));
+}
 function renderFound() {
   const F = S.found, canAdd = S.ch !== null, to = canAdd ? label(S.ch) : '';
   const where = (S.roots[F.root]?.label || '') + (F.path ? '/' + F.path : '');
   const head = el('div', { className: 'row', style: 'flex-wrap:wrap' },
-    el('strong', { textContent: `${F.videos.length}${F.more ? '+' : ''} video(s) named like “${F.q}”` }),
+    el('strong', { textContent: `${F.videos.length}${F.more ? '+' : ''} video(s)` + ((F.images || []).length ? ` and ${F.images.length} image(s)` : '') + ` named like “${F.q}”` }),
     el('span', { className: 'muted', textContent: ` in ${where} and below` }),
     F.path ? el('button', { textContent: '↑ look one folder up', onclick: () => runFind(F.q, { root: F.root, path: upOne(F.path) }) }) : null,
     ...F.parts.filter(p => p !== F.q).map(p => el('button', { textContent: `≈ “${p}” instead`, onclick: () => runFind(p, { root: F.root, path: F.path }) })),
@@ -238,8 +254,10 @@ function renderFound() {
                                     markDirty(); render(); status(`Added ${n} video(s) to channel ${to}.`); } }),
     el('button', { textContent: 'Back to the folder', onclick: () => { S.found = null; render(); } }));
   const rows = F.videos.map(v => videoRow(v, { root: F.root, rel: v.rel }, el('span', { className: 'muted', textContent: v.folder || '' }), foundEntry(v)));
+  for (const im of F.images || [])
+    rows.push(imageRow(im, { root: F.root, rel: im.rel }, el('span', { className: 'muted', textContent: im.folder || '' })));
   if (F.more) rows.push(el('div', { className: 'row muted', textContent: 'Only the first 2000 shown – type more of the name, or search a folder further in.' }));
-  if (!F.videos.length) rows.push(el('div', { className: 'row muted', textContent: 'Nothing found – try fewer letters, or “↑ look one folder up”.' }));
+  if (!F.videos.length && !(F.images || []).length) rows.push(el('div', { className: 'row muted', textContent: 'Nothing found – try fewer letters, or “↑ look one folder up”.' }));
   $('files').replaceChildren(head, ...rows);
 }
 function renderFiles() {
@@ -265,17 +283,8 @@ function renderFiles() {
     const rel = L.path ? L.path + '/' + v.name : v.name;
     rows.push(videoRow(v, { root: S.root, rel }));
   }
-  for (const im of L.images || []) {
-    const rel = L.path ? L.path + '/' + im.name : im.name;
-    const card = { name: im.name, real: im.real, src: { root: S.root, rel } };
-    rows.push(el('div', { className: 'row' },
-      el('span', { className: 'name', textContent: '🖼 ' + im.name }),
-      el('span', { className: 'muted', textContent: fmtSize(im.size) }),
-      el('button', { textContent: 'card', disabled: !canAdd, title: canAdd ? `Show this image on channel ${to}'s pause cards` : 'Pick or create a channel first',
-                     onclick: () => { settingsOf(S.ch).card = card; markDirty(); render(); } }),
-      el('button', { textContent: 'card for all', disabled: !keys().length, title: 'Show this image on every channel\'s pause cards',
-                     onclick: () => { for (const k of keys()) settingsOf(k).card = card; markDirty(); render(); status('Card set on every channel.'); } })));
-  }
+  for (const im of L.images || [])
+    rows.push(imageRow(im, { root: S.root, rel: L.path ? L.path + '/' + im.name : im.name }));
   if (!L.videos.length && S.root === 0 && !L.path)
     rows.unshift(el('div', { className: 'row muted', textContent: 'Your videos are somewhere else? Type their folder in “Go to folder” above, or press “home” or “whole computer”.' }));
   if (!rows.length) rows.push(el('div', { className: 'row muted', textContent: 'No folders, videos or images here.' }));
@@ -313,16 +322,23 @@ function renderChannels() {
     el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
     el('div', { style: 'flex-basis:100%;display:flex;gap:.8rem;align-items:center;flex-wrap:wrap' },
+      ...($('pausecards').checked ? [
       el('label', {}, el('input', { type: 'checkbox', checked: st.up_next,
                                     onchange: e => { st.up_next = e.target.checked; markDirty(); } }),
          ' “Just played / Coming up next” on pause cards'),
-      el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black) – pick an image in the library' }),
-         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null)),
+      el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black)' }),
+         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null),
+      el('div', { className: 'muted', style: 'flex-basis:100%;font-size:.85em' },
+         'Card image: find a .png, .jpg or .webp in the library on the left (or type part of its name in Find) and press “card” on it. ',
+         'Copy new images to the server first, e.g. into movies/.')]
+      : [el('span', { className: 'muted', textContent: 'Pause cards are off for every channel (top of the page) – videos play back to back.' })])),
     el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap' },
       el('label', {}, el('input', { type: 'checkbox', checked: st.captions.on,
                                     onchange: e => { st.captions.on = e.target.checked; markDirty(); } }),
          ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
       fontSelect(st.captions),
+      el('span', { className: 'muted', style: 'font-size:.85em', title: 'The list is read when this page loads' },
+         'More fonts: put .ttf/.otf files in movies/fonts on the server, then reload this page.'),
       el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
                                              oninput: e => { st.captions.size = Number(e.target.value) || 4.5; markDirty(); } }), ' % of screen height'),
       el('button', { textContent: 'same captions on all channels', onclick: () => {
@@ -506,7 +522,7 @@ function planBody() {
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
     } else channels[k] = S.plan[k].map(entry);
   }
-  return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked } };
+  return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked } };
 }
 async function save(finish) {
   if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;
@@ -528,6 +544,7 @@ async function save(finish) {
   $('save').disabled = $('finish').disabled = false;
 }
 $('ccdefault').onchange = () => markDirty();
+$('pausecards').onchange = () => { markDirty(); render(); };
 $('save').onclick = () => save(false);
 $('finish').onclick = () => save(true);
 addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });

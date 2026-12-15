@@ -134,17 +134,27 @@ to change channels.  It closes itself after 30 idle minutes too.
   up/down and the schedule doesn't list them: the browser player opens one
   only by its link, `/player?ch=<name>` (leaving it goes to the numbered
   channels).  Rename them in the page.  The local player doesn't show them.
+* **Pause cards between videos** (top of the page, saved in
+  `movies/pytv.json`; `PAUSE_CARDS` in `config.py` is the default) turns the
+  3-second card between videos on or off for every channel.  Off, videos
+  play back to back.  Either way both players follow the same playlists,
+  so they stay in sync – but the schedule itself changes when you switch,
+  so the browser player picks it up after Save (reload its page) and the
+  local player needs a restart.
 * Per channel: **“Just played / Coming up next”** on pause cards on or off,
-  and a **card image** (png/jpg/webp from the library) shown during the
-  pause – stored as `channel.json` plus a `card.<ext>` link in the channel
-  folder.  Pauses stay 3 s, so the schedule and sync are unchanged; the
-  static between channels is the same for every channel.
+  and a **card image** shown during the pause – a png/jpg/webp found in the
+  library list (browse to it, or type part of its name in **Find**) and
+  set with its **card** or **card for all** button.  Copy new images to
+  the server first, e.g. into `movies/`.  Stored as `channel.json` plus a
+  `card.<ext>` link in the channel folder.  The static between channels is
+  the same for every channel.
 * **Captions:** a video's `.srt` (same name, next to it or in a `subs`
   folder beside it; case, punctuation and words like `H264` may differ) is
   shown as captions in both players, from the same parsed cues.  Per
   channel: on/off, size (% of the screen height) and the font – from
   `movies/fonts/`, a `--fonts` folder, or the system's fonts.  A chosen
-  font is copied into `movies/fonts/`, so every machine and browser uses
+  font is copied into `movies/fonts/` – to add your own, put `.ttf`/`.otf`
+  files there and reload the page – so every machine and browser uses
   the same file (check the font's licence before serving it publicly).
   `cc` marks videos that have captions.  **Captions on at start** (top of
   the page, saved in `movies/pytv.json`) decides whether players start
