@@ -159,6 +159,12 @@ to change channels.  It closes itself after 30 idle minutes too.
   preset** (kept in `movies/pytv.json`, offered on every channel); a preset
   changes the look and keeps each channel's own words.  Both players draw
   the same badge.
+* **Groups** (above the channel buttons): *All*, *Numbered* and *Hidden*
+  are made for you; **+ group** makes your own (e.g. *Interviewees*), and
+  ticking channels in its panel picks the members.  With a group open,
+  apply a badge preset to all of it, or copy the open channel's badge
+  look, captions, card or “coming up next” to every member.  Your groups
+  are kept in `movies/pytv.json` and follow hidden channels you rename.
 * **Captions:** a video's `.srt` (same name, next to it or in a `subs`
   folder beside it; case, punctuation and words like `H264` may differ) is
   shown as captions in both players, from the same parsed cues.  Per

@@ -80,6 +80,8 @@
   <section>
     <h2>Channels <button id="addch" title="New numbered channel">+ channel</button>
       <button id="addhidden" title="New hidden channel, reachable only by its link">+ hidden</button></h2>
+    <div class="bar chips" id="groups"></div>
+    <div class="bar" id="grpanel" style="display:none"></div>
     <div class="bar chips" id="chans"></div>
     <div class="bar" id="chbar"></div>
     <div class="list" id="entries"></div>
@@ -134,6 +136,7 @@ function loadState(st) {
   S.roots = st.roots;
   $('ccdefault').checked = st.site ? st.site.captions_default !== false : true;
   $('pausecards').checked = st.site ? st.site.pause_cards !== false : true;
+  S.groups = ((st.site && st.site.groups) || []).map(g => ({ name: g.name, members: [...g.members] }));
   S.presets = ((st.site && st.site.badge_presets) || []).map(p => ({ name: p.name, style: { ...p.style, font: p.style.font ? { folder: p.style.font } : null } }));
   S.plan = {}; S.orig = {};
   S.settings = {};
@@ -390,7 +393,68 @@ function renameHidden(input) {
   S.plan[k] = S.plan[old]; delete S.plan[old];
   if (old in S.settings) { S.settings[k] = S.settings[old]; delete S.settings[old]; }
   if (old in S.orig) { S.orig[k] = S.orig[old]; delete S.orig[old]; }
+  for (const g of S.groups || []) g.members = g.members.map(m => m === old ? k : m);
   S.ch = k; markDirty(); render();
+}
+// ── channel groups: built-in ones plus yours (movies/pytv.json) ──────────
+function groupList() {
+  const ks = keys();
+  return [
+    { name: 'All', members: ks, auto: true },
+    { name: 'Numbered', members: ks.filter(k => !isHidden(k)), auto: true },
+    { name: 'Hidden', members: ks.filter(isHidden), auto: true },
+    ...(S.groups || []).map(g => ({ ...g, members: g.members.filter(m => m in S.plan), own: g })),
+  ];
+}
+function renderGroups() {
+  const gl = groupList();
+  $('groups').replaceChildren(el('span', { className: 'muted', textContent: 'Groups: ' }),
+    ...gl.map(g => el('button', { className: g.name === S.group ? 'sel' : '', textContent: `${g.name} (${g.members.length})`,
+      title: g.auto ? 'Made automatically' : 'Your group', onclick: () => { S.group = S.group === g.name ? null : g.name; render(); } })),
+    el('button', { textContent: '+ group', title: 'A new group – starting with the channel you have open', onclick: () => {
+      const name = (prompt('Group name (e.g. Interviewees):') || '').trim();
+      if (!name) return;
+      if (gl.some(g => g.name.toLowerCase() === name.toLowerCase())) return status(`⚠ There is already a group “${name}”`);
+      (S.groups = S.groups || []).push({ name: name.slice(0, 40), members: S.ch !== null ? [S.ch] : [] });
+      S.group = name.slice(0, 40); markDirty(); render(); } }));
+  const g = gl.find(x => x.name === S.group);
+  const P = $('grpanel');
+  if (!g) { P.style.display = 'none'; P.replaceChildren(); return; }
+  P.style.display = '';
+  const mem = g.members;
+  const all = [...BADGE_PRESETS, ...(S.presets || [])];
+  const applyPreset = el('select', { onchange: e => {
+      const p = all[Number(e.target.value)]; if (!p) return;
+      for (const k of mem) settingsOf(k).badge = { ...styleOf(p.style), text: settingsOf(k).badge.text };
+      markDirty(); render(); status(`Badge look “${p.name}” applied to ${mem.length} channel(s) in ${g.name} – each kept its own words.`); } },
+    el('option', { value: '', textContent: 'Apply a badge preset to the group…' }),
+    el('optgroup', { label: 'Ready-made' }, ...BADGE_PRESETS.map((p, i) => el('option', { value: i, textContent: p.name }))),
+    ...(S.presets && S.presets.length ? [el('optgroup', { label: 'Saved' }, ...S.presets.map((p, i) => el('option', { value: BADGE_PRESETS.length + i, textContent: p.name })))] : []));
+  const from = S.ch !== null ? label(S.ch) : null;
+  const copy = (what, fn) => el('button', { textContent: what, disabled: from === null,
+    title: from === null ? 'Open a channel first' : `Copy channel ${from}'s ${what} to every channel in ${g.name}`,
+    onclick: () => { const src = settingsOf(S.ch); for (const k of mem) if (k !== S.ch) fn(settingsOf(k), src); markDirty(); render(); status(`Channel ${from}'s ${what} copied to ${g.name}.`); } });
+  P.replaceChildren(
+    el('div', { style: 'flex-basis:100%;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' },
+      el('strong', { textContent: `Group “${g.name}”` }),
+      el('span', { className: 'muted', textContent: mem.length ? ' – ' + mem.map(label).join(', ') : ' – no channels yet' }),
+      g.own ? el('button', { textContent: 'rename', onclick: () => {
+        const n = (prompt('New name:', g.name) || '').trim(); if (!n || n === g.name) return;
+        if (groupList().some(x => x.name.toLowerCase() === n.toLowerCase())) return status(`⚠ There is already a group “${n}”`);
+        g.own.name = n.slice(0, 40); S.group = g.own.name; markDirty(); render(); } }) : null,
+      g.own ? el('button', { textContent: 'delete group', title: 'Only the group goes – its channels stay', onclick: () => {
+        S.groups = S.groups.filter(x => x !== g.own); S.group = null; markDirty(); render(); } }) : null),
+    g.own ? el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;flex-wrap:wrap' },
+      el('span', { className: 'muted', textContent: 'Members:' }),
+      ...keys().map(k => el('label', {}, el('input', { type: 'checkbox', checked: g.own.members.includes(k), onchange: e => {
+        g.own.members = e.target.checked ? [...g.own.members, k] : g.own.members.filter(m => m !== k); markDirty(); render(); } }), ' ' + label(k)))) : null,
+    el('div', { style: 'flex-basis:100%;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' },
+      applyPreset,
+      el('span', { className: 'muted', textContent: from === null ? '' : ` or copy from channel ${from}:` }),
+      copy('badge look', (d, s) => { d.badge = { ...styleOf(s.badge), text: d.badge.text }; }),
+      copy('captions', (d, s) => { d.captions = { ...s.captions }; }),
+      copy('card', (d, s) => { d.card = !s.card ? null : s.card.src ? { ...s.card, keep: false } : d.card; }),
+      copy('“coming up next”', (d, s) => { d.up_next = s.up_next; })));
 }
 function renderChannels() {
   $('chans').replaceChildren(...keys().map(k =>
@@ -447,7 +511,7 @@ function renderChannels() {
                    onclick: () => { S.plan[S.ch] = S.plan[S.ch].filter(x => x !== e); markDirty(); render(); } })))
     : [el('div', { className: 'row muted', textContent: 'Empty – add videos from the library.' })]));
 }
-function render() { renderRoots(); renderCrumbs(); renderFiles(); renderChannels(); }
+function render() { renderRoots(); renderCrumbs(); renderFiles(); renderGroups(); renderChannels(); }
 
 $('gotoform').addEventListener('submit', async ev => {
   ev.preventDefault();
@@ -616,6 +680,7 @@ function planBody() {
     } else channels[k] = S.plan[k].map(entry);
   }
   return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
+                                                  groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }
 async function save(finish) {

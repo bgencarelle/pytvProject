@@ -274,6 +274,10 @@ def state(lib: Library) -> dict:
     }
 
 
+# a channel group's member: "7" (numbered) or "~haru" (hidden)
+_GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
+
+
 def _site(lib: Library) -> dict:
     """Site-wide settings, movies/pytv.json."""
     try:
@@ -289,6 +293,12 @@ def _site(lib: Library) -> dict:
         {"name": str(p["name"])[:40], "style": normalize_badge(p.get("style"))}
         for p in (presets if isinstance(presets, list) else [])
         if isinstance(p, dict) and isinstance(p.get("name"), str)]
+    groups = st.get("groups")
+    st["groups"] = [
+        {"name": str(g["name"])[:40],
+         "members": [m for m in g.get("members", []) if isinstance(m, str) and _GROUP_KEY.match(m)]}
+        for g in (groups if isinstance(groups, list) else [])
+        if isinstance(g, dict) and isinstance(g.get("name"), str)]
     for p in st["badge_presets"]:           # font gone from movies/fonts: default
         f = p["style"]["font"]
         if f and not os.path.isfile(os.path.join(lib.fonts_dir, f)):
@@ -311,6 +321,13 @@ def _write_site(lib: Library, new: dict) -> None:
             style.pop("text", None)
             out.append({"name": str(p["name"]).strip()[:40], "style": style})
         st["badge_presets"] = out
+    if isinstance(new.get("groups"), list):            # your channel groups
+        st["groups"] = [
+            {"name": str(g["name"]).strip()[:40],
+             "members": list(dict.fromkeys(
+                 m for m in g.get("members", []) if isinstance(m, str) and _GROUP_KEY.match(m)))}
+            for g in new["groups"][:50]
+            if isinstance(g, dict) and str(g.get("name", "")).strip()]
     with open(os.path.join(lib.movies, GLOBAL_SETTINGS), "w", encoding="utf-8") as f:
         json.dump(st, f, indent=2)
 
