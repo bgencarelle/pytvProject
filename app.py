@@ -7,7 +7,7 @@ through the same GStreamer sink.  Input is dispatched by events.py.
 """
 from __future__ import annotations
 
-import bisect, os, random, time
+import bisect, json, os, random, sys, time
 from typing import Optional
 
 import gi  # silence version warning
@@ -15,7 +15,8 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
 import config
-from channel_manager import ChannelManager, PAUSE_SENTINEL
+from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOADED_STAMP,
+                             code_changed, code_files)
 from ordering         import playable
 from display          import Display, FrameClock, get_font, text_image
 from overlays         import badge_always, draw_badge, draw_overlay
@@ -23,6 +24,9 @@ import captions
 from renderer         import render_frame
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
+
+
+CODE_AT_START = code_files()      # to notice updated code (a Save then restarts)
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
@@ -157,7 +161,78 @@ class TVEmulator:
         if not hasattr(config, "SHOW_OVERLAYS"):
             config.SHOW_OVERLAYS = False
 
+        # the setup page's Save (configure.py touches movies/.pytv-changed)
+        self._stamp      = os.path.join(self.ch_mgr.root_dir, CHANGED_STAMP)
+        self._stamp_seen = self._stamp_mtime()
+        self._stamp_next = time.monotonic() + 2
+        self._loaded(os.environ.pop("PYTV_RESTARTED", "") == "1")
+
         self._open_channel(self.curr_ch)
+
+    # ── a Save in the setup page: new channels and settings, no restart ────
+    def _stamp_mtime(self) -> float:
+        try:
+            return os.stat(self._stamp).st_mtime
+        except OSError:
+            return 0.0
+
+    def _loaded(self, restarted: bool = False) -> None:
+        """Tell configure.py this player has that Save (it says so)."""
+        fp = os.path.join(self.ch_mgr.root_dir, LOADED_STAMP)
+        try:
+            with open(fp + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({"stamp": self._stamp_seen, "restarted": restarted,
+                           "pid": os.getpid(), "local": True}, f)
+            os.replace(fp + ".tmp", fp)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _shape(chan):
+        return (chan.files, chan.durations_us) if chan else None
+
+    def _check_saved(self) -> bool:
+        """Every 2 s: after a Save, carry on with the new channels and
+        settings (the picture only reloads if this channel's videos
+        changed).  Returns True to restart: the code was updated."""
+        now = time.monotonic()
+        if now < self._stamp_next:
+            return False
+        self._stamp_next = now + 2
+        m = self._stamp_mtime()
+        if m == self._stamp_seen:
+            return False
+        self._stamp_seen = m
+        if code_changed(CODE_AT_START):
+            return True
+        try:
+            new = ChannelManager(self.ch_mgr.root_dir)
+        except Exception as e:                  # keep playing the old ones
+            print(f"Channel reload failed: {e}", flush=True)
+            return False
+        old, self.ch_mgr = self.ch_mgr, new
+        print(f"Channels reloaded ({len(new.channels)} channels)", flush=True)
+        if new.captions_default != old.captions_default:
+            self.show_captions = new.captions_default
+        if self.phase == "static" and self.next_ch not in new.channels:
+            self.next_ch = new.min_ch           # where it was going is gone
+        if self.phase == "normal":
+            if self.curr_ch not in new.channels:
+                self.curr_ch = new.min_ch
+                self._open_channel(self.curr_ch)
+            elif self._shape(new.channels.get(self.curr_ch)) != \
+                    self._shape(old.channels.get(self.curr_ch)):
+                self.curr_path = ""             # its videos changed: open the new one
+                self._open_channel(self.curr_ch, overlay=False)
+        self._pause_key = None
+        self._dirty = True
+        self._loaded()
+        try:                            # browsers on its web remote (:8080) too
+            import web_player
+            web_player.BROADCAST.post(web_player.versions(new))
+        except Exception:               # noqa: BLE001
+            pass
+        return False
 
     # ── path/offset --------------------------------------------------------
     def _path_off(self, ch: int, when: float):
@@ -250,7 +325,11 @@ class TVEmulator:
 
     def run(self):
         running = True
+        restart = False
         while running:
+            if self._check_saved():
+                restart, running = True, False
+                break
             for key in self.display.keys():
                 EventManager.handle(key, self.phase, self.curr_ch, self.ch_mgr)
 
@@ -353,6 +432,10 @@ class TVEmulator:
 
         self.player.close()
         self.display.close()
+        if restart:                    # same process, the updated code
+            print("Restarting: the player's code was updated", flush=True)
+            os.environ["PYTV_RESTARTED"] = "1"
+            os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
 if __name__ == "__main__":

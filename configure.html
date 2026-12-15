@@ -962,7 +962,7 @@ async function save(finish) {
       $('done').style.display = 'block';
       $('donenotes').textContent = r.notes.join('\n');
       sessionStorage.removeItem('pytv.t');
-      status('Done. (The local player needs a restart.)');
+      status('Done.');
       return;
     }
     loadState(r.state); if (S.tab === 'look') renderLook(); else render();

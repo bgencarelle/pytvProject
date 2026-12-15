@@ -832,6 +832,8 @@ def _player_note(lib: Library, stamp: float, wait: float = 15) -> list[str]:
     try:
         os.kill(int(first.get("pid", 0)), 0)
     except ProcessLookupError:
+        if first.get("local"):
+            return ["The TV player isn't running: it has the new settings when it starts."]
         return ["The browser player isn't running (sudo systemctl start pytv-web): "
                 "it has the new settings when it starts."]
     except (OSError, ValueError, TypeError):
@@ -839,6 +841,9 @@ def _player_note(lib: Library, stamp: float, wait: float = 15) -> list[str]:
     end = time.monotonic() + wait
     while time.monotonic() < end:
         d = read()
+        if d.get("stamp") == stamp and d.get("local"):
+            return ["The TV player restarted (its code was updated) and has the new "
+                    "settings." if d.get("restarted") else "The TV player has the new settings."]
         if d.get("stamp") == stamp:
             if d.get("restarted"):
                 return ["The browser player's server restarted (its code was updated) "
@@ -848,6 +853,8 @@ def _player_note(lib: Library, stamp: float, wait: float = 15) -> list[str]:
                     (f"; {n} open player(s) switched to them." if n else
                      " (nothing that players see changed)." if "players" in d else ".")]
         time.sleep(0.25)
+    if first.get("local"):
+        return ["The TV player hasn't taken the new settings yet – is it running?"]
     return ["The browser player hasn't taken the new settings yet – it may be busy, or "
             "stopped (sudo systemctl status pytv-web)."]
 

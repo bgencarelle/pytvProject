@@ -141,7 +141,9 @@ to change channels.  It closes itself after 30 idle minutes too.
   code was updated since the servers started (a `git pull` or a patch),
   Save also restarts them in place – `pytv-web` and, with `--stay`, the
   setup page itself – and open players reload the page once if the
-  player's own files (`web/`) changed.  The local player needs a restart.
+  player's own files (`web/`) changed.  The local player (`main.py`, the
+  TV) does the same: after a Save it carries on with the new channels and
+  settings by itself, and restarts if its code was updated.
 * **Make channels from these folders…** (shown in a folder of folders)
   builds channels in one go.  For interviews kept as one folder per
   question (`Marker 01/01_haru_….mov`, …):
@@ -160,8 +162,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   3-second card between videos on or off for every channel.  Off, videos
   play back to back.  Either way both players follow the same playlists,
   so they stay in sync – but the schedule itself changes when you switch,
-  so the browser player picks it up after Save and the local player needs
-  a restart.
+  so both players pick it up after Save.
 * Per channel: **“Just played / Coming up next”** on pause cards on or off,
   and a **card image** shown during the pause – a png/jpg/webp found in the
   library list (browse to it, or type part of its name in **Find**) and
