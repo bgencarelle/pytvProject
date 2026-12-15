@@ -52,7 +52,7 @@ import captions
 import chrony_status
 import config
 from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
-                             TITLE_FADE, TITLE_POS, TITLE_DEFAULT,
+                             TITLE_FADE, TITLE_POS, TITLE_DEFAULT, GUIDE_COLOURS,
                              ChannelManager, code_changed, code_files)
 from ordering import copy_path, playable
 
@@ -270,6 +270,12 @@ def _guide_json(ch_mgr: ChannelManager) -> dict:
         "title": {**TITLE_DEFAULT, "on": False, "under": "", "font": None},
         "card": None, "name": g["name"], "transition": None,
         "span_min": g["span"],
+        # its look: words at the top, font, size and colours
+        "look": {"title": g["title"] or g["name"], "size": g["size"], "spotlight": g["spotlight"],
+                 "font": (f"/fonts/{urllib.parse.quote(g['font'])}"
+                          if g["font"] and os.path.isfile(os.path.join(ch_mgr.root_dir, "fonts", g["font"]))
+                          else None),
+                 **{k: g[k] for k in GUIDE_COLOURS}},
     }
 
 

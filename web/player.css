@@ -20,43 +20,67 @@ video, #static, .card, #start {
 video { object-fit: var(--fit, contain); background: #000; visibility: hidden; }
 video.on { visibility: visible; }
 
-/* the guide channel (player.js drawGuide): a row of bars per channel */
+/* the guide channel (player.js drawGuide): a row of bars per channel; its
+   colours and font come from the setup page (--g-…, set on #guide) */
 #guide {
+  --g-bg: #0b1630; --g-fg: #e8eefc; --g-accent: #ffd34d; --g-bar: #1d3a78; --g-now: #2f5fc4; --g-bt: #e8eefc;
   position: absolute; inset: 0; display: none; flex-direction: column; overflow: hidden;
-  background: linear-gradient(180deg, #0b1630, #050a18); color: #e8eefc;
+  background: var(--g-bg);
+  background: linear-gradient(180deg, var(--g-bg), color-mix(in srgb, var(--g-bg) 50%, #000));
+  color: var(--g-fg);
   font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
   padding: calc(var(--h) * 2) calc(var(--h) * 2) 0;
 }
 #guide.on { display: flex; }
-#guide .ghead {
-  display: flex; gap: 1.2em; align-items: baseline; height: calc(var(--h) * 9);
-  font-size: calc(var(--h) * 5); font-weight: bold; letter-spacing: .03em;
-}
-#guide .ghead span:nth-child(2) { color: #ffd34d; }
+#guide .ghead { display: flex; gap: .6em; align-items: center; flex: none; white-space: nowrap; overflow: hidden; }
+#guide .gtitle { color: var(--g-accent); font-weight: bold; overflow: hidden; text-overflow: ellipsis; }
+#guide .gclock { color: var(--g-accent); font-weight: bold; font-variant-numeric: tabular-nums; }
 #guide .gpage { font-size: .6em; opacity: .7; font-weight: normal; }
-#guide .grow { display: flex; border-top: 1px solid rgba(255,255,255,.12); }
-#guide .gruler { height: calc(var(--h) * 4.5); border: 0; font-size: calc(var(--h) * 2.6); color: #9fb0d8; }
+#guide .grow { display: flex; flex: none; border-top: 1px solid color-mix(in srgb, var(--g-fg) 14%, transparent); }
+#guide .gruler .gch { justify-content: flex-end; padding-bottom: .15em; }
+#guide .gruler { border: 0; color: color-mix(in srgb, var(--g-fg) 65%, var(--g-bg)); }
 #guide .gch {
   flex: 0 0 24%; display: flex; flex-direction: column; justify-content: center;
-  padding: 0 .6em; overflow: hidden; white-space: nowrap; line-height: 1.15;
+  padding: 0 .6em; overflow: hidden; white-space: nowrap; line-height: 1.15; box-sizing: border-box;
 }
-#guide .gnum { font-weight: bold; color: #ffd34d; }
+#guide .gnum { font-weight: bold; color: var(--g-accent); }
 #guide .gname { overflow: hidden; text-overflow: ellipsis; }
-#guide .hid .gch { color: #c9b6ff; font-style: italic; }
+#guide .hid .gch { font-style: italic; opacity: .8; }
 #guide .gtrack { position: relative; flex: 1; overflow: hidden; }
 #guide .gruler .gtrack span { position: absolute; bottom: .3em; transform: translateX(-50%); }
 #guide .gtrack b {
   position: absolute; top: 8%; bottom: 8%; box-sizing: border-box; overflow: hidden;
-  display: flex; flex-direction: column; justify-content: center; padding: 0 .5em;
-  background: #1d3a78; border: 1px solid #3c62b8; border-radius: .3em;
+  display: flex; flex-direction: column; justify-content: center; padding: 0 .4em;
+  background: var(--g-bar); color: var(--g-bt);
+  border: 1px solid color-mix(in srgb, var(--g-bar) 60%, var(--g-fg)); border-radius: .3em;
   font-weight: normal; line-height: 1.2; white-space: nowrap;
 }
 #guide .gtrack b span { overflow: hidden; text-overflow: ellipsis; }
-#guide .gtrack b span + span { opacity: .8; }
-#guide .gtrack b.now { background: #2f5fc4; border-color: #9fc0ff; }
-#guide .gtrack .gap { position: absolute; top: 40%; bottom: 40%; background: rgba(255,255,255,.12); }
-#guide .gnow { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ffd34d; }
-#guide .gbody { flex: 1; overflow: hidden; }
+#guide .gtrack b.two span {
+  white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.1; max-height: 2.2em;
+}
+#guide .gtrack b.gfull span + span { opacity: .8; }
+#guide .gtrack b.now { background: var(--g-now); border-color: var(--g-accent); }
+/* a line shared by neighbours: once, across them, over their own lines */
+#guide .gtrack b.gtop { bottom: auto; height: 35%; font-weight: bold; border-radius: .3em .3em 0 0; border-bottom: 0; }
+#guide .gtrack b.glow { top: 43%; border-radius: 0 0 .3em .3em; }
+#guide .gtrack .gap { position: absolute; top: 40%; bottom: 40%; background: color-mix(in srgb, var(--g-fg) 12%, transparent); }
+#guide .gnow { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--g-accent); z-index: 1; }
+#guide .gbody { flex: none; overflow: hidden; }
+/* the "now on" panel, in the room the rows leave */
+#guide .gspot {
+  flex: 1; display: flex; flex-direction: column; justify-content: safe center; gap: .35em; overflow: hidden;
+  border-top: 2px solid var(--g-accent); padding: .3em .2em; line-height: 1.15;
+}
+#guide .gshead { font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#guide .gsline { display: flex; gap: .6em; align-items: baseline; white-space: nowrap; }
+#guide .gsline > div { overflow: hidden; min-width: 0; }
+#guide .gsline > div > div { overflow: hidden; text-overflow: ellipsis; }
+#guide .gstag {
+  flex: 0 0 3.6em; font-size: .6em; text-transform: uppercase; letter-spacing: .08em; color: var(--g-accent);
+}
+#guide .gs2 { opacity: .85; font-style: italic; }
+#guide .gsnote { color: var(--g-accent); opacity: .85; }
 
 #static { display: none; background: #000; overflow: hidden; }   /* web/static.js draws in it */
 #static.on { display: block; }

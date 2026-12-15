@@ -513,7 +513,8 @@ def _write_site(lib: Library, new: dict) -> None:
     if isinstance(new.get("file_text"), dict):         # real names, markers' phrases
         st["file_text"] = normalize_file_text(new["file_text"])
     if isinstance(new.get("guide"), dict):             # the guide channel
-        st["guide"] = normalize_guide(new["guide"])
+        g = new["guide"]
+        st["guide"] = normalize_guide({**g, "font": _font_choice(lib, g.get("font"))})
     if isinstance(new.get("meta_presets"), list):      # saved metadata blocks
         st["meta_presets"] = _meta_presets(new["meta_presets"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off

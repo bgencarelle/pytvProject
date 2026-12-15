@@ -229,7 +229,8 @@ function loadState(st) {
   const ft = st.site && st.site.file_text || {};
   S.fileText = { names: { ...(ft.names || {}) }, markers: { ...(ft.markers || {}) } };
   S.fileWords = st.file_words || { channels: {}, who: [], markers: [], help: '' };
-  S.guide = { on: false, number: 0, name: 'Guide', span: 0, text: '{person}\n{phrase}', ...(st.site && st.site.guide || {}) };
+  S.guide = { on: false, number: 0, name: 'Guide', span: 0, text: '{person}\n{phrase}', ...GUIDE_LOOKS[0].look, ...(st.site && st.site.guide || {}) };
+  S.guide.font = S.guide.font ? { folder: S.guide.font } : null;
   S.guideSpans = st.guide_spans || [0, 5, 10, 15, 30, 60, 120, 240];
   S.metaPresets = JSON.parse(JSON.stringify((st.site && st.site.meta_presets) || []));
   if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
@@ -728,6 +729,55 @@ function guideNumber() {
   const n = Number(S.guide.number) || 0;
   return n && !nums.includes(n) ? n : Math.max(0, ...nums) + 1;
 }
+// ready-made colours for the guide
+const GUIDE_LOOKS = [
+  { name: 'Night blue', look: { bg: '#0b1630', fg: '#e8eefc', accent: '#ffd34d', bar: '#1d3a78', now_bar: '#2f5fc4', bar_text: '#e8eefc' } },
+  { name: 'Yellow on black', look: { bg: '#000000', fg: '#ffd400', accent: '#ffd400', bar: '#141414', now_bar: '#3d3300', bar_text: '#ffd400' } },
+  { name: 'Black on yellow', look: { bg: '#ffd400', fg: '#000000', accent: '#000000', bar: '#ffe55c', now_bar: '#ffffff', bar_text: '#000000' } },
+  { name: 'White on grey', look: { bg: '#2a2a2a', fg: '#f2f2f2', accent: '#ffffff', bar: '#444444', now_bar: '#6a6a6a', bar_text: '#f2f2f2' } },
+];
+const GUIDE_COLOURS = [['bg', 'Background'], ['fg', 'Words'], ['accent', 'Numbers, clock, now'], ['bar', 'Bars'], ['now_bar', 'Bar on now'], ['bar_text', 'Words on bars']];
+// how the guide looks: its words at the top, font, size, colours – a small
+// picture of it, with the first channels' words
+function guideLook(sample) {
+  const G = S.guide, fam = previewFont(G.font);
+  const ff = (fam ? `"${fam}",` : '') + '"DejaVu Sans",Arial,sans-serif';
+  const k = G.size / 100;
+  const pic = el('div', { style: `width:min(32rem,100%);aspect-ratio:16/9;box-sizing:border-box;padding:.6rem;overflow:hidden;border-radius:.3rem;` +
+    `background:${G.bg};color:${G.fg};font-family:${ff};display:flex;flex-direction:column;gap:.35rem` });
+  const head = el('div', { style: `display:flex;gap:.5em;color:${G.accent};font-weight:bold;font-size:${1.3 * k}rem;white-space:nowrap;overflow:hidden` },
+    el('span', { style: 'flex:1;overflow:hidden;text-overflow:ellipsis', textContent: G.title || G.name }));
+  const clock = el('div', { style: `color:${G.accent};font-weight:bold;font-size:${0.75 * k}rem`, textContent: '21:22' });
+  const bar = (lines, now, w) => el('div', { style: `flex:0 0 ${w}%;box-sizing:border-box;padding:.15em .35em;border-radius:.25em;overflow:hidden;white-space:nowrap;` +
+    `background:${now ? G.now_bar : G.bar};color:${G.bar_text};border:1px solid ${now ? G.accent : G.bar_text + '55'}` },
+    ...lines.map((x, i) => el('div', { style: `overflow:hidden;text-overflow:ellipsis;${i ? 'opacity:.8' : ''}`, textContent: x })));
+  const rows = (sample.length ? sample : [['01', 'A person', 'A question?']]).map(([n, who, what], i) =>
+    el('div', { style: `display:flex;gap:.3rem;font-size:${0.7 * k}rem;align-items:stretch` },
+      el('div', { style: `flex:0 0 12%;color:${G.accent};font-weight:bold`, textContent: n }),
+      bar([who, what], true, 40), bar([who, what], false, 46)));
+  const spot = G.spotlight ? el('div', { style: `flex:1;border-top:2px solid ${G.accent};padding-top:.3rem;font-size:${0.85 * k}rem;overflow:hidden` },
+    el('div', { style: 'font-weight:bold', textContent: sample.length ? sample[0][0] : '01' }),
+    el('div', {}, el('span', { style: `color:${G.accent};font-size:.65em;letter-spacing:.08em`, textContent: 'NOW  ' }),
+      (sample[0] || [0, 'A person'])[1]),
+    el('div', { style: 'font-style:italic;opacity:.85', textContent: (sample[0] || [0, 0, 'A question?'])[2] })) : null;
+  pic.append(head, clock, ...rows);
+  if (spot) pic.append(spot);
+  const ch = () => { markDirty(); renderGuide(); };
+  return el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start;margin-top:.5rem' }, pic,
+    el('div', { style: 'display:flex;flex-direction:column;gap:.45rem;min-width:16rem;flex:1' },
+      el('label', { title: 'Empty: its name' }, 'Words at the top ', el('input', { type: 'text', maxLength: 80, value: G.title, placeholder: G.name, style: 'width:100%',
+        onchange: e => { G.title = e.target.value.trim(); ch(); } })),
+      el('label', {}, 'Font ', fontSelect(G, () => renderGuide())),
+      el('label', { title: 'Every word scales with the screen; this makes them bigger or smaller' }, `Size ${G.size}% `,
+        el('input', { type: 'range', min: 50, max: 200, step: 5, value: G.size, onchange: e => { G.size = Number(e.target.value); ch(); } })),
+      presetPicker({ label: 'Colours', ready: GUIDE_LOOKS, hint: 'Ready-made colours', apply: p => { Object.assign(G, p.look); ch(); } }),
+      el('div', { style: 'display:grid;grid-template-columns:auto auto;gap:.25rem .6rem;align-items:center;justify-content:start' },
+        ...GUIDE_COLOURS.flatMap(([key, name]) => [el('span', { textContent: name }),
+          el('input', { type: 'color', value: G[key], onchange: e => { G[key] = e.target.value; ch(); } })])),
+      el('label', { title: 'Each channel in turn: who and what is on now and next, in full' },
+        el('input', { type: 'checkbox', checked: G.spotlight, onchange: e => { G.spotlight = e.target.checked; ch(); } }),
+        ' a “now on” panel below the rows, when there is room')));
+}
 function renderGuide() {
   const G = S.guide, ch = () => { markDirty(); renderGuide(); };
   const W = S.fileWords;
@@ -740,6 +790,10 @@ function renderGuide() {
       return t && !(ks.length && !ks.some(x => vals[x])) ? t : null;
     }).filter(x => x !== null).join(' / ');
     return `${k}: ${text || '(its file name)'}`;
+  });
+  const pics = Object.keys(W.channels || {}).slice(0, 2).map(k => {
+    const w = W.channels[k];
+    return [k, S.fileText.names[(w.who || '').toLowerCase()] || w.who || 'A person', S.fileText.markers[w.marker] || 'A question?'];
   });
   const taken = Number(G.number) && keys().some(k => !isHidden(k) && Number(k) === Number(G.number));
   const kids = [el('label', {}, el('input', { type: 'checkbox', checked: G.on, onchange: e => { G.on = e.target.checked; ch(); } }), ' a guide channel')];
@@ -754,7 +808,9 @@ function renderGuide() {
     el('label', { style: 'display:block;margin-top:.4rem' }, el('strong', { textContent: 'On each bar' }),
       el('span', { className: 'muted', textContent: ' – two lines at most; ' + (W.help || '') + '. A video with none of these shows its file name.' }),
       el('textarea', { rows: 2, spellcheck: false, style: 'width:100%;font-family:monospace', value: G.text, onchange: e => { G.text = e.target.value.split('\n').slice(0, 2).join('\n'); ch(); } })),
-    el('div', { className: 'muted', style: 'white-space:pre-wrap', textContent: sample.length ? 'For example – ' + sample.join('   ') : '' }));
+    el('div', { className: 'muted', style: 'white-space:pre-wrap', textContent: sample.length ? 'For example – ' + sample.join('   ') : '' }),
+    el('strong', { style: 'display:block;margin-top:.6rem', textContent: 'How it looks' }),
+    guideLook(pics));
   $('guideset').replaceChildren(...kids);
 }
 
@@ -907,6 +963,7 @@ function fontUsers(file) {
   for (const p of S.chPresets || []) for (const part of ['captions', 'badge', 'title'])
     if (p.settings[part] && p.settings[part].font && p.settings[part].font.folder === file) out.push(`channel preset “${p.name}” ${part}`);
   for (const p of S.titlePresets || []) if (p.style.font && p.style.font.folder === file) out.push(`title preset “${p.name}”`);
+  if (S.guide.font && S.guide.font.folder === file) out.push('the guide');
   return out;
 }
 const SHAPES = [['4:3', '4:3 – classic TV'], ['16:9', '16:9 – widescreen'], ['3:2', '3:2'], ['1:1', '1:1 – square'], ['auto', 'the whole window']];

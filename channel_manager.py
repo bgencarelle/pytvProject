@@ -245,8 +245,16 @@ GUIDE_DEFAULT = {"on": False,
                  "number": 0,          # its channel number; 0 = after the last
                  "name": "Guide",      # its name (the badge's {name}, the header)
                  "span": 0,            # minutes it shows; 0 = fit the videos' length
-                 "text": "{person}\n{phrase}"}
+                 "text": "{person}\n{phrase}",
+                 # its look
+                 "title": "",          # words at the top; "" = its name
+                 "font": None,         # a file in movies/fonts; None = DejaVu Sans
+                 "size": 100,          # its words' size, % of the usual
+                 "spotlight": True,    # a "now on" panel in the room the rows leave
+                 "bg": "#0b1630", "fg": "#e8eefc", "accent": "#ffd34d",
+                 "bar": "#1d3a78", "now_bar": "#2f5fc4", "bar_text": "#e8eefc"}
 GUIDE_SPANS = (0, 5, 10, 15, 30, 60, 120, 240)
+GUIDE_COLOURS = ("bg", "fg", "accent", "bar", "now_bar", "bar_text")
 
 
 def normalize_guide(g) -> dict:
@@ -267,6 +275,18 @@ def normalize_guide(g) -> dict:
     if isinstance(g.get("text"), str):
         lines = g["text"].replace("\r", "").split("\n")[:2]
         out["text"] = "\n".join(x[:120] for x in lines).strip()
+    if isinstance(g.get("title"), str):
+        out["title"] = " ".join(g["title"].split())[:80]
+    if isinstance(g.get("font"), str) and g["font"]:
+        out["font"] = os.path.basename(g["font"])
+    try:
+        out["size"] = int(min(200, max(50, float(g.get("size", 100)))))
+    except (TypeError, ValueError):
+        pass
+    out["spotlight"] = bool(g.get("spotlight", True))
+    for k in GUIDE_COLOURS:
+        if isinstance(g.get(k), str) and _HEX.match(g[k]):
+            out[k] = g[k].lower()
     return out
 
 

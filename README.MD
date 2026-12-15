@@ -377,7 +377,18 @@ and phrases*; a video with none of them shows its file name).
 
 - **Rows share the screen**: few channels get tall rows with two lines
   (name, phrase), many get thinner ones with one; past ten they turn over
-  page by page every 8 s, the same page on every screen.
+  page by page every 8 s, the same page on every screen.  Words shrink to
+  fit their bar (or take two lines) rather than being cut short.
+- **Said once**: when videos next to each other share a line (one person
+  asked many questions, or one question put to many people), that line
+  runs once across them all, over each video's own line.
+- **Now on**: when the rows leave room, a panel below them takes each
+  channel in turn – its name and question in full, on now (with the
+  minutes left) and next.
+- **Its look**: the words at the top (empty: its name), a font from
+  *Fonts*, a size (every word scales with the screen) and six colours,
+  with ready-made ones (Night blue, Yellow on black, …), shown in a small
+  picture as you change them.
 - **Hidden channels a viewer has opened** (`?ch=<name>`, remembered in
   that browser) get a row of their own, in italics, for that viewer only.
 - **How much time it shows**: *fit the videos* (the default: about five
