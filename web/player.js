@@ -502,8 +502,9 @@ window.pytvStats = errStats;
 function drawOverlays(t) {
   const ch = S.phase === 'static' ? S.nextCh : S.ch;
   const badge = $('badge');
-  badge.textContent = `CH ${chanLabel(ch)}`;
-  badge.classList.toggle('on', S.info || t < S.overlayUntil);
+  const b = chanOf(ch)?.badge;
+  styleBadge(badge, b, chanLabel(ch));
+  badge.classList.toggle('on', S.info || t < S.overlayUntil || !!(b && b.always));
 
   const info = $('info');
   info.classList.toggle('on', S.info);
@@ -587,6 +588,28 @@ document.addEventListener('keydown', (e) => {
 // ── captions (.srt, parsed by the server – the same cues as the local player)
 const SUBS = new Map();            // cue URL → cues | null while loading
 const FONTS = new Map();           // font URL → CSS family name
+// the channel badge, as configure.py's page designs it (same in app.py)
+const BADGE_POS = {
+  tl: 'top:1.5vh;left:1.5vh', tc: 'top:1.5vh;left:50%;transform:translateX(-50%)',
+  tr: 'top:1.5vh;right:1.5vh', c: 'top:50%;left:50%;transform:translate(-50%,-50%)',
+  bl: 'bottom:1.5vh;left:1.5vh', bc: 'bottom:1.5vh;left:50%;transform:translateX(-50%)',
+  br: 'bottom:1.5vh;right:1.5vh',
+};
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
+}
+function styleBadge(el, b, label) {
+  b = b || { text: 'CH {n}', size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', font: null };
+  const fam = capFont(b.font);
+  const css = `position:fixed;top:auto;right:auto;bottom:auto;left:auto;transform:none;${BADGE_POS[b.pos] || BADGE_POS.tr};font-size:${b.size}vh;color:${b.color};` +
+    `background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
+    (fam ? `font-family:"${fam}","DejaVu Sans Mono",monospace;` : '') +
+    (b.box ? '' : 'text-shadow:0 0 .12em #000,0 0 .12em #000;');
+  if (el.dataset.css !== css) { el.style.cssText = css; el.dataset.css = css; }
+  const text = b.text.split('{n}').join(label);
+  if (el.textContent !== text) el.textContent = text;
+}
 function capFont(url) {
   if (!url) return null;
   if (!FONTS.has(url)) {

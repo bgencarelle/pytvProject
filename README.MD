@@ -132,8 +132,9 @@ to change channels.  It closes itself after 30 idle minutes too.
     number (`haru`).  Every video is still stored once.
 * **Hidden channels** (`movies/hidden/<name>/`) are never in channel
   up/down and the schedule doesn't list them: the browser player opens one
-  only by its link, `/player?ch=<name>` (leaving it goes to the numbered
-  channels).  Rename them in the page.  The local player doesn't show them.
+  only by its link, `/player?ch=<name>` – e.g.
+  `https://itow.example.com/player?ch=haru` (the page shows each one's
+  link; leaving it goes to the numbered channels).  Rename them in the page.  The local player doesn't show them.
 * **Pause cards between videos** (top of the page, saved in
   `movies/pytv.json`; `PAUSE_CARDS` in `config.py` is the default) turns the
   3-second card between videos on or off for every channel.  Off, videos
@@ -148,6 +149,16 @@ to change channels.  It closes itself after 30 idle minutes too.
   the server first, e.g. into `movies/`.  Stored as `channel.json` plus a
   `card.<ext>` link in the channel folder.  The static between channels is
   the same for every channel.
+* **Channel badge** (per channel, with a live preview): the words shown
+  when someone tunes in – `CH {n}` by default, `{n}` being the channel
+  number, so e.g. `Questions · CH {n}` – and its font (the same list as
+  captions), size, colour, box behind it (colour, opacity), place (corners,
+  top/bottom middle, centre) and whether it stays on screen.  **Presets**
+  apply a ready-made look (Classic, Clean white, Lower third, Title card,
+  Teletext, Corner bug) or one you saved with **save this look as a
+  preset** (kept in `movies/pytv.json`, offered on every channel); a preset
+  changes the look and keeps each channel's own words.  Both players draw
+  the same badge.
 * **Captions:** a video's `.srt` (same name, next to it or in a `subs`
   folder beside it; case, punctuation and words like `H264` may differ) is
   shown as captions in both players, from the same parsed cues.  Per

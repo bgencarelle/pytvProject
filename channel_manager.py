@@ -34,8 +34,51 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #   {"card": "card.png"}      pause cards show this image (file in the folder)
 #   {"captions": {"on": false}}               no .srt captions
 #   {"captions": {"font": "X.ttf", "size": 5}} caption font (in movies/fonts)
+#   {"badge": {"text": "CH {n} · Questions", "font": "X.ttf", "size": 6.6,
+#              "color": "#00ff00", "box": true, "box_color": "#000000",
+#              "box_alpha": 0.7, "pos": "tr", "always": false}}
+#                                             the channel badge ({n}: number)
 #                                              and height in % of the screen
 SETTINGS_FILE = "channel.json"
+# the channel badge: what both players show on a channel change (and,
+# with "always", the whole time); these defaults are the classic green box
+BADGE_DEFAULT = {"text": "CH {n}", "font": None, "size": 6.6,
+                 "color": "#00ff00", "box": True, "box_color": "#000000",
+                 "box_alpha": 0.7, "pos": "tr", "always": False}
+BADGE_POS = ("tl", "tc", "tr", "c", "bl", "bc", "br")
+_HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def normalize_badge(b) -> dict:
+    """A channel.json "badge" with every key present and sane."""
+    b = b if isinstance(b, dict) else {}
+    out = dict(BADGE_DEFAULT)
+    if isinstance(b.get("text"), str):
+        out["text"] = b["text"].replace("\n", " ")[:80]
+    if isinstance(b.get("font"), str) and b["font"]:
+        out["font"] = os.path.basename(b["font"])
+    for k, lo, hi in (("size", 1.0, 30.0), ("box_alpha", 0.0, 1.0)):
+        try:
+            out[k] = round(min(hi, max(lo, float(b.get(k, out[k])))), 3)
+        except (TypeError, ValueError):
+            pass
+    for k in ("color", "box_color"):
+        if isinstance(b.get(k), str) and _HEX.match(b[k]):
+            out[k] = b[k].lower()
+    for k in ("box", "always"):
+        if k in b:
+            out[k] = bool(b[k])
+    if b.get("pos") in BADGE_POS:
+        out["pos"] = b["pos"]
+    return out
+
+
+def badge_text(badge: dict, label: str) -> str:
+    """The badge's words for a channel labelled *label* ("01", or a hidden
+    channel's name)."""
+    return badge["text"].replace("{n}", label)
+
+
 GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
 CHANGED_STAMP = ".pytv-changed"        # touched by configure.py after saving
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
@@ -70,6 +113,8 @@ class Channel:
     captions:     bool          = True      # show .srt captions if found
     caption_font: Optional[str] = None      # font file (movies/fonts/…)
     caption_size: float         = 4.5       # % of the screen height
+    badge:        dict          = field(default_factory=lambda: dict(BADGE_DEFAULT))
+    badge_font:   Optional[str] = None      # badge font file (movies/fonts/…)
 
     dir:          Optional[str] = None      # the channel folder
 
@@ -163,6 +208,10 @@ class ChannelManager:
             fp = os.path.join(self.root_dir, "fonts", os.path.basename(font))
             if os.path.isfile(fp):
                 chan.caption_font = fp
+        chan.badge = normalize_badge(st.get("badge"))
+        if chan.badge["font"]:
+            fp = os.path.join(self.root_dir, "fonts", chan.badge["font"])
+            chan.badge_font = fp if os.path.isfile(fp) else None
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:

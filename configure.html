@@ -134,11 +134,13 @@ function loadState(st) {
   S.roots = st.roots;
   $('ccdefault').checked = st.site ? st.site.captions_default !== false : true;
   $('pausecards').checked = st.site ? st.site.pause_cards !== false : true;
+  S.presets = ((st.site && st.site.badge_presets) || []).map(p => ({ name: p.name, style: { ...p.style, font: p.style.font ? { folder: p.style.font } : null } }));
   S.plan = {}; S.orig = {};
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
     up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true },
-    captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null } };
+    captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null },
+    badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null } };
   for (const [ch, items] of Object.entries(st.channels)) S.plan[ch] = items.map(i => ({ ...i, keep: true }));
   for (const [name, items] of Object.entries(st.hidden || {})) {
     S.plan['~' + name] = items.map(i => ({ ...i, keep: true }));
@@ -149,7 +151,23 @@ function loadState(st) {
 }
 
 const st_settings = st => st.settings || {};
-const settingsOf = k => S.settings[k] || (S.settings[k] = { up_next: true, card: null, captions: { on: true, size: 4.5, font: null } });
+// the classic green "CH 01" box; players draw whatever a channel's badge says
+const BADGE_DEFAULT = { text: 'CH {n}', font: null, size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', always: false };
+// ready-made looks (text is kept when one is applied); saved ones are added after
+const BADGE_PRESETS = [
+  { name: 'Classic (green box)', style: { ...BADGE_DEFAULT } },
+  { name: 'Clean white', style: { font: null, size: 5, color: '#ffffff', box: false, box_color: '#000000', box_alpha: 0, pos: 'tl', always: false } },
+  { name: 'Lower third', style: { font: null, size: 5.5, color: '#ffffff', box: true, box_color: '#000000', box_alpha: 0.6, pos: 'bl', always: false } },
+  { name: 'Title card (big, centre)', style: { font: null, size: 11, color: '#ffffff', box: false, box_color: '#000000', box_alpha: 0, pos: 'c', always: false } },
+  { name: 'Teletext', style: { font: null, size: 5, color: '#ffff00', box: true, box_color: '#0000aa', box_alpha: 1, pos: 'tl', always: false } },
+  { name: 'Corner bug (always on)', style: { font: null, size: 3.5, color: '#ffffff', box: false, box_color: '#000000', box_alpha: 0, pos: 'br', always: true } },
+];
+const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringify(s)); };
+const settingsOf = k => {
+  const st = S.settings[k] || (S.settings[k] = { up_next: true, card: null, captions: { on: true, size: 4.5, font: null } });
+  if (!st.badge) st.badge = { ...BADGE_DEFAULT };
+  return st;
+};
 let FONTS = null;                  // { folder: [{file, name}], other: [{path, name}] }
 const fontValue = f => !f ? '' : f.folder ? 'f:' + f.folder : 'p:' + f.path;
 function fontFromValue(v) {
@@ -157,8 +175,8 @@ function fontFromValue(v) {
   if (v.startsWith('p:')) return { path: v.slice(2) };
   return null;
 }
-function fontSelect(cap) {
-  const sel = el('select', { title: 'Caption font', onchange: e => { cap.font = fontFromValue(e.target.value); markDirty(); } });
+function fontSelect(cap, after) {
+  const sel = el('select', { title: 'Font', onchange: e => { cap.font = fontFromValue(e.target.value); markDirty(); if (after) after(); } });
   sel.append(el('option', { value: '', textContent: 'Default font (DejaVu Sans / Arial)' }));
   if (FONTS) {
     const g1 = el('optgroup', { label: 'movies/fonts' }), g2 = el('optgroup', { label: 'Other fonts (copied into movies/fonts when saved)' });
@@ -171,6 +189,79 @@ function fontSelect(cap) {
   }
   sel.value = fontValue(cap.font);
   return sel;
+}
+
+// ── channel badge editor and preview ────────────────────────────────────
+const PREVIEW_FONTS = new Map();
+function previewFont(f) {                 // a FontFace for a chosen font, by its value
+  if (!f) return null;
+  const v = fontValue(f);
+  if (!PREVIEW_FONTS.has(v)) {
+    const fam = 'pv-' + PREVIEW_FONTS.size;
+    PREVIEW_FONTS.set(v, fam);
+    const q = f.folder ? 'folder=' + encodeURIComponent(f.folder) : 'path=' + encodeURIComponent(f.path);
+    new FontFace(fam, `url("api/fontfile?${q}&t=${encodeURIComponent(TOKEN)}")`).load()
+      .then(ff => { document.fonts.add(ff); drawPreview(); }).catch(() => status('⚠ could not load that font for the preview'));
+  }
+  return PREVIEW_FONTS.get(v);
+}
+const POS_CSS = {
+  tl: 'top:1.5%;left:1%', tc: 'top:1.5%;left:50%;transform:translateX(-50%)', tr: 'top:1.5%;right:1%',
+  c: 'top:50%;left:50%;transform:translate(-50%,-50%)',
+  bl: 'bottom:1.5%;left:1%', bc: 'bottom:1.5%;left:50%;transform:translateX(-50%)', br: 'bottom:1.5%;right:1%',
+};
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`; };
+function drawPreview() {
+  const box = $('bprev'); if (!box || S.ch === null) return;
+  const b = settingsOf(S.ch).badge, fam = previewFont(b.font);
+  const lbl = isHidden(S.ch) ? hname(S.ch) : String(S.ch).padStart(2, '0');
+  const h = box.clientHeight || 180;     // vh in the players = % of this box
+  const tag = box.firstChild;
+  tag.textContent = b.text.split('{n}').join(lbl);
+  tag.style.cssText = `position:absolute;${POS_CSS[b.pos]};white-space:pre;padding:.15em .3em;` +
+    `font-size:${b.size * h / 100}px;color:${b.color};background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
+    `font-family:${fam ? `"${fam}",` : ''}"DejaVu Sans Mono",monospace;` + (b.box ? '' : 'text-shadow:0 0 .12em #000,0 0 .12em #000;');
+}
+function badgeEditor(st) {
+  const b = st.badge, ch = () => { markDirty(); drawPreview(); };
+  const num = (k, min, max, step, w) => el('input', { type: 'number', min, max, step, value: b[k], style: `width:${w}`, oninput: e => { b[k] = Number(e.target.value) || BADGE_DEFAULT[k]; ch(); } });
+  const pos = el('select', { onchange: e => { b.pos = e.target.value; ch(); } },
+    ...[['tl', 'top left'], ['tc', 'top middle'], ['tr', 'top right'], ['c', 'centre'], ['bl', 'bottom left'], ['bc', 'bottom middle'], ['br', 'bottom right']]
+      .map(([v, t]) => el('option', { value: v, textContent: t })));
+  pos.value = b.pos;
+  const all = [...BADGE_PRESETS.map(p => ({ ...p, builtin: true })), ...(S.presets || [])];
+  const presetSel = el('select', { title: 'Apply a look – the text stays', onchange: e => {
+      const p = all[Number(e.target.value)]; if (!p) return;
+      st.badge = { ...styleOf(p.style), text: b.text }; markDirty(); render(); status(`Badge look “${p.name}” applied.`); } },
+    el('option', { value: '', textContent: 'Presets…' }),
+    el('optgroup', { label: 'Ready-made' }, ...BADGE_PRESETS.map((p, i) => el('option', { value: i, textContent: p.name }))),
+    ...(S.presets && S.presets.length ? [el('optgroup', { label: 'Saved' }, ...S.presets.map((p, i) => el('option', { value: BADGE_PRESETS.length + i, textContent: p.name })))] : []));
+  const saved = (S.presets || []).map((p, i) => el('span', { className: 'tag', title: 'A saved look' }, p.name + ' ',
+    el('a', { textContent: '✕', style: 'cursor:pointer', title: 'Forget this preset', onclick: () => { S.presets.splice(i, 1); markDirty(); render(); } })));
+  const preview = el('div', { id: 'bprev', style: 'position:relative;width:320px;aspect-ratio:16/9;background:linear-gradient(135deg,#345,#123);overflow:hidden;border:1px solid var(--line);flex:none' }, el('span'));
+  setTimeout(drawPreview);
+  return el('div', { style: 'flex-basis:100%;display:flex;gap:1rem;align-items:flex-start;flex-wrap:wrap;margin-top:.4rem' },
+    preview,
+    el('div', { style: 'display:flex;flex-direction:column;gap:.35rem;min-width:280px;flex:1' },
+      el('strong', { textContent: 'Channel badge – shown when someone tunes in' }),
+      el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' }, presetSel,
+        el('button', { textContent: 'save this look as a preset', onclick: () => {
+          const name = (prompt('Name for this badge look:') || '').trim(); if (!name) return;
+          S.presets = (S.presets || []).filter(p => p.name !== name);
+          S.presets.push({ name, style: styleOf(b) }); markDirty(); render(); status(`Preset “${name}” saved – press Save to keep it.`); } }),
+        ...saved),
+      el('label', {}, 'Text ', el('input', { value: b.text, maxLength: 80, style: 'width:16em', placeholder: 'CH {n}', oninput: e => { b.text = e.target.value || 'CH {n}'; ch(); } }),
+        el('span', { className: 'muted', textContent: ' {n} = channel number' })),
+      el('label', {}, 'Font ', fontSelect(b, drawPreview), ' size ', num('size', 1, 30, 0.2, '4.5em'), ' % of screen height'),
+      el('label', {}, 'Colour ', el('input', { type: 'color', value: b.color, oninput: e => { b.color = e.target.value; ch(); } }), ' place ', pos),
+      el('label', {}, el('input', { type: 'checkbox', checked: b.box, onchange: e => { b.box = e.target.checked; ch(); } }), ' box behind it ',
+        el('input', { type: 'color', value: b.box_color, oninput: e => { b.box_color = e.target.value; ch(); } }),
+        ' opacity ', el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: b.box_alpha, oninput: e => { b.box_alpha = Number(e.target.value); ch(); } })),
+      el('label', {}, el('input', { type: 'checkbox', checked: b.always, onchange: e => { b.always = e.target.checked; ch(); } }), ' always on screen (not only after a channel change)'),
+      el('div', {},
+        el('button', { textContent: 'same badge style on all channels', title: 'Copy font, size, colours, box and place to every channel – each keeps its own text',
+                       onclick: () => { for (const k of keys()) if (k !== S.ch) settingsOf(k).badge = { ...b, text: settingsOf(k).badge.text }; markDirty(); status('Badge style copied to every channel (texts kept).'); } }), ' ',
+        el('button', { textContent: 'classic badge', title: 'Back to the green “CH 01” box', onclick: () => { st.badge = { ...BADGE_DEFAULT }; markDirty(); render(); } }))));
 }
 
 // which channels already use a file (to make reuse visible)
@@ -343,7 +434,8 @@ function renderChannels() {
                                              oninput: e => { st.captions.size = Number(e.target.value) || 4.5; markDirty(); } }), ' % of screen height'),
       el('button', { textContent: 'same captions on all channels', onclick: () => {
         for (const k of keys()) settingsOf(k).captions = { ...st.captions };
-        markDirty(); status('Caption settings copied to every channel.'); } })));
+        markDirty(); status('Caption settings copied to every channel.'); } })),
+    badgeEditor(st));
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }),
     e.dir ? el('span', { className: 'tag', textContent: e.count !== undefined ? `${e.count} videos` : 'folder', title: 'Plays every video in this folder, sub-folders too, in natural order' }) : null,
@@ -516,13 +608,15 @@ function planBody() {
   for (const k of keys()) {
     const st = settingsOf(k);
     settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
-                    captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font } };
+                    captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
+                    badge: st.badge };
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
     } else channels[k] = S.plan[k].map(entry);
   }
-  return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked } };
+  return { channels, hidden, renames, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
+                                                  badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }
 async function save(finish) {
   if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;

@@ -96,6 +96,10 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "caption_font": (f"/fonts/{urllib.parse.quote(os.path.basename(chan.caption_font))}"
                          if chan.caption_font else None),
         "caption_size": chan.caption_size,
+        # the channel badge: words ({n} = channel), look, position
+        "badge": {**chan.badge, "font": (
+            f"/fonts/{urllib.parse.quote(os.path.basename(chan.badge_font))}"
+            if chan.badge_font else None)},
         "card": (f"{media_prefix}/{urllib.parse.quote(os.path.basename(chan.card))}"
                  if chan.card else None),
     }

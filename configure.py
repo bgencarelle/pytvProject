@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import http.cookies
 import http.server
 import json
 import os
@@ -75,7 +76,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "utilities"))
 
 import config                                       # noqa: E402
-from channel_manager import (CHANGED_STAMP, HIDDEN_DIR, HIDDEN_RE,  # noqa: E402
+from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
+                             CHANGED_STAMP, HIDDEN_DIR, HIDDEN_RE,
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
@@ -171,6 +173,16 @@ class Library:
         return {"folder": [{"file": os.path.basename(f["path"]), "name": f["name"]}
                            for f in here],
                 "other": self._other_fonts}
+
+    def font_file(self, folder: str, path: str) -> str:
+        """A listed font's file, by its movies/fonts name or its path."""
+        if folder:
+            fp = os.path.join(self.fonts_dir, os.path.basename(folder))
+            if captions.FONT_RE.search(fp) and os.path.isfile(fp):
+                return fp
+        elif path and os.path.realpath(path) in {f["path"] for f in self.fonts()["other"]}:
+            return os.path.realpath(path)
+        raise ValueError("no such font")
 
     def import_font(self, path: str) -> str:
         """Copy a listed font into movies/fonts; return its file name there."""
@@ -272,6 +284,15 @@ def _site(lib: Library) -> dict:
     st = st if isinstance(st, dict) else {}
     st.setdefault("captions_default", bool(getattr(config, "CAPTIONS_DEFAULT", True)))
     st.setdefault("pause_cards", bool(getattr(config, "PAUSE_CARDS", True)))
+    presets = st.get("badge_presets")
+    st["badge_presets"] = [
+        {"name": str(p["name"])[:40], "style": normalize_badge(p.get("style"))}
+        for p in (presets if isinstance(presets, list) else [])
+        if isinstance(p, dict) and isinstance(p.get("name"), str)]
+    for p in st["badge_presets"]:           # font gone from movies/fonts: default
+        f = p["style"]["font"]
+        if f and not os.path.isfile(os.path.join(lib.fonts_dir, f)):
+            p["style"]["font"] = None
     return st
 
 
@@ -280,6 +301,16 @@ def _write_site(lib: Library, new: dict) -> None:
     for k in ("captions_default", "pause_cards"):
         if k in new:
             st[k] = bool(new[k])
+    if isinstance(new.get("badge_presets"), list):     # your saved badge looks
+        out = []
+        for p in new["badge_presets"][:30]:
+            if not (isinstance(p, dict) and str(p.get("name", "")).strip()):
+                continue
+            style = p.get("style") if isinstance(p.get("style"), dict) else {}
+            style = normalize_badge({**style, "font": _font_choice(lib, style.get("font"))})
+            style.pop("text", None)
+            out.append({"name": str(p["name"]).strip()[:40], "style": style})
+        st["badge_presets"] = out
     with open(os.path.join(lib.movies, GLOBAL_SETTINGS), "w", encoding="utf-8") as f:
         json.dump(st, f, indent=2)
 
@@ -308,9 +339,35 @@ def _settings(lib: Library, d: str) -> dict:
         size = min(20.0, max(1.0, float(cap.get("size", captions.DEFAULT_SIZE))))
     except (TypeError, ValueError):
         size = captions.DEFAULT_SIZE
+    badge = normalize_badge(st.get("badge"))
+    if badge["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, badge["font"])):
+        badge["font"] = None
     return {"up_next": bool(st.get("up_next", True)), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
-                         "size": size}}
+                         "size": size},
+            "badge": badge}
+
+
+def _font_choice(lib: Library, font) -> str | None:
+    """A font picked in the page → its file name in movies/fonts (a system
+    or --fonts font is copied in first)."""
+    if isinstance(font, dict) and font.get("folder"):
+        name = os.path.basename(str(font["folder"]))
+        if not os.path.isfile(os.path.join(lib.fonts_dir, name)):
+            raise ValueError(f"font {name} is not in {lib.fonts_dir}")
+        return name
+    if isinstance(font, dict) and font.get("path"):
+        return lib.import_font(str(font["path"]))
+    return None
+
+
+def _badge_settings(lib: Library, b) -> dict:
+    """Badge part of channel.json: only what differs from the default."""
+    if not isinstance(b, dict):
+        return {}
+    font = _font_choice(lib, b.get("font"))
+    full = normalize_badge({**b, "font": font})
+    return {k: v for k, v in full.items() if v != BADGE_DEFAULT[k]}
 
 
 def _caption_settings(lib: Library, cap: dict) -> dict:
@@ -326,14 +383,9 @@ def _caption_settings(lib: Library, cap: dict) -> dict:
         size = captions.DEFAULT_SIZE
     if size != captions.DEFAULT_SIZE:
         out["size"] = size
-    font = cap.get("font")
-    if isinstance(font, dict) and font.get("folder"):
-        name = os.path.basename(str(font["folder"]))
-        if not os.path.isfile(os.path.join(lib.fonts_dir, name)):
-            raise ValueError(f"font {name} is not in {lib.fonts_dir}")
-        out["font"] = name
-    elif isinstance(font, dict) and font.get("path"):
-        out["font"] = lib.import_font(str(font["path"]))
+    font = _font_choice(lib, cap.get("font"))
+    if font:
+        out["font"] = font
     return out
 
 
@@ -365,8 +417,9 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         os.symlink(_link_target(lib, real, d), fp)
     up_next = bool(st.get("up_next", True))
     cap = _caption_settings(lib, st.get("captions") or {})
+    badge = _badge_settings(lib, st.get("badge"))
     sf = os.path.join(d, SETTINGS_FILE)
-    if up_next and not name and not cap:
+    if up_next and not name and not cap and not badge:
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -375,6 +428,8 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["card"] = name
     if cap:
         data["captions"] = cap
+    if badge:
+        data["badge"] = badge
     with open(sf, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
@@ -711,7 +766,11 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                 self._send(403, {"error": "bad host"})
                 return False
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            t = self.headers.get("X-Token") or q.get("t", [""])[0]
+            # the link's token; after the first visit a cookie carries it, so
+            # reloading the page (the URL no longer shows it) still works
+            jar = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+            t = (self.headers.get("X-Token") or q.get("t", [""])[0]
+                 or (jar["pytv_setup"].value if "pytv_setup" in jar else ""))
             if not hmac.compare_digest(t.encode(), token.encode()):
                 self._send(403, {"error": "missing or wrong token – use the "
                                           "link configure.py printed"})
@@ -720,7 +779,7 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
             return True
 
         def _send(self, code: int, obj=None, body: bytes | None = None,
-                  ctype: str = "application/json") -> None:
+                  ctype: str = "application/json", cookie: bool = False) -> None:
             if body is None:
                 body = json.dumps(obj).encode()
             self.send_response(code)
@@ -730,6 +789,9 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("X-Frame-Options", "DENY")
+            if cookie:      # this run's token only; gone when the browser closes
+                self.send_header("Set-Cookie", f"pytv_setup={token}; HttpOnly; "
+                                 "SameSite=Strict; Path=/")
             self.end_headers()
             self.wfile.write(body)
 
@@ -741,11 +803,19 @@ def serve(lib: Library, host: str, port: int, idle_min: float) -> None:
                 if u.path == "/":
                     with open(PAGE, "rb") as f:
                         return self._send(200, body=f.read(),
-                                          ctype="text/html; charset=utf-8")
+                                          ctype="text/html; charset=utf-8",
+                                          cookie=True)
                 if u.path == "/api/state":
                     return self._send(200, state(lib))
                 if u.path == "/api/fonts":
                     return self._send(200, lib.fonts())
+                if u.path == "/api/fontfile":       # for the badge preview
+                    q = urllib.parse.parse_qs(u.query)
+                    fp = lib.font_file(q.get("folder", [""])[0],
+                                       q.get("path", [""])[0])
+                    with open(fp, "rb") as f:
+                        return self._send(200, body=f.read(),
+                                          ctype="font/" + fp.rsplit(".", 1)[-1].lower())
                 if u.path == "/api/tree":
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, tree(

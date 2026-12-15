@@ -17,7 +17,7 @@ from gi.repository import Gst
 import config
 from channel_manager import ChannelManager, PAUSE_SENTINEL
 from display          import Display, FrameClock, get_font, text_image
-from overlays         import draw_overlay
+from overlays         import badge_always, draw_badge, draw_overlay
 import captions
 from renderer         import render_frame
 from video_player     import VideoPlayer
@@ -328,6 +328,7 @@ class TVEmulator:
                     if self.phase == "normal":
                         self._draw_captions()
 
+            badge_ch = self.curr_ch if self.phase == "normal" else self.next_ch
             if show and redraw:
                 draw_overlay(
                     self.display,
@@ -339,6 +340,8 @@ class TVEmulator:
                     self.time_offset,
                     self.clock.ms(),
                 )
+            elif redraw and badge_always(self.ch_mgr, badge_ch):
+                draw_badge(self.display, badge_ch, self.ch_mgr)
             self._overlay_shown = show
             self._dirty = False
 

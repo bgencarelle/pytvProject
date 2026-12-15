@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 import time
 import config
-from channel_manager import PAUSE_SENTINEL
+from channel_manager import BADGE_DEFAULT, PAUSE_SENTINEL, badge_text
+import captions
 
 
 # ── colours ────────────────────────────────────────────────────────────────
@@ -47,6 +48,41 @@ def _boxed(display, text: str, font, pt: int, color, x, y, anchor="tl"):
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
+def _rgb(hex_: str) -> tuple[int, int, int]:
+    n = int(hex_[1:], 16)
+    return (n >> 16 & 255, n >> 8 & 255, n & 255)
+
+
+def draw_badge(display, ch_num: int, ch_mgr) -> int:
+    """The channel badge – words, font, colours and place from the
+    channel's settings (the browser player draws the same)."""
+    sw, sh = display.size
+    chan = ch_mgr.channels.get(ch_num)
+    b = chan.badge if chan else BADGE_DEFAULT
+    font_fp = chan.badge_font if chan else None
+    text = badge_text(b, f"{ch_num:02d}")
+    px = max(8, int(sh * b["size"] / 100))
+    bg = (*_rgb(b["box_color"]), int(round(b["box_alpha"] * 255))) if b["box"] else (0, 0, 0, 0)
+    key = ("badge", text, font_fp, px, b["color"], bg)
+
+    def make():
+        font = captions.pil_font(font_fp, px) if font_fp else get_font(px)
+        return text_image(text, font, _rgb(b["color"]), bg,
+                          pad=(int(px * 0.3), int(px * 0.15)))
+    w, h = display.measure(key, make)
+    m = int(sh * 0.015)
+    pos = b["pos"]
+    x = {"l": m, "c": (sw - w) // 2, "r": sw - w - m}[pos[-1] if pos != "c" else "c"]
+    y = {"t": m, "c": (sh - h) // 2, "b": sh - h - m}[pos[0]]
+    display.draw_image(key, make, x, y)
+    return h if pos == "tr" else 0              # room it takes top right
+
+
+def badge_always(ch_mgr, ch_num: int) -> bool:
+    chan = ch_mgr.channels.get(ch_num)
+    return bool(chan and chan.badge.get("always"))
+
+
 def _compute_font_sizes(h: int) -> tuple[int, int, int]:
     return max(12, h // 60), max(16, h // 45), max(24, h // 15)
 
@@ -95,8 +131,7 @@ def draw_overlay(
     FL = get_font(large_pt)
 
     # ── channel badge (always) ───────────────────────────────────────────
-    _, badge_h = _boxed(display, f"CH {ch_num:02d}", FL, large_pt, GREEN,
-                        sw - 10, 10, "tr")
+    badge_h = draw_badge(display, ch_num, ch_mgr)
 
     if not config.SHOW_OVERLAYS:
         return
