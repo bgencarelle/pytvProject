@@ -536,12 +536,25 @@ function outline(pct, color) {
 }
 
 // the channel's title: for a few seconds after tuning in, where the setup
-// page placed it (on the grid or the thirds), fading in and out
+// page placed it (on the grid or the thirds), fading in and out; under it a
+// line from the video's file name (its person and phrase), shown with the
+// title and, with "under_each", for the first seconds of every video
 function drawTitle(t) {
   const el = $('title');
   const chan = chanOf(S.ch), ti = chan && chan.title;
-  const age = t - (S.titleAt || -1e9), fade = S.sched.title_fade || 0.4;
-  if (S.phase !== 'normal' || !ti || !ti.on || age < 0 || age > ti.sec) {
+  const fade = S.sched.title_fade || 0.4;
+  const alpha = (age) => (age >= 0 && age <= ti.sec ? Math.max(0, Math.min(1, age / fade, (ti.sec - age) / fade)) : 0);
+  let aT = 0, aU = 0, under = '';
+  if (S.phase === 'normal' && ti) {
+    const age = t - (S.titleAt || -1e9);
+    if (ti.on) aT = alpha(age);
+    if (ti.under && chan.under) {
+      const [idx, offUs] = locate(chan, t, effRef());
+      under = chan.under[idx] || '';
+      if (under) aU = Math.max(alpha(age), ti.under_each ? alpha(offUs / 1e6) : 0);
+    }
+  }
+  if (!aT && !aU) {
     el.classList.remove('on');
     return;
   }
@@ -550,18 +563,26 @@ function drawTitle(t) {
   const css = `font-size:calc(var(--h)*${ti.size});color:${ti.color};` +
     `text-shadow:${outline(ti.outline, ti.outline_color)};` +
     `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
-    `background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'};` +
+    'background:transparent;padding:0;' +
     (fam ? `font-family:"${fam}","DejaVu Sans",Arial,sans-serif;` : '');
   if (el.dataset.css !== css) { el.style.cssText = css; el.dataset.css = css; }
+  if (el.children.length !== 2) el.replaceChildren(document.createElement('div'), document.createElement('div'));
+  const [tEl, uEl] = el.children;
+  const box = `background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'};padding:0.1em 0.3em;` +
+    `display:block;width:fit-content;margin:0 ${ax === 1 ? '0' : 'auto'} 0 ${ax === 0 ? '0' : 'auto'};`;
   const text = ti.text.split('{n}').join(chanLabel(S.ch)).split('{name}').join(chanName(S.ch) || chanLabel(S.ch));
-  if (el.textContent !== text) el.textContent = text;
+  tEl.style.cssText = box + (aT ? '' : 'display:none;');
+  uEl.style.cssText = box + `font-size:${(ti.under_size / ti.size).toFixed(4)}em;` + (aU ? '' : 'display:none;');
+  if (tEl.textContent !== text) tEl.textContent = text;
+  if (uEl.textContent !== under) uEl.textContent = under;
+  tEl.style.opacity = String(aT);
+  uEl.style.opacity = String(aU);
   el.classList.add('on');
   // place it: its anchor point on the spot, kept inside the screen
   const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
   const w = el.offsetWidth, h = el.offsetHeight;
   el.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
   el.style.top = Math.max(0, Math.min(H - h, fy * H - ay * h)) + 'px';
-  el.style.opacity = String(Math.max(0, Math.min(1, age / fade, (ti.sec - age) / fade)));
 }
 
 function drawOverlays(t) {

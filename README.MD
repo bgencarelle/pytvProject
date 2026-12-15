@@ -194,6 +194,20 @@ to change channels.  It closes itself after 30 idle minutes too.
   channels** copies the look and keeps each channel's own words; a group
   can copy the open channel's title look to its members.  Both players
   draw the same title.
+* **Line under the title – from the file name** (per channel): who is
+  speaking and the marker's phrase, e.g. `{person}` and `{phrase}` on two
+  lines.  In `01_haru_H264_Marker 1.mov` the name is `haru` (the first word
+  that is not a number or a codec) and the marker is 1 (from “Marker 1”,
+  or the folder's “Marker 01”).  The **Names and phrases** table on the
+  *Look & fonts* tab turns them into words, one `haru = Haru Tanaka` or
+  `1 = What does home mean to you?` per line; its button adds every name
+  and marker the channels have that is not filled in yet.  `{who}` and
+  `{marker}` give the word and the number as they are in the file.  A
+  name not in the table shows as written in the file; a line whose
+  phrase is missing is left out.  It shows with the title when someone
+  tunes in and, unless switched off, for the first seconds of every
+  video – also without the title, in the title's place and look, at its
+  own size.  Both players draw it.
 * **Groups** (above the channel buttons): *All*, *Numbered* and *Hidden*
   are made for you; **+ group** makes your own (e.g. *Interviewees*), and
   ticking channels in its panel picks the members.  With a group open,

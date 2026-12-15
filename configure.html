@@ -120,6 +120,9 @@
   <h2>Channel change – the site's look</h2>
   <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channels → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
   <div id="sitelook"></div>
+  <h2>Names and phrases – from file names</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">The word for the person in each file name (“haru” in “01_haru_H264_Marker 1.mov”) and its marker number (1) turn into the real name and the marker's phrase. A channel shows them on a line under its title (Channels → that channel → Title → “Line under it”), in both players.</p>
+  <div id="filetext"></div>
   <h2>Captions – every channel</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channels tab).</p>
   <div id="capstyle"></div>
@@ -191,6 +194,9 @@ function loadState(st) {
   S.renders = st.renders || { rungs: [], with_copies: 0, originals_gone: 0 };   // copies there are
   S.maxQuality = (st.site && st.site.max_quality) || 'source';
   S.capStyle = { ...CAP_STYLE_DEFAULT, ...(st.site && st.site.caption_style || {}) };
+  const ft = st.site && st.site.file_text || {};
+  S.fileText = { names: { ...(ft.names || {}) }, markers: { ...(ft.markers || {}) } };
+  S.fileWords = st.file_words || { channels: {}, who: [], markers: [], help: '' };
   if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
   if (st.title_pos) TITLE_POS = st.title_pos;
   S.remoteKey = st.site && st.site.remote_key || '';
@@ -314,14 +320,19 @@ function drawPreview() {
     (b.show === false ? 'display:none;' : '');
   // the title, as the players place it (its anchor on the spot, kept inside)
   const ti = settingsOf(S.ch).title, tt = box.children[1], W = box.clientWidth || 320;
-  box.classList.toggle('thirds', !!ti.on);
-  if (!ti.on) { tt.style.display = 'none'; return; }
+  const under = underPreview(S.ch);
+  box.classList.toggle('thirds', !!(ti.on || under));
+  if (!ti.on && !under) { tt.style.display = 'none'; return; }
   const tfam = previewFont(ti.font);
   const [fx, fy, ax, ay] = TITLE_POS[ti.pos] || [0.5, 0.5, 0.5, 0.5];
-  tt.textContent = ti.text.split('{n}').join(lbl).split('{name}').join(settingsOf(S.ch).name || lbl);
-  tt.style.cssText = `position:absolute;left:0;top:0;white-space:pre;line-height:1.15;padding:.1em .3em;` +
-    `font-size:${ti.size * h / 100}px;color:${ti.color};text-shadow:${outlineCss(ti.outline, ti.outline_color)};` +
-    `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'};` +
+  // the title and the line under it (as on the first video), each in its box
+  const part = (text, size) => el('div', { textContent: text, style: `font-size:${size * h / 100}px;padding:.1em .3em;width:fit-content;` +
+    `margin:0 ${ax === 1 ? '0' : 'auto'} 0 ${ax === 0 ? '0' : 'auto'};background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'}` });
+  tt.replaceChildren(...(ti.on ? [part(ti.text.split('{n}').join(lbl).split('{name}').join(settingsOf(S.ch).name || lbl), ti.size)] : []),
+                     ...(under ? [part(under, ti.under_size)] : []));
+  tt.style.cssText = `position:absolute;left:0;top:0;white-space:pre;line-height:1.15;` +
+    `color:${ti.color};text-shadow:${outlineCss(ti.outline, ti.outline_color)};` +
+    `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
     `font-family:${tfam ? `"${tfam}",` : ''}"DejaVu Sans",Arial,sans-serif;`;
   const w = tt.offsetWidth, th = tt.offsetHeight;
   tt.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
@@ -395,14 +406,80 @@ function titleEditor(st) {
       ' opacity ', el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: t.box_alpha, oninput: e => { t.box_alpha = Number(e.target.value); ch(); } })),
     el('div', {},
       el('button', { textContent: 'same title style on all channels', title: 'Copy place, font, size, colours, outline, box and time to every channel – each keeps its own text and on/off',
-                     onclick: () => { for (const k of keys()) if (k !== S.ch) { const d = settingsOf(k).title; settingsOf(k).title = { ...t, text: d.text, on: d.on }; } markDirty(); status('Title style copied to every channel (texts kept).'); } }), ' ',
+                     onclick: () => { for (const k of keys()) if (k !== S.ch) { const d = settingsOf(k).title; settingsOf(k).title = { ...t, text: d.text, on: d.on, under: d.under }; } markDirty(); status('Title style copied to every channel (texts kept).'); } }), ' ',
       el('button', { textContent: 'title on for all channels', onclick: () => { for (const k of keys()) settingsOf(k).title.on = true; markDirty(); render(); status('Every channel shows its title when tuned to.'); } })),
+  ];
+  const sample = underPreview(S.ch), w = (S.fileWords.channels || {})[S.ch];
+  const under = [
+    el('label', {}, 'Line under it ', el('textarea', { value: t.under || '', rows: 2, maxLength: 360, style: 'width:18em;vertical-align:top', placeholder: '{person}\n{phrase}',
+      onchange: () => render(), oninput: e => { t.under = e.target.value; ch(); } }),
+      el('span', { className: 'muted', textContent: ' from each video\'s file name: ' + (S.fileWords.help || '') + '; empty: none. Names and phrases: Look & fonts tab.' })),
+    ...(t.under ? [
+      el('label', {}, ' size ', num('under_size', 1, 30, 0.5, '4.5em'), ' % of screen height ',
+        el('label', {}, el('input', { type: 'checkbox', checked: t.under_each !== false, onchange: e => { t.under_each = e.target.checked; ch(); } }),
+          ' also for the first seconds of every video, not only when someone tunes in')),
+      el('div', { className: 'muted' }, w ? `This channel's first video, ${w.file}: ` : 'No videos in this channel yet.',
+        w ? el('span', { style: 'white-space:pre;color:var(--fg,inherit)', textContent: sample || '(nothing – no name or phrase for it)' }) : null),
+      el('div', {}, el('button', { textContent: 'same line under the title on all channels', onclick: () => {
+        for (const k of keys()) if (k !== S.ch) Object.assign(settingsOf(k).title, { under: t.under, under_size: t.under_size, under_each: t.under_each });
+        markDirty(); status('Every channel shows this line under its title.'); } }))] : []),
   ];
   return el('div', { style: 'flex-basis:100%;display:flex;flex-direction:column;gap:.35rem;margin-top:.6rem' },
     el('label', {}, el('input', { type: 'checkbox', checked: t.on, onchange: e => { t.on = e.target.checked; markDirty(); render(); } }),
       el('strong', { textContent: ' Title – shown for a few seconds when someone tunes in' }),
       el('span', { className: 'muted', textContent: ' (instead of the badge, or as well)' })),
-    ...(t.on ? rows : []));
+    // the line under it can be on without the title: it then takes its place and look
+    ...(t.on ? rows : t.under ? rows.slice(1, 5) : []), ...under);
+}
+
+// ── names and phrases: the words a video's file name stands for (movies/pytv.json file_text)
+// one "word = words" per line; the word is the name in the file, or the marker's number
+const tableText = (o, order) => order(Object.keys(o)).map(k => `${k} = ${o[k]}`).join('\n');
+function tableFrom(text, numeric) {
+  const out = {};
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s*([^=\t]+?)\s*(?:=|\t)\s*(.*?)\s*$/);
+    if (!m || !m[2]) continue;
+    let k = m[1].replace(/^marker\s*/i, '');
+    k = numeric ? (k.match(/^\d+$/) ? String(Number(k)) : null) : k.toLowerCase();
+    if (k !== null && !/\s/.test(k)) out[k] = m[2];
+  }
+  return out;
+}
+function underPreview(ch) {
+  const ti = settingsOf(ch).title, w = (S.fileWords.channels || {})[ch];
+  if (!ti.under || !w) return '';
+  const vals = { who: w.who, marker: w.marker, person: S.fileText.names[w.who.toLowerCase()] || w.who,
+                 phrase: S.fileText.markers[w.marker] || '' };
+  return ti.under.split('\n').map(line => {
+    const keys = [...line.matchAll(/\{(who|marker|person|phrase)\}/g)].map(m => m[1]);
+    const text = line.replace(/\{(who|marker|person|phrase)\}/g, (m, k) => vals[k]).trim();
+    return text && !(keys.length && !keys.some(k => vals[k])) ? text : null;
+  }).filter(x => x !== null).join('\n');
+}
+function renderFileText() {
+  const F = S.fileText, W = S.fileWords;
+  const byNum = ks => ks.sort((a, b) => Number(a) - Number(b));
+  const byWord = ks => ks.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+  const missing = () => ({ who: W.who.filter(w => !(w.toLowerCase() in F.names)), markers: W.markers.filter(m => !(m in F.markers)) });
+  const box = (part, order, numeric, ph) => el('textarea', { rows: 10, spellcheck: false, style: 'width:100%;font-family:monospace', placeholder: ph,
+    value: tableText(F[part], order), onchange: e => { F[part] = tableFrom(e.target.value, numeric); markDirty(); renderFileText(); } });
+  const m = missing();
+  const fill = el('button', { disabled: !m.who.length && !m.markers.length,
+    textContent: m.who.length || m.markers.length ? `add the ${m.who.length} names and ${m.markers.length} markers the channels have, to fill in` : 'every name and marker in the channels is filled in',
+    title: 'Lines with nothing after “=” are left out when you save', onclick: () => {
+      const n = $('ftnames'), k = $('ftmarkers');
+      n.value = [n.value.trim(), ...missing().who.map(w => `${w} = `)].filter(Boolean).join('\n');
+      k.value = [k.value.trim(), ...missing().markers.map(x => `${x} = `)].filter(Boolean).join('\n');
+      status('Write the real name or phrase after each “=”.'); } });
+  const names = box('names', byWord, false, 'haru = Haru Tanaka'), marks = box('markers', byNum, true, '1 = What does home mean to you?');
+  names.id = 'ftnames'; marks.id = 'ftmarkers';
+  $('filetext').replaceChildren(el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap' },
+    el('label', { style: 'flex:1;min-width:260px' }, el('strong', { textContent: 'Names' }), el('span', { className: 'muted', textContent: ' name in the file = real name' }), names),
+    el('label', { style: 'flex:1;min-width:260px' }, el('strong', { textContent: 'Markers' }), el('span', { className: 'muted', textContent: ' marker number = its phrase' }), marks)),
+    el('div', { style: 'margin-top:.4rem' }, fill, ' ',
+      el('span', { className: 'muted', textContent: `${Object.keys(F.names).length} names, ${Object.keys(F.markers).length} phrases. ` +
+        'A name not in the list shows as it is written in the file; a marker without a phrase shows nothing.' })));
 }
 
 // ── captions: colour and outline for every channel (Look & fonts tab) ───
@@ -594,6 +671,7 @@ function renderLook() {
   renderScreen();
   renderMaxQuality();
   renderCapStyle();
+  renderFileText();
   renderRemote();
   $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
@@ -1203,7 +1281,7 @@ function planBody() {
     }
   }
   return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })) } };
 }

@@ -94,7 +94,8 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS,
                              TRANSITION_DEFAULT, normalize_transition,
                              TITLE_DEFAULT, TITLE_POS, normalize_title, normalize_caption_style,
-                             normalize_screen)
+                             normalize_screen, file_words, normalize_file_text,
+                             FILE_TEXT_HELP)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
 from ordering import channel_videos, copies, natural_key, natural_sorted  # noqa: E402
@@ -314,8 +315,30 @@ def _items(lib: Library, d: str) -> list[dict]:
     return items
 
 
+def _file_words(lib: Library) -> dict:
+    """The names and marker numbers in the channels' file names (for the
+    names-and-phrases table), and each channel's first video's (its preview)."""
+    names = normalize_file_text(_site(lib).get("file_text"))["names"]
+    who: dict[str, str] = {}
+    markers: set[str] = set()
+    first = {}
+    dirs = {**{str(k): d for k, d in lib.chan_dirs().items()},
+            **{"~" + k: d for k, d in lib.hidden_dirs().items()}}
+    for key, d in dirs.items():
+        for rel in channel_videos(d, lib.movies):
+            w = file_words(os.path.join(d, rel), names)
+            first.setdefault(key, {**w, "file": os.path.basename(os.path.realpath(os.path.join(d, rel)))})
+            if w["who"]:
+                who.setdefault(w["who"].lower(), w["who"])
+            if w["marker"]:
+                markers.add(w["marker"])
+    return {"channels": first, "who": natural_sorted(who.values()),
+            "markers": sorted(markers, key=int), "help": FILE_TEXT_HELP}
+
+
 def state(lib: Library) -> dict:
     return {
+        "file_words": _file_words(lib),   # for the names and phrases table
         "movies": lib.movies,
         "roots": [{"id": i, "path": r, "label": lib.labels[i]}
                   for i, r in enumerate(lib.roots)],
@@ -376,6 +399,7 @@ def _site(lib: Library) -> dict:
     st["screen"] = normalize_screen(st.get("screen"))
     st["caption_style"] = normalize_caption_style(st.get("caption_style"))
     st["max_quality"] = normalize_max_quality(st.get("max_quality"))
+    st["file_text"] = normalize_file_text(st.get("file_text"))
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -409,6 +433,8 @@ def _write_site(lib: Library, new: dict) -> None:
         st["caption_style"] = normalize_caption_style(new["caption_style"])
     if isinstance(new.get("max_quality"), str):        # best picture viewers get
         st["max_quality"] = normalize_max_quality(new["max_quality"])
+    if isinstance(new.get("file_text"), dict):         # real names, markers' phrases
+        st["file_text"] = normalize_file_text(new["file_text"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off
         rk = new["remote_key"].strip()
         st["remote_key"] = rk if _REMOTE_KEY.match(rk) else ""

@@ -89,7 +89,11 @@ def normalize_badge(b) -> dict:
 TITLE_DEFAULT = {"on": False, "text": "{name}", "font": None, "size": 8.0,
                  "color": "#ffffff", "outline": 6.0, "outline_color": "#000000",
                  "box": False, "box_color": "#000000", "box_alpha": 0.5,
-                 "pos": "b3l", "sec": 4.0}
+                 "pos": "b3l", "sec": 4.0,
+                 # a line under it, from each video's file name (FILE_TEXT_HELP);
+                 # "" = none.  It shows with the title, and with "under_each"
+                 # also for the first seconds of every video
+                 "under": "", "under_size": 5.0, "under_each": True}
 # place → (x, y) of its anchor as parts of the screen, and which point of
 # the title sits there (0 left/top, 0.5 middle, 1 right/bottom); the text
 # lines up the same way.  Edges keep a 5 % margin.
@@ -114,10 +118,13 @@ def normalize_title(t) -> dict:
     if isinstance(t.get("text"), str):
         lines = t["text"].replace("\r", "").split("\n")[:3]
         out["text"] = "\n".join(x[:80] for x in lines)
+    if isinstance(t.get("under"), str):
+        lines = t["under"].replace("\r", "").split("\n")[:3]
+        out["under"] = "\n".join(x[:120] for x in lines).strip()
     if isinstance(t.get("font"), str) and t["font"]:
         out["font"] = os.path.basename(t["font"])
     for k, lo, hi in (("size", 1.0, 30.0), ("outline", 0.0, 25.0), ("box_alpha", 0.0, 1.0),
-                      ("sec", 1.0, 30.0)):
+                      ("sec", 1.0, 30.0), ("under_size", 1.0, 30.0)):
         try:
             out[k] = round(min(hi, max(lo, float(t.get(k, out[k])))), 3)
         except (TypeError, ValueError):
@@ -125,12 +132,70 @@ def normalize_title(t) -> dict:
     for k in ("color", "outline_color", "box_color"):
         if isinstance(t.get(k), str) and _HEX.match(t[k]):
             out[k] = t[k].lower()
-    for k in ("on", "box"):
+    for k in ("on", "box", "under_each"):
         if k in t:
             out[k] = bool(t[k])
     if t.get("pos") in TITLE_POS:
         out["pos"] = t["pos"]
     return out
+
+
+# ── words from a video's file name: who it is and which marker ──────────
+# "01_haru_H264_Marker 1.mov": the name is "haru" (the first word that is not
+# a number or a codec – or any word the names table knows), the marker 1
+# (from "Marker 1", or else the folder's "Marker 01").  movies/pytv.json
+# "file_text" turns them into words: {"names": {"haru": "Haru Tanaka"},
+# "markers": {"1": "What does home mean to you?"}}; a title's "under" line
+# puts them on screen.
+FILE_TEXT_HELP = ("{person} = the real name, {phrase} = the marker's phrase, "
+                  "{marker} = its number, {who} = the name as in the file")
+_MARKER_RE = re.compile(r"marker[\s_-]*0*(\d+)", re.IGNORECASE)
+_CODEC_RE = re.compile(r"^(?:[hx]\.?26[45]|hevc|avc|av1|vp[89]|prores\w*|dnx\w*|mpeg\d?|"
+                       r"\d{3,4}p|\d+k|final|edit|v\d+)$", re.IGNORECASE)
+
+
+def file_words(fp: str, names: dict | None = None) -> dict:
+    """{"who": "haru", "marker": "1"} for a video (either may be "")."""
+    real = os.path.realpath(fp)
+    stem = os.path.splitext(os.path.basename(real))[0]
+    m = _MARKER_RE.search(stem) or _MARKER_RE.search(os.path.basename(os.path.dirname(real)))
+    rest = _MARKER_RE.sub(" ", stem)
+    words = [w for w in re.split(r"[_\s]+", rest) if w and not w.isdigit() and not _CODEC_RE.match(w)]
+    who = next((w for w in words if names and w.lower() in names), words[0] if words else "")
+    return {"who": who, "marker": m.group(1) if m else ""}
+
+
+def normalize_file_text(d) -> dict:
+    """movies/pytv.json "file_text": names by lower-case file word, phrases by number."""
+    d = d if isinstance(d, dict) else {}
+    out: dict = {"names": {}, "markers": {}}
+    for part, ok in (("names", lambda k: bool(re.match(r"^[^\s_]{1,60}$", k))),
+                     ("markers", lambda k: k.isdigit() and len(k) <= 5)):
+        src = d.get(part) if isinstance(d.get(part), dict) else {}
+        for k, v in list(src.items())[:5000]:
+            k = str(k).strip()
+            k = k.lower() if part == "names" else k.lstrip("0") or "0"
+            if ok(k) and isinstance(v, str) and v.strip():
+                out[part][k] = " ".join(v.split())[:200]
+    return out
+
+
+def under_text(template: str, fp: str, table: dict) -> str:
+    """A title's "under" line for video *fp*: lines whose words are all
+    missing are left out (no phrase for a marker: no phrase line)."""
+    if not template or fp == PAUSE_SENTINEL:
+        return ""
+    w = file_words(fp, table["names"])
+    vals = {"who": w["who"], "marker": w["marker"],
+            "person": table["names"].get(w["who"].lower(), w["who"]),
+            "phrase": table["markers"].get(w["marker"], "")}
+    out = []
+    for line in template.split("\n"):
+        keys = re.findall(r"\{(who|marker|person|phrase)\}", line)
+        text = re.sub(r"\{(who|marker|person|phrase)\}", lambda m: vals[m.group(1)], line).strip()
+        if text and not (keys and not any(vals[k] for k in keys)):
+            out.append(text)
+    return "\n".join(out)
 
 
 # ── captions' look, for every channel (movies/pytv.json "caption_style") ──
@@ -294,6 +359,7 @@ class Channel:
     title:        dict          = field(default_factory=lambda: dict(TITLE_DEFAULT))
     title_font:   Optional[str] = None      # title font file (movies/fonts/…)
     name:         Optional[str] = None      # its own name ({name} in the badge)
+    under:        List[str]     = field(default_factory=list)  # per file: its title's line under
     transition:   Optional[dict] = None     # its own change-over, else the site's
 
     dir:          Optional[str] = None      # the channel folder
@@ -316,7 +382,6 @@ class ChannelManager:
         self.root_dir = os.path.abspath(root_dir or config.MOVIES_PATH)
         self.channels: Dict[int, Channel] = {}
         self.hidden:   Dict[str, Channel] = {}     # folder name → channel
-        self._discover()
         # site-wide settings: movies/pytv.json (written by configure.py)
         try:
             with open(os.path.join(self.root_dir, GLOBAL_SETTINGS),
@@ -326,6 +391,8 @@ class ChannelManager:
             self.settings = {}
         if not isinstance(self.settings, dict):
             self.settings = {}
+        self.file_text = normalize_file_text(self.settings.get("file_text"))
+        self._discover()
 
         self.min_ch = min(self.channels) if self.channels else None
         self.max_ch = max(self.channels) if self.channels else None
@@ -421,6 +488,8 @@ class ChannelManager:
             chan.name = st["name"].strip()[:40]
         if isinstance(st.get("transition"), dict):
             chan.transition = normalize_transition(st["transition"])
+        table = getattr(self, "file_text", None) or normalize_file_text(None)
+        chan.under = [under_text(chan.title["under"], fp, table) for fp in chan.files]
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:

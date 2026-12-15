@@ -394,8 +394,13 @@ class TVEmulator:
             show = self.force_overlay or (time.time() < self.overlay_expire)
             # the channel's title, for a few seconds after tuning in (it fades:
             # redrawn every frame meanwhile)
+            # (and the line under it: the video's own, as long into it as this)
+            clip = (None, None)
+            if self.phase == "normal" and self.curr_ch in self.ch_mgr.channels:
+                off = self._path_off(self.curr_ch, time.time())[1]   # sets .path
+                clip = (self.ch_mgr.channels[self.curr_ch].path, off)
             titling = self.phase == "normal" and title_showing(
-                self.ch_mgr, self.curr_ch, time.time() - self.title_at)
+                self.ch_mgr, self.curr_ch, time.time() - self.title_at, *clip)
 
             # (during a static burst the static video plays, even if the
             # channel we left was on a pause card)
@@ -419,7 +424,7 @@ class TVEmulator:
 
             badge_ch = self.curr_ch if self.phase == "normal" else self.next_ch
             if titling and redraw:
-                draw_title(self.display, self.curr_ch, self.ch_mgr, time.time() - self.title_at)
+                draw_title(self.display, self.curr_ch, self.ch_mgr, time.time() - self.title_at, *clip)
             if show and redraw:
                 draw_overlay(
                     self.display,

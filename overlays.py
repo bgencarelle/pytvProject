@@ -86,35 +86,73 @@ def badge_always(ch_mgr, ch_num: int) -> bool:
     return bool(chan and chan.badge.get("always") and chan.badge.get("show", True))
 
 
-def title_showing(ch_mgr, ch_num: int, age: float) -> bool:
-    """Is the channel's title on screen *age* s after tuning in?"""
-    chan = ch_mgr.channels.get(ch_num)
-    return bool(chan and chan.title["on"] and 0 <= age <= chan.title["sec"])
+def _under_age(chan, path, clip_age):
+    """Seconds since the line under the title last started: at tune-in, and
+    (under_each) at the start of every video.  None: no line for *path*."""
+    if not chan or not chan.title["under"] or path not in chan.files:
+        return None
+    return clip_age if chan.title["under_each"] else None
 
 
-def draw_title(display, ch_num: int, ch_mgr, age: float) -> None:
-    """The channel's title, *age* s after tuning in: placed on the grid or
-    the thirds, fading in and out (the browser player draws the same)."""
+def _alpha(age, sec) -> float:
+    if age is None or not 0 <= age <= sec:
+        return 0.0
+    return max(0.0, min(1.0, age / TITLE_FADE, (sec - age) / TITLE_FADE))
+
+
+def _title_parts(chan, ch_num: int, age: float, path=None, clip_age=None):
+    """[(text, size %, alpha)] – the title, then the line under it (from the
+    video's file name), each only while it shows."""
+    if not chan:
+        return []
+    t, out = chan.title, []
+    if t["on"] and _alpha(age, t["sec"]):
+        out.append((badge_text(t, f"{ch_num:02d}", chan.name), t["size"], _alpha(age, t["sec"])))
+    under = chan.under[chan.files.index(path)] if path in chan.files and chan.under else ""
+    if under:
+        a = max(_alpha(age, t["sec"]), _alpha(_under_age(chan, path, clip_age), t["sec"]))
+        if a:
+            out.append((under, t["under_size"], a))
+    return out
+
+
+def title_showing(ch_mgr, ch_num: int, age: float, path=None, clip_age=None) -> bool:
+    """Is the channel's title (or the line under it) on screen *age* s after
+    tuning in, *clip_age* s into the video *path*?"""
+    return bool(_title_parts(ch_mgr.channels.get(ch_num), ch_num, age, path, clip_age))
+
+
+def draw_title(display, ch_num: int, ch_mgr, age: float, path=None, clip_age=None) -> None:
+    """The channel's title, *age* s after tuning in, and the line under it:
+    placed on the grid or the thirds, fading in and out (the browser player
+    draws the same)."""
     chan = ch_mgr.channels.get(ch_num)
-    if not title_showing(ch_mgr, ch_num, age):
+    parts = _title_parts(chan, ch_num, age, path, clip_age)
+    if not parts:
         return
     t = chan.title
     sw, sh = display.size
-    text = badge_text(t, f"{ch_num:02d}", chan.name)
-    px = max(8, int(sh * t["size"] / 100))
     fx, fy, ax, ay = TITLE_POS.get(t["pos"], (0.5, 0.5, 0.5, 0.5))
     bg = (*_rgb(t["box_color"]), int(round(t["box_alpha"] * 255))) if t["box"] else (0, 0, 0, 0)
-    key = ("title", text, chan.title_font, px, t["color"], t["outline"], t["outline_color"], bg, ax)
+    blocks = []
+    for text, size, alpha in parts:
+        px = max(8, int(sh * size / 100))
+        key = ("title", text, chan.title_font, px, t["color"], t["outline"], t["outline_color"], bg, ax)
 
-    def make():
-        font = captions.pil_font(chan.title_font, px)
-        return captions.text_block(text.split("\n"), font, t["color"], t["outline"],
-                                   t["outline_color"], ax, bg, (int(px * 0.3), int(px * 0.1)))
-    w, h = display.measure(key, make)
-    x = int(max(0, min(sw - w, fx * sw - ax * w)))
-    y = int(max(0, min(sh - h, fy * sh - ay * h)))
-    alpha = max(0.0, min(1.0, age / TITLE_FADE, (t["sec"] - age) / TITLE_FADE))
-    display.draw_image(key, make, x, y, alpha)
+        def make(text=text, px=px):
+            font = captions.pil_font(chan.title_font, px)
+            return captions.text_block(text.split("\n"), font, t["color"], t["outline"],
+                                       t["outline_color"], ax, bg, (int(px * 0.3), int(px * 0.1)))
+        blocks.append((key, make, display.measure(key, make), alpha))
+    # one group, its anchor on the spot, kept inside the screen; lined up
+    # inside it the way the text is
+    gw = max(w for _, _, (w, _), _ in blocks)
+    gh = sum(h for _, _, (_, h), _ in blocks)
+    gx = int(max(0, min(sw - gw, fx * sw - ax * gw)))
+    y = int(max(0, min(sh - gh, fy * sh - ay * gh)))
+    for key, make, (w, h), alpha in blocks:
+        display.draw_image(key, make, gx + int((gw - w) * ax), y, alpha)
+        y += h
 
 
 def _compute_font_sizes(h: int) -> tuple[int, int, int]:
