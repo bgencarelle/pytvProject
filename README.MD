@@ -370,7 +370,9 @@ They go in `movies/.web/`.  Sync is kept: only the picture is re-encoded,
 every frame keeps its timestamp and the audio is copied untouched (a copy
 that does not line up with its original is thrown away, not used).  It
 runs at low priority, one copy at a time (`--jobs 2` for more), so the
-players carry on.  A video that is already light is left alone.
+players carry on.  Every video gets every size, even one whose original
+is already light, so each video has the same set of files (a picture is
+never enlarged: the "720" copy of a 576-line original stays 576 lines).
 
 The browser player times the viewer's connection when it starts and takes
 the best version that both the line (with room to spare) and the screen

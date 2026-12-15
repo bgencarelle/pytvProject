@@ -811,7 +811,7 @@ def _web_copy_note(lib: Library) -> list[str]:
         if not index:
             return []
         missing = [r for r in wc.played_videos(lib.movies)
-                   if not (index.get(r) or {}).get("rungs") and not (index.get(r) or {}).get("skip")]
+                   if not (index.get(r) or {}).get("rungs")]
     except Exception:                      # noqa: BLE001 – only a hint
         return []
     if not missing:

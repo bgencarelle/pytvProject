@@ -28,8 +28,10 @@ video are made in one pass (the original is read once), at x264's
 picture, a slower preset mostly packs it a little tighter.
 
 Run it again after adding videos (after Save, the setup page says how
-many videos have no copies yet).  It works at low priority (nice), so playback carries on; a
-video is skipped for a size that would not be smaller than the original.
+many videos have no copies yet).  It works at low priority (nice), so playback carries on.
+Every video gets every size asked for – even one whose original is already
+light – so each has the same set of files (a picture is never enlarged: a
+copy of a 576-line original stays 576 lines in the "720" file).
 """
 from __future__ import annotations
 
@@ -258,23 +260,6 @@ def orig_info(src: dict, real: str) -> dict:
             "kbps": round(os.path.getsize(real) * 8 / dur / 1000)}
 
 
-def wanted(src: dict, rungs: list[str]) -> list[str]:
-    """Sizes worth making for this original: not taller than it, and
-    lighter than it."""
-    v = _video(src)
-    h = int(v.get("height") or 0)
-    kb = (_f(v.get("bit_rate")) or _f(src["format"].get("bit_rate"))) / 1000
-    out = []
-    for r in rungs:
-        height, kbps = RUNGS[r]
-        if h and height > h:
-            continue
-        if kb and kb <= kbps * 1.25:
-            continue                    # would not save much
-        out.append(r)
-    return out
-
-
 def same_settings(e: dict, rung: str, crf: int) -> bool:
     """Was this copy made with today's quality setting and size limit?"""
     return (e.get("crf", OLD_CRF) == crf
@@ -331,14 +316,13 @@ def main() -> int:
         ent = index.get(real) or {}
         made = {r: e for r, e in ent.get("rungs", {}).items()
                 if os.path.isfile(os.path.join(out_dir, e["file"]))}
-        skip = set(ent.get("skip", []))
         for r in rungs:
             if r in made and same_settings(made[r], r, a.crf):
                 have += 1
             elif r in made:
                 redo += 1               # the old copy plays until the new one is ready
                 todo.append((real, r))
-            elif r not in skip:
+            else:                       # also the ones once left out as "light already"
                 todo.append((real, r))
     print(f"{len(vids)} videos in channels; {have} copies ready at crf {a.crf}, "
           f"{len(todo)} to check/make ({', '.join(rungs)})"
@@ -365,8 +349,7 @@ def main() -> int:
                                                                v.get("max", OLD_MAX.get(k)))
                                for k, v in sorted(r.items(), key=lambda x: -int(x[0])))
             if not have_s:
-                have_s = ("original is light already" if ent.get("skip")
-                          else "no copies yet (plays the original)")
+                have_s = "no copies yet (plays the original)"
             print(f"  {have_s:60}  {real}")
         return 0
     # the originals' size and rate, for the browser's choice
@@ -377,7 +360,7 @@ def main() -> int:
                 info = orig_info(probe(real), real)
             except Exception:                  # noqa: BLE001 – reported later
                 continue
-            index.setdefault(real, {"src": source_key(real), "rungs": {}, "skip": []})["orig"] = info
+            index.setdefault(real, {"src": source_key(real), "rungs": {}})["orig"] = info
     save_index(movies, index)
     if a.clean and not todo:
         return 0
@@ -393,10 +376,7 @@ def main() -> int:
         if STOP.is_set():
             raise RuntimeError("stopped")
         src = probe(real)
-        rungs = per_video[real]
-        want = wanted(src, rungs)
-        made = make_copies(real, want, out_dir, src, a.crf, a.preset) if want else {}
-        return {r: made.get(r, "skip") for r in rungs}
+        return make_copies(real, per_video[real], out_dir, src, a.crf, a.preset)
 
     ex = cf.ThreadPoolExecutor(max(1, a.jobs))
     futs = {ex.submit(one, real): real for real in per_video}
@@ -410,17 +390,16 @@ def main() -> int:
             except Exception as e:          # noqa: BLE001 – report and go on
                 res = {r: e for r in per_video[real]}
             with lock:
-                ent = index.setdefault(real, {"src": source_key(real), "rungs": {}, "skip": []})
+                ent = index.setdefault(real, {"src": source_key(real), "rungs": {}})
                 for rung, got in res.items():
                     n += 1
-                    if got == "skip":
-                        ent.setdefault("skip", []).append(rung)
-                        print(f"[{n}/{len(todo)}] {rung}p {name}: not needed (original is small enough)")
-                    elif isinstance(got, Exception):
+                    if isinstance(got, Exception):
                         failed += 1
                         print(f"[{n}/{len(todo)}] {rung}p {name}: NOT made – {got}")
                     else:
                         ent["rungs"][rung] = got
+                        if rung in ent.get("skip", []):     # left out by older versions
+                            ent["skip"].remove(rung)
                         note = "" if got["audio"] == "copied" else "  (audio re-encoded)"
                         print(f"[{n}/{len(todo)}] {rung}p {name}: {got['kbps']} kb/s{note}")
                 save_index(movies, index)
