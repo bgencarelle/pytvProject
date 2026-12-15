@@ -66,6 +66,16 @@ video.on { visibility: visible; }
 }
 #info.on { display: block; }
 
+/* waiting for a video (a slow line): so the screen never looks dead */
+#wait {
+  position: absolute; left: 50%; bottom: 12%; transform: translateX(-50%); display: none;
+  font-size: max(13px, calc(var(--h) * 3)); letter-spacing: .3em; color: #fff;
+  padding: .3em .4em .3em .7em; background: rgba(0,0,0,.55); pointer-events: none;
+  animation: pytv-wait 1.4s ease-in-out infinite;
+}
+#wait.on { display: block; }
+@keyframes pytv-wait { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+
 #start {
   display: none; align-items: center; justify-content: center;
   text-align: center; font-size: calc(var(--h) * 8); background: #000; cursor: pointer;

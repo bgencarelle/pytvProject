@@ -50,6 +50,12 @@ const S = {
   playLead: Number(localStorage.getItem('pytv.playLead') || 0.03),
   audioBias: Number(new URLSearchParams(location.search).get('audio_bias_ms')
     ?? localStorage.getItem('pytv.audioBiasMs') ?? 0) / 1000,
+  // Learned per device (persisted): how long a clip takes from "cue it"
+  // to "ready to play" – a few ms from a fast disk, seconds on a phone.
+  // Mid-clip starts (tuning in, changing channel) are cued that far ahead.
+  loadLag: Number(localStorage.getItem('pytv.loadLag') || 0.12),
+  busySince: 0,         // when the screen began waiting for a video
+  stalls: [],           // wall times the playing video ran out of data
 };
 window.PYTV = S;        // for debugging and the automated sync test
 
@@ -181,11 +187,22 @@ function stop(v) {
  * the device's hidden output latency (audioBias).  Seeking while playing
  * lands unpredictably (±50 ms); this lands within a few ms.
  */
-const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue this far ahead
+const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => { if (S.debug) console.log(...a); };
+// how far ahead to cue a mid-clip start: the learned load time and a margin
+const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2));
+// one more load time measured (cue → ready): rises fast, falls slowly
+function learnLag(sec) {
+  const k = sec > S.loadLag ? 0.5 : 0.2;
+  S.loadLag = Math.min(12, Math.max(0.05, (1 - k) * S.loadLag + k * sec));
+  localStorage.setItem('pytv.loadLag', S.loadLag.toFixed(3));
+  LOG(`load took ${(sec * 1000).toFixed(0)} ms → cue ${cueAhead().toFixed(2)} s ahead`);
+  if (sec > 4) slowLine(`a load took ${sec.toFixed(1)} s`);
+}
 
 function arm(v, ch, idx, pos, retry = 0) {
   const id = (v._armId = (v._armId || 0) + 1);
+  const t0 = wallNow();
   clearTimeout(v._timer);
   v._state = 'cueing';
   v.pause();
@@ -197,6 +214,7 @@ function arm(v, ch, idx, pos, retry = 0) {
     if (v.readyState < 3) { v.addEventListener('canplay', fire, { once: true }); return; }
     const chan = chanOf(ch);
     const now = wallNow();
+    learnLag(now - t0);
     const [i, o] = locate(chan, now, effRef());
     // wall time when the channel timeline reaches (entry idx, pos)
     const T = chan.total_us;
@@ -209,7 +227,7 @@ function arm(v, ch, idx, pos, retry = 0) {
     if (wait < 0.004) {                        // missed it: cue further ahead
       if (retry < 3 && i === idx) {
         LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
-        return arm(v, ch, idx, o / 1e6 + CUE_AHEAD * (retry + 2), retry + 1);
+        return arm(v, ch, idx, o / 1e6 + cueAhead() * (1 + retry / 2), retry + 1);
       }
       return startPlay(v, id);
     }
@@ -281,18 +299,21 @@ function enforce(t) {
   if (active.dataset.key !== key || active._state === 'idle') {
     if (standby.dataset.key === key && standby._state !== 'idle') swap();
     else if (!(active.dataset.key === key && active._state !== 'idle')) {
-      arm(active, S.ch, idx, offUs / 1e6 + CUE_AHEAD);
+      // too little of this clip left to load in time: wait for the next
+      // (armNext cues it now); the "tuning" sign shows meanwhile
+      const ahead = cueAhead();
+      if ((chan.durations_us[idx] - offUs) / 1e6 > ahead + 0.5) arm(active, S.ch, idx, offUs / 1e6 + ahead);
     }
   }
   if (active._state === 'playing') {
     if (active.readyState >= 2) active.classList.add('on');
     if (active.ended || (active.paused && !active.seeking)) {
-      arm(active, S.ch, idx, offUs / 1e6 + CUE_AHEAD);  // stalled → re-cue
+      arm(active, S.ch, idx, offUs / 1e6 + cueAhead());  // stalled → re-cue
     } else {
       audioCheck(active, t);
     }
   }
-  if ((chan.durations_us[idx] - offUs) / 1e6 < 6) armNext(chan, idx);
+  if ((chan.durations_us[idx] - offUs) / 1e6 < Math.max(6, cueAhead() + 2)) armNext(chan, idx);
 }
 
 /** Cue the next real clip so it starts exactly at its scheduled time. */
@@ -378,7 +399,7 @@ function audioCheck(v, t) {
   }
   if (Math.abs(err) > 0.040) {
     LOG(`off by ${(err * 1000).toFixed(1)} ms → re-cue`);
-    arm(v, ch, idx, offUs / 1e6 + CUE_AHEAD);
+    arm(v, ch, idx, offUs / 1e6 + cueAhead());
     return;
   }
   S.errEma = S.errEma === null ? err : 0.92 * S.errEma + 0.08 * err;
@@ -435,10 +456,12 @@ function beginStatic(dest) {
   cv.classList.add('on');                 // shown first: it is sized to the screen
   fxStatic.start(S.look);
   if (hiss) hiss.on(S.look);
-  // cue the destination to start exactly when the burst ends
+  // cue the destination to start exactly when the burst ends – or, where
+  // loading takes longer than the burst (a phone), as soon as it can be
+  // ready; the static runs on until then
   const chan = chanOf(dest);
   if (chan) {
-    const [idx, offUs] = locate(chan, S.staticEnd, effRef());
+    const [idx, offUs] = locate(chan, Math.max(S.staticEnd, t + cueAhead()), effRef());
     if (chan.files[idx] !== null) arm(standby, dest, idx, offUs / 1e6);
   }
 }
@@ -602,7 +625,8 @@ function drawOverlays(t) {
   const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms  ` +
                  `quality ${qualityText()}` +
                  (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
-                 (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '')];          // the viewer's connection
+                 (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '') +          // the viewer's connection
+                 `  load ${S.loadLag.toFixed(2)} s`];                             // cue → ready, learned
   if (chan) {
     const name = chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
     lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}`,
@@ -843,6 +867,39 @@ function drawCaptions() {
   el.classList.toggle('on', !!text);
 }
 
+// ── waiting for a video: a "tuning" sign, so a slow line doesn't look dead ──
+function showBusy(t) {
+  let busy;
+  if (!S.started) busy = false;                        // the start screen is up
+  else if (S.phase === 'static') busy = t > S.staticEnd + 0.3;   // longer than the burst
+  else busy = !$('pause').classList.contains('on') &&
+    (!active.classList.contains('on') || active.readyState < 3 && !active.ended);
+  if (!busy) S.busySince = 0;
+  else if (!S.busySince) S.busySince = t;
+  $('wait').classList.toggle('on', !!S.busySince && t - S.busySince > 0.6);
+}
+
+// the playing video ran out of data: twice in half a minute is too many
+function stalled(v) {
+  if (v !== active || v._state !== 'playing' || v.seeking || wallNow() - v._startWall < 1) return;
+  const t = wallNow();
+  S.stalls = S.stalls.filter((x) => t - x < 30).concat(t);
+  LOG(`${v.id} stalled (${S.stalls.length} in 30 s)`);
+  if (S.stalls.length >= 2) slowLine('stalls');
+}
+// the line can't keep up: a lighter copy from the next load on (auto only),
+// for the rest of this visit
+function slowLine(why) {
+  const list = (S.sched.qualities || []).map((q) => q.name);
+  const i = list.indexOf(S.q);
+  if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < 15) return;
+  S.q = list[i + 1];
+  S.qDownAt = wallNow();
+  S.stalls = [];
+  sessionStorage.setItem('pytv.qcap', S.q);
+  LOG(`${why} → ${S.q}`);
+}
+
 // ── main loop & start-up ────────────────────────────────────────────────
 function tick() {
   const t = wallNow();
@@ -851,9 +908,10 @@ function tick() {
     // Like the local player, keep the static up until the destination is
     // actually playing on schedule (or it's a pause card / takes too long).
     const ready = standby._state === 'playing' || standby._state === 'idle';
-    if (t >= S.staticEnd && (ready || t > S.staticEnd + 3)) finishStatic();
+    if (t >= S.staticEnd && (ready || t > S.staticEnd + 20)) finishStatic();
   }
   if (S.phase === 'normal') enforce(t);
+  showBusy(t);
   drawCaptions();
   drawOverlays(t);
   requestAnimationFrame(tick);
@@ -876,7 +934,7 @@ async function measureSpeed() {
       const { done, value } = await rd.read();
       if (done) break;
       bytes += value.length;
-      if (performance.now() - t0 > 3000) { rd.cancel(); break; }   // slow line: enough to know
+      if (performance.now() - t0 > 2000) { rd.cancel(); break; }   // slow line: enough to know
     }
   } catch (_) { return 0; }
   const mbps = bytes * 8 / 1e6 / Math.max(0.05, (performance.now() - t0) / 1000);
@@ -886,8 +944,12 @@ async function measureSpeed() {
 // the best version this connection carries AND this screen can show: the
 // originals for a big screen on a fast line, smaller copies otherwise
 function autoQuality() {
-  const list = S.sched.qualities || [];          // best first (originals, 1080, 720, 480)
+  let list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480)
   if (!list.length) return 'source';
+  // "save data" on the phone: the lightest; a copy that stalled this visit: no better
+  if (navigator.connection && navigator.connection.saveData) return list[list.length - 1].name;
+  const cap = list.findIndex((q) => q.name === sessionStorage.getItem('pytv.qcap'));
+  if (cap > 0) list = list.slice(cap);
   const screenPx = Math.min(screen.width, screen.height) * (devicePixelRatio || 1);
   const fit = list.filter((q) => q.kbps * 1.6 / 1000 <= S.mbps);
   if (!fit.length) return list[list.length - 1].name;            // slow line: lightest
@@ -903,6 +965,9 @@ async function pickQuality(qs) {
   if (forced && (forced === 'source' && maxIsSource() || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
   S.qAuto = true;
   S.mbps = list.length ? await measureSpeed() : 0;
+  // a phone on a slow network says so: no better than its own estimate
+  const c = navigator.connection;
+  if (c && /(^|-)[23]g$/.test(c.effectiveType || '') && c.downlink > 0) S.mbps = Math.min(S.mbps, c.downlink);
   S.q = autoQuality();
 }
 
@@ -979,6 +1044,7 @@ async function main() {
   vids.forEach((v) => {
     v.preservesPitch = false;          // tiny rate trims: resample, don't stretch
     v._state = 'idle';
+    v.addEventListener('waiting', () => stalled(v));
     watch(v);
   });
 

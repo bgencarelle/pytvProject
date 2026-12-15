@@ -473,6 +473,21 @@ can use: your originals for a big screen on a fast line, a 1080p copy for
 most, 720p/480p for small screens and slow lines.  Viewers have no say;
 `?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
 
+On a slow line (a phone) it keeps the screen alive and catches up:
+
+- **It learns how long a video takes to load** on that device (cue → ready,
+  kept in the browser) and, when tuning in or changing channel mid-clip,
+  cues that far ahead in the schedule – so the clip starts in time at the
+  right moment instead of seeking again and again and falling behind.
+- **The static runs on until the new channel is playing** (up to 20 s),
+  and while the screen waits for a video – a slow load, the line running
+  dry – a pulsing *tuning* sign shows, so it never just looks dead.
+- **It steps down to a lighter copy by itself** (when the version is
+  chosen automatically): after a load that took over 4 s or two stalls in
+  half a minute, the next smaller copy from then on, for the rest of the
+  visit.  A phone in *data saver* mode gets the lightest; one on a 3G/2G
+  network is held to its own speed estimate.
+
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
 as `max_quality`) caps it for the whole site: *the best there is* (the
 default) or one of the copies there are – the list shows each size and how
@@ -730,7 +745,8 @@ VPS (e.g. 2 vCPU) is the closest stand-in for a Raspberry Pi.
 `← / → / Space` — change channel  
 `i` — toggle info overlay (in the browser its first line has the version
 playing, `clip` – that video's own rate – and `line` – the viewer's
-connection, measured at the start)  
+connection, measured at the start – and `load`, how long a video takes
+to get ready on this device)  
 `c` — captions on / off  
 `f` — toggle fullscreen  
 `q / Esc` — quit (local player)
