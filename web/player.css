@@ -74,6 +74,15 @@ video.on { visibility: visible; }
   animation: pytv-wait 1.4s ease-in-out infinite;
 }
 #wait.on { display: block; }
+
+/* playing muted until the first tap (browsers allow no sound before one) */
+#sound {
+  position: absolute; right: calc(var(--h) * 1.5); bottom: calc(var(--h) * 1.5); display: none;
+  font-size: max(13px, calc(var(--h) * 2.6)); color: #fff; padding: .3em .7em;
+  background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.5); border-radius: 1em;
+  pointer-events: none;
+}
+#sound.on { display: block; }
 @keyframes pytv-wait { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 
 #start {

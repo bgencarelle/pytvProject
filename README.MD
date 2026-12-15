@@ -322,6 +322,15 @@ Set `WEB_REMOTE_BROADCAST = True` (or use `runKiosk.sh`, which passes
 on public sites.  Browsers play MP4 and MOV (H.264 with AAC or PCM audio)
 and WebM; MKV/AVI/FLV files generally need converting.
 
+**It plays as soon as the page opens.**  Browsers allow sound only after
+the viewer taps, clicks or presses a key, so it starts muted with a small
+*tap for sound* sign; the first tap turns the sound on.  A kiosk
+(`runKiosk.sh`, Chromium with `--autoplay-policy=no-user-gesture-required`)
+has sound from the start.  If a browser refuses even a muted start (an
+iPhone in low power mode), the start screen asks for one tap.  That start
+screen – the page's only "landing page" – is the `#start` block in
+`web/player.html` (text) and `#start` in `web/player.css` (look).
+
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
 channel (the address bar follows channel changes, so a reload or a copied
 link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture

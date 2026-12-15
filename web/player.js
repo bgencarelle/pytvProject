@@ -54,6 +54,7 @@ const S = {
   // to "ready to play" – a few ms from a fast disk, seconds on a phone.
   // Mid-clip starts (tuning in, changing channel) are cued that far ahead.
   loadLag: Number(localStorage.getItem('pytv.loadLag') || 0.12),
+  muted: false,         // playing without sound until the first tap
   busySince: 0,         // when the screen began waiting for a video
   stalls: [],           // wall times the playing video ran out of data
 };
@@ -250,7 +251,7 @@ function arm(v, ch, idx, pos, retry = 0) {
       const p = v.play();
       const done = () => {
         v.pause();
-        v.muted = false;
+        v.muted = S.muted;
         if (v._armId === id) setTimeout(cue, 0);
       };
       if (p) p.then(() => setTimeout(done, 120), done); else done();
@@ -271,8 +272,11 @@ function startPlay(v, id) {
   v._calib = [];
   S.errEma = null;
   S.settleUntil = wallNow() + 1.0;
+  v.muted = S.muted;
   const p = v.play();
-  if (p) p.catch(() => {});
+  // not even a muted start is allowed here (e.g. an iPhone in low power
+  // mode): the start screen, one tap
+  if (p) p.catch((e) => { if (e && e.name === 'NotAllowedError') needTap(); });
 }
 
 function swap() {
@@ -1034,6 +1038,38 @@ async function start() {
   mediaButtons();
 }
 
+// Browsers let a page play by itself only without sound, so it starts
+// muted with a "tap for sound" sign; the first tap, click or key turns the
+// sound on (and does what it always does).  A kiosk started with
+// --autoplay-policy=no-user-gesture-required has sound from the start.
+const GESTURES = ['pointerup', 'touchend', 'click', 'keydown'];
+function soundOn() {
+  GESTURES.forEach((g) => removeEventListener(g, soundOn, true));
+  initAudio();
+  if (actx.state !== 'running') actx.resume().catch(() => {});
+  S.muted = false;
+  vids.forEach((v) => { v.muted = false; });
+  $('sound').classList.remove('on');
+  if (!S.started) start();
+}
+function startMuted() {
+  S.muted = true;
+  vids.forEach((v) => { v.muted = true; });
+  $('sound').textContent = matchMedia('(hover: none)').matches ? 'tap for sound' : 'click or press a key for sound';
+  $('sound').classList.add('on');
+  GESTURES.forEach((g) => addEventListener(g, soundOn, true));
+  start();
+}
+// the browser refused to play at all: back to the start screen
+function needTap() {
+  if (!S.started) return;
+  S.started = false;
+  vids.forEach((v) => stop(v));
+  $('sound').classList.remove('on');
+  $('start').classList.add('on');
+  GESTURES.forEach((g) => addEventListener(g, soundOn, true));
+}
+
 async function main() {
   for (let i = 0; i < 200; i++) reanchor();
   setInterval(reanchor, 250);
@@ -1072,17 +1108,12 @@ async function main() {
     es.onmessage = (m) => { try { act(JSON.parse(m.data)); } catch (_) {} };
   } catch (_) { /* no remote */ }
 
-  // Autoplay with sound needs a user gesture unless the browser is started
-  // with --autoplay-policy=no-user-gesture-required (kiosk).
+  // Plays straight away: with sound where the browser allows it (a kiosk
+  // with --autoplay-policy=no-user-gesture-required), else muted until
+  // the first tap.
   initAudio();
-  if (actx.state === 'running' || qs.has('autostart')) {
-    start();
-  } else {
-    $('start').classList.add('on');
-    const go = () => { start(); removeEventListener('keydown', go); removeEventListener('click', go); };
-    addEventListener('keydown', go);
-    addEventListener('click', go);
-  }
+  if (actx.state === 'running') start();
+  else startMuted();
   requestAnimationFrame(tick);
 }
 
