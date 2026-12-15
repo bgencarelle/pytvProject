@@ -167,6 +167,14 @@ to change channels.  It closes itself after 30 idle minutes too.
   play back to back.  Either way both players follow the same playlists,
   so they stay in sync – but the schedule itself changes when you switch,
   so both players pick it up after Save.
+* **Three tabs.** **Channels** is the content: the library, which videos
+  each channel plays, its number, name and groups.  **Channel looks** is
+  how each channel appears – pick a channel (or a group) at the top, then
+  its presets, pause cards, captions, badge and title, names and phrases
+  and channel change, one section each.  **Look & fonts** is for the whole
+  site.  Every preset has the same control: a label, **choose…** to apply
+  one (ready-made ones first, then yours), **save as…** to keep what the
+  channel has now, and **yours (N)** to rename or delete your own.
 * Per channel: **“Just played / Coming up next”** on pause cards on or off,
   and a **card image** shown during the pause – a png/jpg/webp found in the
   library list (browse to it, or type part of its name in **Find**) and
@@ -181,8 +189,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   captions), size, colour, box behind it (colour, opacity), place (corners,
   top/bottom middle, centre) and whether it stays on screen.  **Presets**
   apply a ready-made look (Classic, Clean white, Lower third, Title card,
-  Teletext, Corner bug) or one you saved with **save this look as a
-  preset** (kept in `movies/pytv.json`, offered on every channel); a preset
+  Teletext, Corner bug) or one you saved with **save as…** (kept in `movies/pytv.json`, offered on every channel); a preset
   changes the look and keeps each channel's own words.  Both players draw
   the same badge.  Untick **show the badge** to have none (e.g. when the
   title below says it all).
@@ -196,10 +203,9 @@ to change channels.  It closes itself after 30 idle minutes too.
   right) or on one of the four points where the thirds cross (the preview
   shows the thirds while the title is on).  **same title style on all
   channels** copies the look and keeps each channel's own words; a group
-  can copy the open channel's title look to its members.  **Presets…**
+  can copy the open channel's title look to its members.  Its preset
   applies a ready-made look (Lower third, in a box, Title card, Bottom
-  strip, Small top left) or one of yours; **save this title look as a
-  preset** keeps the place, font, sizes, colours, outline, box and time
+  strip, Small top left) or one of yours; **save as…** keeps the place, font, sizes, colours, outline, box and time
   (not the words, not on/off) in `movies/pytv.json`, and a group can
   apply any of them to its channels.  Both players
   draw the same title.
@@ -217,21 +223,20 @@ to change channels.  It closes itself after 30 idle minutes too.
   tunes in and, unless switched off, for the first seconds of every
   video – also without the title, in the title's place and look, at its
   own size.  Both players draw it.
-* **Channel presets** (top of a channel's settings): **save this channel
-  as a preset** keeps everything a channel has except its videos and its
+* **Channel presets** (*Whole channel*, first on the Channel looks tab):
+  **save as…** keeps everything a channel has except its videos and its
   name – “coming up next”, the card image, captions, the badge and the
   title (look and words), the channel change and the metadata block's
   names and phrases (each video's own line stays) – in `movies/pytv.json`.
-  Pick one from **Channel presets…** to give a channel all of it at once,
-  or apply it to a whole group from the group's panel; ✕ forgets a preset
-  (channels keep what they have).  A card image outside the library is
+  Choose one to give a channel all of it at once, or apply it to a whole
+  group; deleting a preset leaves channels as they are.  A card image outside the library is
   left out of a preset.
 * **Metadata** (per channel, saved in its `channel.json` as `"meta"`): the
   channel's own names and phrases, used before the site's table, and each
   video's own line under the title (empty: the channel's line; `{person}`
   and the rest work in it too).  **re-import from file names** adds the
   names and markers in the channel's file names that the block lacks,
-  keeping what is there.  **save as a preset** keeps the names and phrases
+  keeping what is there.  Its preset (*Names & phrases*) keeps the names and phrases
   (in `movies/pytv.json`) to apply to other channels.  **download (.csv)**
   gives the block as a spreadsheet – columns `kind` (name, marker or
   video), `key`, `text` – and **upload…** reads one back (or a `.json`
@@ -239,8 +244,9 @@ to change channels.  It closes itself after 30 idle minutes too.
   left out.
 * **Groups** (above the channel buttons): *All*, *Numbered* and *Hidden*
   are made for you; **+ group** makes your own (e.g. *Interviewees*), and
-  ticking channels in its panel picks the members.  With a group open,
-  apply a channel or badge preset to all of it, or copy the open channel's
+  ticking channels in its panel (Channels tab) picks the members.  With a
+  group open on the Channel looks tab, apply a whole-channel, badge, title
+  or names & phrases preset to all of it, or copy the open channel's
   everything, badge look, title look, captions, card, “coming up next” or
   channel change to every member.  Your groups
   are kept in `movies/pytv.json` and follow channels you renumber or rename.

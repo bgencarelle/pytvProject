@@ -23,6 +23,22 @@
   .tag { font-size: .75em; padding: 0 .35em; border-radius: .3em; border: 1px solid var(--line); white-space: nowrap; }
   .tag.warn { color: var(--warn); border-color: var(--warn); }
   .tag.on { color: var(--accent); border-color: var(--accent); }
+  /* one look for every preset control */
+  .preset { display: inline-flex; align-items: center; gap: .35rem; flex-wrap: wrap; padding: .2rem .35rem .2rem .55rem;
+            border: 1px solid var(--line); border-radius: .45rem; background: #8881; position: relative; }
+  .preset .plabel { font-size: .8em; font-weight: 600; opacity: .75; white-space: nowrap; }
+  .preset select { max-width: 15em; }
+  .preset details { position: relative; }
+  .preset summary { cursor: pointer; font-size: .85em; padding: .2rem .4rem; border-radius: .35rem; list-style: none; white-space: nowrap; }
+  .preset summary::-webkit-details-marker { display: none; }
+  .preset summary::after { content: ' ▾'; opacity: .6; }
+  .preset details[open] summary { background: #8882; }
+  .preset .pmenu { position: absolute; z-index: 5; top: calc(100% + .3rem); left: 0; min-width: 16rem; padding: .3rem;
+                   background: Canvas; border: 1px solid var(--line); border-radius: .45rem; box-shadow: 0 4px 16px #0003; }
+  .preset .pmenu div { display: flex; align-items: center; gap: .3rem; padding: .15rem .2rem; }
+  .preset .pmenu span { flex: 1; overflow-wrap: anywhere; }
+  .preset .pmenu button { font-size: .8em; padding: .1rem .45rem; }
+  .presets { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
   button { font: inherit; padding: .25rem .6rem; border-radius: .35rem; border: 1px solid var(--line); background: transparent; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .4; cursor: default; }
@@ -39,6 +55,11 @@
   #gpreview { max-height: 12em; overflow: auto; white-space: pre-wrap; font-size: .85em; margin: .4rem 0; }
   #done { display: none; padding: 3rem; text-align: center; }
   .tabs button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #chlooks { display: none; flex: 1; overflow: auto; }
+  #lchan { padding: .4rem 1rem 2rem; max-width: 1150px; }
+  #lchan > h2 { font-size: 1.05rem; margin: .4rem 0 .2rem; display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+  .lsec { border-top: 1px solid var(--line); padding: .7rem 0 .6rem; display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+  .lsec > h3 { flex-basis: 100%; margin: 0; font-size: .95rem; }
   #look { display: none; flex: 1; overflow: auto; padding: 0 1rem 2rem; }
   #look h2 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
   .tgrid { display: grid; grid-template-columns: max-content 1fr 4.5em; gap: .25rem .6rem; align-items: center; max-width: 34rem; }
@@ -61,7 +82,7 @@
 <body>
 <header>
   <h1>PyTV setup</h1>
-  <span class="tabs"><button id="tabch" class="sel">Channels</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button></span>
+  <span class="tabs"><button id="tabch" class="sel" title="Which videos each channel plays, its number and name, groups">Channels</button> <button id="tabchlook" title="How each channel looks: presets, pause cards, captions, badge, title, names and phrases, channel change">Channel looks</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button></span>
   <label title="Whether players start with captions shown – viewers switch them with the “c” key"><input type="checkbox" id="ccdefault"> Captions on at start</label>
   <label title="A 3-second card between videos, on every channel. Off: videos play back to back (the schedule changes when saved – both players follow it)"><input type="checkbox" id="pausecards"> Pause cards between videos</label>
   <span id="dirty" class="muted"></span>
@@ -110,6 +131,12 @@
     <div class="list" id="entries"></div>
   </section>
 </main>
+<div id="chlooks">
+  <div class="bar chips" id="lgroups"></div>
+  <div class="bar" id="lgrpanel" style="display:none"></div>
+  <div class="bar chips" id="lchans"></div>
+  <div id="lchan"></div>
+</div>
 <div id="look">
   <h2>Screen shape</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The shape of the TV in the browser player – the picture, static, cards, captions and badge all stay inside it, with black around it. The local player uses the whole screen.</p>
@@ -118,16 +145,16 @@
   <p class="hint" style="margin:.2rem 0 .4rem">The best version viewers get. Each player still picks what its connection and screen can take, but never better than this – e.g. 720p to save the server's bandwidth. The versions are the copies utilities/web_copies.py made. The local player always plays the originals.</p>
   <div id="maxq"></div>
   <h2>Channel change – the site's look</h2>
-  <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channels → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
+  <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channel looks → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
   <div id="sitelook"></div>
   <h2>Names and phrases – from file names</h2>
-  <p class="hint" style="margin:.2rem 0 .4rem">The word for the person in each file name (“haru” in “01_haru_H264_Marker 1.mov”) and its marker number (1) turn into the real name and the marker's phrase. A channel shows them on a line under its title (Channels → that channel → Title → “Line under it”), in both players. This table is for every channel; a channel's own metadata block (Channels tab) comes first.</p>
+  <p class="hint" style="margin:.2rem 0 .4rem">The word for the person in each file name (“haru” in “01_haru_H264_Marker 1.mov”) and its marker number (1) turn into the real name and the marker's phrase. A channel shows them on a line under its title (Channel looks → that channel → Title → “Line under it”), in both players. This table is for every channel; a channel's own names and phrases (Channel looks tab) come first.</p>
   <div id="filetext"></div>
   <h2>Guide channel – browser player</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">A channel of its own that shows what is on and coming up: a row of bars for every public channel – and for the hidden ones each viewer has opened – each bar a video, as long as it plays, with words from its file name (the names and phrases above). The rows share the screen; when there are too many they turn over page by page. Silent; the local player doesn't show it.</p>
   <div id="guideset"></div>
   <h2>Captions – every channel</h2>
-  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channels tab).</p>
+  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channel looks tab).</p>
   <div id="capstyle"></div>
   <h2>Fonts</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">Fonts in movies/fonts can be used for badges and captions, in both players. Add .ttf or .otf files here (up to 32 MB each).</p>
@@ -175,6 +202,7 @@ function el(tag, attrs = {}, ...kids) {
   e.append(...kids.filter(k => k !== null && k !== undefined));
   return e;
 }
+const fill = (node, ...kids) => node.replaceChildren(...kids.filter(k => k !== null && k !== undefined));
 const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
 // natural order, as the players use: "Marker 2" before "Marker 10"
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
@@ -272,6 +300,41 @@ const BADGE_PRESETS = [
   { name: 'Corner bug (always on)', style: { font: null, size: 3.5, color: '#ffffff', box: false, box_color: '#000000', box_alpha: 0, pos: 'br', always: true } },
 ];
 const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringify(s)); };
+// ── presets: the same control everywhere ─────────────────────────────────
+// presetPicker({ label, list: key in S of your saved ones, ready: built-in ones,
+//   apply(p), save(): what to keep (absent: no saving), hint, desc(p) })
+function presetPicker(o) {
+  const saved = () => S[o.list] || (S[o.list] = []), ready = o.ready || [], mine = o.list ? saved() : [];
+  const all = [...ready, ...mine], name = p => p.name + (o.desc ? ' ' + o.desc(p) : '');
+  const sel = el('select', { title: o.hint || '', disabled: !all.length, onchange: e => {
+      const p = all[Number(e.target.value)]; e.target.value = ''; if (p) o.apply(p); } },
+    el('option', { value: '', textContent: all.length ? 'choose…' : 'none saved yet' }),
+    ...(ready.length && mine.length ? [el('optgroup', { label: 'Ready-made' }, ...ready.map((p, i) => el('option', { value: i, textContent: name(p) })))]
+                                    : ready.map((p, i) => el('option', { value: i, textContent: name(p) }))),
+    ...(mine.length ? [el('optgroup', { label: ready.length ? 'Yours' : 'Saved' }, ...mine.map((p, i) => el('option', { value: ready.length + i, textContent: name(p) })))] : []));
+  const ask = (q, def) => (prompt(q, def || '') || '').trim().slice(0, 40);
+  const saveBtn = o.save ? el('button', { textContent: 'save as…', title: o.saveHint || 'Keep what this channel has now as a preset', onclick: () => {
+      const n = ask(`Name for this ${o.label.toLowerCase()} preset:`); if (!n) return;
+      if (saved().some(p => p.name === n) && !confirm(`Replace your preset “${n}”?`)) return;
+      S[o.list] = saved().filter(p => p.name !== n); S[o.list].push({ name: n, ...o.save() });
+      markDirty(); render(); status(`${o.label} preset “${n}” saved – press Save to keep it.`); } }) : null;
+  const manage = o.save && mine.length ? el('details', {},
+    el('summary', { textContent: `yours (${mine.length})`, title: 'Rename or delete your presets' }),
+    el('div', { className: 'pmenu' }, ...mine.map((p, i) => el('div', {},
+      el('span', { textContent: name(p) }),
+      el('button', { textContent: 'rename', onclick: () => {
+        const n = ask('New name:', p.name); if (!n || n === p.name) return;
+        if (saved().some(x => x.name === n)) return status(`⚠ There is already a preset “${n}”`);
+        p.name = n; markDirty(); render(); } }),
+      el('button', { textContent: 'delete', title: 'Channels that use it keep what they have', onclick: () => {
+        if (!confirm(`Delete the preset “${p.name}”? Channels keep what they have.`)) return;
+        saved().splice(i, 1); markDirty(); render(); } }))))) : null;
+  return el('span', { className: 'preset' }, el('span', { className: 'plabel', textContent: o.label }), sel, saveBtn, manage);
+}
+document.addEventListener('click', e => {        // a click elsewhere closes an open "yours" menu
+  for (const d of document.querySelectorAll('.preset details[open]')) if (!d.contains(e.target)) d.open = false;
+});
+
 // A channel preset: everything a channel has but its videos and its name
 // (pause cards, card image, captions, badge, title and their words, tuning look).
 const CH_PARTS = ['up_next', 'card', 'captions', 'badge', 'title', 'transition', 'meta'];
@@ -294,26 +357,13 @@ function putParts(st, set) {
   if (!st.title) st.title = { ...TITLE_DEFAULT };
 }
 function chPresetRow(st) {
-  const P = S.chPresets || [];
-  const sel = el('select', { title: 'Give this channel everything in a preset – its videos and its name stay', onchange: e => {
-      const p = P[Number(e.target.value)]; if (!p) return;
-      applyChPreset(S.ch, p); markDirty(); render(); status(`Channel preset “${p.name}” applied to channel ${label(S.ch)}.`); } },
-    el('option', { value: '', textContent: P.length ? 'Channel presets…' : 'No channel presets yet' }),
-    ...P.map((p, i) => el('option', { value: i, textContent: p.name })));
-  sel.disabled = !P.length;
-  return el('div', { style: 'flex-basis:100%;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' },
-    el('strong', { textContent: 'Channel preset:' }), sel,
-    el('button', { textContent: 'save this channel as a preset',
-      title: 'Keeps pause cards, card image, captions, badge, title (with their words), the tuning look and the metadata names and phrases – not the videos, their own lines or the name',
-      onclick: () => {
-        const name = (prompt('Name for this channel preset:', '') || '').trim().slice(0, 40); if (!name) return;
-        S.chPresets = P.filter(p => p.name !== name);
-        S.chPresets.push({ name, settings: presetOf(st) });
-        markDirty(); render(); status(`Channel preset “${name}” saved – press Save to keep it.`); } }),
-    ...P.map((p, i) => el('span', { className: 'tag', title: 'A saved channel preset' }, p.name + ' ',
-      el('a', { textContent: '✕', style: 'cursor:pointer', title: 'Forget this preset (channels keep what they have)', onclick: () => {
-        S.chPresets.splice(i, 1); markDirty(); render(); } }))),
-    st.card && !st.card.src ? el('span', { className: 'muted', style: 'font-size:.85em', textContent: '(its card image is outside the library, so a preset leaves it out)' }) : null);
+  return el('div', { className: 'presets', style: 'flex-basis:100%' },
+    presetPicker({ label: 'Whole channel', list: 'chPresets',
+      hint: 'Give this channel everything in a preset – its videos and its name stay',
+      saveHint: 'Keeps “coming up next”, card image, captions, badge, title (with their words), the channel change and the metadata names and phrases – not the videos, their own lines or the name',
+      apply: p => { applyChPreset(S.ch, p); markDirty(); render(); status(`Channel preset “${p.name}” applied to channel ${label(S.ch)}.`); },
+      save: () => ({ settings: presetOf(st) }) }),
+    st.card && !st.card.src ? el('span', { className: 'muted', textContent: '(its card image is outside the library, so a preset leaves it out)' }) : null);
 }
 const settingsOf = k => {
   const st = S.settings[k] || (S.settings[k] = { up_next: true, card: null, captions: { on: true, size: 4.5, font: null } });
@@ -403,15 +453,8 @@ function badgeEditor(st) {
     ...[['tl', 'top left'], ['tc', 'top middle'], ['tr', 'top right'], ['c', 'centre'], ['bl', 'bottom left'], ['bc', 'bottom middle'], ['br', 'bottom right']]
       .map(([v, t]) => el('option', { value: v, textContent: t })));
   pos.value = b.pos;
-  const all = [...BADGE_PRESETS.map(p => ({ ...p, builtin: true })), ...(S.presets || [])];
-  const presetSel = el('select', { title: 'Apply a look – the text stays', onchange: e => {
-      const p = all[Number(e.target.value)]; if (!p) return;
-      st.badge = { ...styleOf(p.style), text: b.text }; markDirty(); render(); status(`Badge look “${p.name}” applied.`); } },
-    el('option', { value: '', textContent: 'Presets…' }),
-    el('optgroup', { label: 'Ready-made' }, ...BADGE_PRESETS.map((p, i) => el('option', { value: i, textContent: p.name }))),
-    ...(S.presets && S.presets.length ? [el('optgroup', { label: 'Saved' }, ...S.presets.map((p, i) => el('option', { value: BADGE_PRESETS.length + i, textContent: p.name })))] : []));
-  const saved = (S.presets || []).map((p, i) => el('span', { className: 'tag', title: 'A saved look' }, p.name + ' ',
-    el('a', { textContent: '✕', style: 'cursor:pointer', title: 'Forget this preset', onclick: () => { S.presets.splice(i, 1); markDirty(); render(); } })));
+  const presetSel = badgePicker(p => { st.badge = { ...styleOf(p.style), text: b.text }; markDirty(); render(); status(`Badge look “${p.name}” applied.`); },
+    () => ({ style: styleOf(b) }));
   const preview = el('div', { id: 'bprev', title: 'Badge and title as they look on a 16:9 screen (lines: the thirds)',
                               style: 'position:relative;width:320px;aspect-ratio:16/9;background:linear-gradient(135deg,#345,#123);overflow:hidden;border:1px solid var(--line);flex:none' },
     el('span'), el('span'));
@@ -422,12 +465,7 @@ function badgeEditor(st) {
       el('strong', { textContent: 'Channel badge – shown when someone tunes in' }),
       el('label', {}, el('input', { type: 'checkbox', checked: b.show !== false, onchange: e => { b.show = e.target.checked; ch(); } }),
         ' show the badge (off: only the title below, if it is on)'),
-      el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' }, presetSel,
-        el('button', { textContent: 'save this look as a preset', onclick: () => {
-          const name = (prompt('Name for this badge look:') || '').trim(); if (!name) return;
-          S.presets = (S.presets || []).filter(p => p.name !== name);
-          S.presets.push({ name, style: styleOf(b) }); markDirty(); render(); status(`Preset “${name}” saved – press Save to keep it.`); } }),
-        ...saved),
+      el('div', {}, presetSel),
       el('label', {}, 'Text ', el('input', { value: b.text, maxLength: 80, style: 'width:16em', placeholder: 'CH {n}', oninput: e => { b.text = e.target.value || 'CH {n}'; ch(); } }),
         el('span', { className: 'muted', textContent: ' {n} = channel number, {name} = its name' })),
       el('label', {}, 'Font ', fontSelect(b, drawPreview), ' size ', num('size', 1, 30, 0.2, '4.5em'), ' % of screen height'),
@@ -451,13 +489,13 @@ const TITLE_PRESETS = () => [
   { name: 'Bottom strip', style: { pos: 'bc', size: 6, under_size: 4.5, box: true, box_color: '#000000', box_alpha: 0.7, outline: 0 } },
   { name: 'Small, top left', style: { pos: 'tl', size: 5, under_size: 3.5, box: false, outline: 8 } },
 ].map(p => ({ ...p, style: { ...titleLook(TITLE_DEFAULT), ...p.style } }));
-function titlePresetSelect(label, apply) {
-  const ready = TITLE_PRESETS(), all = [...ready, ...(S.titlePresets || [])];
-  return el('select', { title: 'Apply a look – its words and on/off stay', onchange: e => { const p = all[Number(e.target.value)]; e.target.value = ''; if (p) apply(p); } },
-    el('option', { value: '', textContent: label }),
-    el('optgroup', { label: 'Ready-made' }, ...ready.map((p, i) => el('option', { value: i, textContent: p.name }))),
-    ...(S.titlePresets && S.titlePresets.length ? [el('optgroup', { label: 'Saved' }, ...S.titlePresets.map((p, i) => el('option', { value: ready.length + i, textContent: p.name })))] : []));
-}
+const titlePicker = (apply, save) => presetPicker({ label: 'Title look', list: 'titlePresets', ready: TITLE_PRESETS(), apply, save,
+  hint: 'Apply a look – the words and on/off stay', saveHint: 'Place, font, sizes, colours, outline, box and time – not the words' });
+const badgePicker = (apply, save) => presetPicker({ label: 'Badge look', list: 'presets', ready: BADGE_PRESETS, apply, save,
+  hint: 'Apply a look – the text stays', saveHint: 'Font, size, colours, box and place – not the text' });
+const metaPicker = (apply, save) => presetPicker({ label: 'Names & phrases', list: 'metaPresets', apply, save,
+  desc: p => `(${Object.keys(p.names).length} names, ${Object.keys(p.markers).length} phrases)`,
+  hint: 'Put a saved set of names and phrases into the channel (its videos\' own lines stay)', saveHint: 'Keep these names and phrases to use on other channels' });
 const withLook = (t, p) => ({ ...t, ...JSON.parse(JSON.stringify(p.style)) });
 
 // ── the channel's title on tuning in (drawn in the badge's preview) ─────
@@ -472,14 +510,8 @@ function titleEditor(st) {
     el('label', {}, 'Text ', el('textarea', { value: t.text, rows: 2, maxLength: 240, style: 'width:18em;vertical-align:top', placeholder: '{name}',
       oninput: e => { t.text = e.target.value || '{name}'; ch(); } }),
       el('span', { className: 'muted', textContent: ' {n} = number, {name} = name; up to 3 lines' })),
-    el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' },
-      titlePresetSelect('Presets…', p => { st.title = withLook(t, p); markDirty(); render(); status(`Title look “${p.name}” applied.`); }),
-      el('button', { textContent: 'save this title look as a preset', title: 'Place, font, sizes, colours, outline, box and time – not the words', onclick: () => {
-        const name = (prompt('Name for this title look:') || '').trim(); if (!name) return;
-        S.titlePresets = (S.titlePresets || []).filter(p => p.name !== name);
-        S.titlePresets.push({ name, style: titleLook(t) }); markDirty(); render(); status(`Title preset “${name}” saved – press Save to keep it.`); } }),
-      ...(S.titlePresets || []).map((p, i) => el('span', { className: 'tag', title: 'A saved title look' }, p.name + ' ',
-        el('a', { textContent: '✕', style: 'cursor:pointer', title: 'Forget this preset', onclick: () => { S.titlePresets.splice(i, 1); markDirty(); render(); } })))),
+    el('div', {}, titlePicker(p => { st.title = withLook(t, p); markDirty(); render(); status(`Title look “${p.name}” applied.`); },
+                              () => ({ style: titleLook(t) }))),
     el('label', {}, 'Place ', pos, ' for ', num('sec', 1, 30, 0.5, '4em'), ' s (fades in and out)'),
     el('label', {}, 'Font ', fontSelect(t, drawPreview), ' size ', num('size', 1, 30, 0.5, '4.5em'), ' % of screen height'),
     el('label', {}, 'Colour ', el('input', { type: 'color', value: t.color, oninput: e => { t.color = e.target.value; ch(); } }),
@@ -574,14 +606,11 @@ function metaEditor(st) {
     status(nw.length + nm.length ? `${nw.length} names and ${nm.length} markers read from this channel's ${vids.length} file names – write the words after each “=” (empty ones are left out).`
                                  : 'Every name and marker in this channel\'s file names is in its block already.');
   };
-  const presetSel = el('select', { title: 'Put a saved block\'s names and phrases into this channel (its videos\' own lines stay)', onchange: e => {
-      const p = S.metaPresets[Number(e.target.value)]; e.target.value = ''; if (!p) return;
+  const presetSel = metaPicker(p => {
       const has = Object.keys(m.names).length + Object.keys(m.markers).length;
       if (has && !confirm(`Replace this channel's ${has} names and phrases with “${p.name}”?`)) return;
-      m.names = { ...p.names }; m.markers = { ...p.markers }; markDirty(); renderChannels(); status(`Preset “${p.name}” applied – press Save to keep it.`); } },
-    el('option', { value: '', textContent: 'Presets…' }), ...S.metaPresets.map((p, i) => el('option', { value: i, textContent: `${p.name} (${Object.keys(p.names).length} names, ${Object.keys(p.markers).length} phrases)` })));
-  const saved = S.metaPresets.map((p, i) => el('span', { className: 'tag', title: 'A saved block' }, p.name + ' ',
-    el('a', { textContent: '✕', style: 'cursor:pointer', title: 'Forget this preset', onclick: () => { S.metaPresets.splice(i, 1); markDirty(); renderChannels(); } })));
+      m.names = { ...p.names }; m.markers = { ...p.markers }; markDirty(); renderChannels(); status(`Names & phrases “${p.name}” applied – press Save to keep it.`); },
+    () => ({ names: { ...m.names }, markers: { ...m.markers } }));
   const upload = el('input', { type: 'file', accept: '.csv,.tsv,.txt,.json', style: 'display:none', onchange: async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
     let got; try { got = metaFromFile(await f.text()); } catch (err) { status('Could not read ' + f.name + ': ' + err.message); return; }
@@ -608,7 +637,6 @@ function metaEditor(st) {
         oninput: e => { const x = e.target.value.trim(); if (x) m.videos[v.file] = e.target.value; else delete m.videos[v.file]; markDirty(); drawPreview(); } }));
   });
   return el('div', { style: 'flex-basis:100%;display:flex;flex-direction:column;gap:.35rem;margin-top:.6rem' },
-    el('strong', { textContent: 'Metadata – names, phrases and each video\'s line (saved with the channel)' }),
     el('span', { className: 'muted', textContent: 'What the line under the title says. Names and phrases missing here come from the site\'s table (Look & fonts tab).' }),
     el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap' },
       el('label', { style: 'flex:1;min-width:220px' }, 'Names ', el('span', { className: 'muted', textContent: 'name in the file = real name' }),
@@ -622,13 +650,7 @@ function metaEditor(st) {
       own ? el('button', { textContent: `clear the ${own} videos' own lines`, onclick: () => {
         if (!confirm(`Every video of this channel goes back to the channel's line (${own} own lines are dropped)?`)) return;
         m.videos = {}; markDirty(); renderChannels(); } }) : null,
-      presetSel,
-      el('button', { textContent: 'save as a preset', title: 'Keep these names and phrases to apply to other channels', onclick: () => {
-        const name = (prompt('Name for this metadata preset:') || '').trim(); if (!name) return;
-        S.metaPresets = S.metaPresets.filter(p => p.name !== name);
-        S.metaPresets.push({ name, names: { ...m.names }, markers: { ...m.markers } }); markDirty(); renderChannels();
-        status(`Preset “${name}” saved – press Save to keep it.`); } }),
-      ...saved),
+      presetSel),
     el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' },
       el('button', { textContent: 'download (.csv)', title: 'The block as a spreadsheet: kind (name, marker, video), key, text', onclick: download }),
       el('button', { textContent: 'upload…', title: 'A .csv (kind, key, text) or .json block replaces this channel\'s', onclick: () => upload.click() }), upload,
@@ -666,7 +688,7 @@ function underFor(ch, w, own = true) {
   const tpl = (own && settingsOf(ch).meta.videos[w.file]) || settingsOf(ch).title.under;
   if (!tpl) return '';
   const T = chanTable(ch);
-  const vals = { who: w.who, marker: w.marker, person: T.names[w.who.toLowerCase()] || w.who,
+  const vals = { who: w.who, marker: w.marker, person: T.names[(w.who || "").toLowerCase()] || w.who || "",
                  phrase: T.markers[w.marker] || '' };
   return tpl.split('\n').map(line => {
     const keys = [...line.matchAll(/\{(who|marker|person|phrase)\}/g)].map(m => m[1]);
@@ -711,7 +733,7 @@ function renderGuide() {
   const W = S.fileWords;
   // what the bars say, for a video of the first channel or two
   const sample = Object.keys(W.channels || {}).slice(0, 2).map(k => {
-    const w = W.channels[k], vals = { who: w.who, marker: w.marker, person: S.fileText.names[w.who.toLowerCase()] || w.who, phrase: S.fileText.markers[w.marker] || '' };
+    const w = W.channels[k], vals = { who: w.who, marker: w.marker, person: S.fileText.names[(w.who || "").toLowerCase()] || w.who || "", phrase: S.fileText.markers[w.marker] || '' };
     const text = (G.text || '').split('\n').map(line => {
       const ks = [...line.matchAll(/\{(who|marker|person|phrase)\}/g)].map(m => m[1]);
       const t = line.replace(/\{(who|marker|person|phrase)\}/g, (m, x) => vals[x]).trim();
@@ -857,12 +879,10 @@ function transitionEditor(L, changed, title) {
     grid.replaceChildren(...rows);
   }
   rebuild();
-  const presets = el('select', { onchange: e => {
-      const p = TRANSITION_PRESETS()[Number(e.target.value)]; if (!p) return;
+  const presets = presetPicker({ label: 'Channel change', ready: TRANSITION_PRESETS(), hint: 'A ready-made look for the change-over', apply: p => {
       for (const k of Object.keys(L)) delete L[k];
       Object.assign(L, JSON.parse(JSON.stringify(p.look)));
-      type.value = L.type; rebuild(); changed(); e.target.value = ''; status(`Look “${p.name}” applied.`); } },
-    el('option', { value: '', textContent: 'Presets…' }), ...TRANSITION_PRESETS().map((p, i) => el('option', { value: i, textContent: p.name })));
+      type.value = L.type; rebuild(); changed(); status(`Look “${p.name}” applied.`); } });
   const sound = el('label', { title: 'Hear the hiss in this preview' }, el('input', { type: 'checkbox', checked: !!previewAudio, onchange: e => {
       if (e.target.checked) {
         const ac = new (window.AudioContext || window.webkitAudioContext)();
@@ -968,7 +988,7 @@ async function uploadFonts(files) {
       const j = await r.json().catch(() => ({ error: r.status === 413 ? 'too big for the web server – see the README (setup_server.sh)' : r.statusText }));
       if (!r.ok) throw new Error(j.error || r.statusText);
       FONTS = j.fonts;
-      status(`Font ${j.file} added – pick it for a badge or captions on the Channels tab.`);
+      status(`Font ${j.file} added – pick it for a badge or captions on the Channel looks tab.`);
     } catch (e) { status(`⚠ ${f.name}: ${e.message}`); }
   }
   renderLook();
@@ -991,14 +1011,17 @@ async function removeFont(file, users) {
     renderLook();
   } catch (e) { status('⚠ ' + e.message); }
 }
-function showTab(look) {
-  S.tab = look ? 'look' : 'ch';
-  $('tabch').classList.toggle('sel', !look); $('tablook').classList.toggle('sel', look);
-  $('app').style.display = look ? 'none' : ''; $('look').style.display = look ? 'block' : 'none';
-  if (look) renderLook(); else render();
+function showTab(t) {               // 'ch': channels' videos · 'chlook': their looks · 'look': the site's
+  S.tab = t;
+  $('tabch').classList.toggle('sel', t === 'ch'); $('tabchlook').classList.toggle('sel', t === 'chlook'); $('tablook').classList.toggle('sel', t === 'look');
+  $('app').style.display = t === 'ch' ? '' : 'none';
+  $('chlooks').style.display = t === 'chlook' ? 'block' : 'none';
+  $('look').style.display = t === 'look' ? 'block' : 'none';
+  if (t === 'look') renderLook(); else render();
 }
-$('tabch').onclick = () => showTab(false);
-$('tablook').onclick = () => showTab(true);
+$('tabch').onclick = () => showTab('ch');
+$('tabchlook').onclick = () => showTab('chlook');
+$('tablook').onclick = () => showTab('look');
 $('fontfile').onchange = e => { uploadFonts([...e.target.files]); e.target.value = ''; };
 $('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
 $('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
@@ -1008,7 +1031,7 @@ $('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classLis
 const usedIn = real => keys().filter(k => S.plan[k].some(e => e.real === real));
 
 function renderRoots() {
-  $('roots').replaceChildren(...S.roots.map(r =>
+  fill($('roots'), ...S.roots.map(r =>
     el('button', { className: r.id === S.root ? 'sel' : '', title: r.path, textContent: r.label,
                    onclick: () => browse(r.id, '') })),
     S.copiesOnly ? el('button', { className: S.found && S.found.gone ? 'sel' : '', textContent: `copies only (${S.copiesOnly})`,
@@ -1181,8 +1204,8 @@ function groupList() {
   ];
 }
 function renderGroups() {
-  const gl = groupList();
-  $('groups').replaceChildren(el('span', { className: 'muted', textContent: 'Groups: ' }),
+  const gl = groupList(), looks = S.tab === 'chlook';
+  $(looks ? 'lgroups' : 'groups').replaceChildren(el('span', { className: 'muted', textContent: 'Groups: ' }),
     ...gl.map(g => el('button', { className: g.name === S.group ? 'sel' : '', textContent: `${g.name} (${g.members.length})`,
       title: g.auto ? 'Made automatically' : 'Your group', onclick: () => { S.group = S.group === g.name ? null : g.name; render(); } })),
     el('button', { textContent: '+ group', title: 'A new group – starting with the channel you have open', onclick: () => {
@@ -1192,48 +1215,45 @@ function renderGroups() {
       (S.groups = S.groups || []).push({ name: name.slice(0, 40), members: S.ch !== null ? [S.ch] : [] });
       S.group = name.slice(0, 40); markDirty(); render(); } }));
   const g = gl.find(x => x.name === S.group);
-  const P = $('grpanel');
+  const P = $(looks ? 'lgrpanel' : 'grpanel');
   if (!g) { P.style.display = 'none'; P.replaceChildren(); return; }
   P.style.display = '';
   const mem = g.members;
-  const all = [...BADGE_PRESETS, ...(S.presets || [])];
-  const applyPreset = el('select', { onchange: e => {
-      const p = all[Number(e.target.value)]; if (!p) return;
-      for (const k of mem) settingsOf(k).badge = { ...styleOf(p.style), text: settingsOf(k).badge.text };
-      markDirty(); render(); status(`Badge look “${p.name}” applied to ${mem.length} channel(s) in ${g.name} – each kept its own words.`); } },
-    el('option', { value: '', textContent: 'Apply a badge preset to the group…' }),
-    el('optgroup', { label: 'Ready-made' }, ...BADGE_PRESETS.map((p, i) => el('option', { value: i, textContent: p.name }))),
-    ...(S.presets && S.presets.length ? [el('optgroup', { label: 'Saved' }, ...S.presets.map((p, i) => el('option', { value: BADGE_PRESETS.length + i, textContent: p.name })))] : []));
-  const applyChP = el('select', { disabled: !(S.chPresets || []).length, onchange: e => {
-      const p = (S.chPresets || [])[Number(e.target.value)]; if (!p) return;
-      for (const k of mem) applyChPreset(k, p);
-      markDirty(); render(); status(`Channel preset “${p.name}” applied to ${mem.length} channel(s) in ${g.name} – their videos and names stay.`); } },
-    el('option', { value: '', textContent: (S.chPresets || []).length ? 'Apply a channel preset to the group…' : 'No channel presets yet' }),
-    ...(S.chPresets || []).map((p, i) => el('option', { value: i, textContent: p.name })));
+  const done = (what, p) => { markDirty(); render(); status(`${what} “${p.name}” applied to ${mem.length} channel(s) in ${g.name}.`); };
+  const toAll = [
+    presetPicker({ label: 'Whole channel', list: 'chPresets', hint: 'Videos and names stay',
+                   apply: p => { for (const k of mem) applyChPreset(k, p); done('Channel preset', p); } }),
+    badgePicker(p => { for (const k of mem) settingsOf(k).badge = { ...styleOf(p.style), text: settingsOf(k).badge.text }; done('Badge look', p); }),
+    titlePicker(p => { for (const k of mem) settingsOf(k).title = withLook(settingsOf(k).title, p); done('Title look', p); }),
+    metaPicker(p => {
+      if (!confirm(`Replace the names and phrases of ${mem.length} channel(s) with “${p.name}”? Each video's own line stays.`)) return;
+      for (const k of mem) { const st = settingsOf(k); st.meta = { videos: {}, ...(st.meta || {}), names: { ...p.names }, markers: { ...p.markers } }; }
+      done('Names & phrases', p); }),
+  ];
   const from = S.ch !== null ? label(S.ch) : null;
   const copy = (what, fn) => el('button', { textContent: what, disabled: from === null,
     title: from === null ? 'Open a channel first' : `Copy channel ${from}'s ${what} to every channel in ${g.name}`,
     onclick: () => { const src = settingsOf(S.ch); for (const k of mem) if (k !== S.ch) fn(settingsOf(k), src); markDirty(); render(); status(`Channel ${from}'s ${what} copied to ${g.name}.`); } });
-  P.replaceChildren(
+  fill(P,
     el('div', { style: 'flex-basis:100%;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' },
       el('strong', { textContent: `Group “${g.name}”` }),
       el('span', { className: 'muted', textContent: mem.length ? ' – ' + mem.map(label).join(', ') : ' – no channels yet' }),
-      g.own ? el('button', { textContent: 'rename', onclick: () => {
+      looks ? null : g.own ? el('button', { textContent: 'rename', onclick: () => {
         const n = (prompt('New name:', g.name) || '').trim(); if (!n || n === g.name) return;
         if (groupList().some(x => x.name.toLowerCase() === n.toLowerCase())) return status(`⚠ There is already a group “${n}”`);
         g.own.name = n.slice(0, 40); S.group = g.own.name; markDirty(); render(); } }) : null,
-      g.own ? el('button', { textContent: 'delete group', title: 'Only the group goes – its channels stay', onclick: () => {
+      looks ? null : g.own ? el('button', { textContent: 'delete group', title: 'Only the group goes – its channels stay', onclick: () => {
         S.groups = S.groups.filter(x => x !== g.own); S.group = null; markDirty(); render(); } }) : null),
-    g.own ? el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;flex-wrap:wrap' },
+    !looks && g.own ? el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;flex-wrap:wrap' },
       el('span', { className: 'muted', textContent: 'Members:' }),
       ...keys().map(k => el('label', {}, el('input', { type: 'checkbox', checked: g.own.members.includes(k), onchange: e => {
         g.own.members = e.target.checked ? [...g.own.members, k] : g.own.members.filter(m => m !== k); markDirty(); render(); } }), ' ' + label(k)))) : null,
-    el('div', { style: 'flex-basis:100%;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' },
-      applyChP, applyPreset,
-      titlePresetSelect('Apply a title preset to the group…', p => {
-        for (const k of mem) settingsOf(k).title = withLook(settingsOf(k).title, p);
-        markDirty(); render(); status(`Title look “${p.name}” applied to ${mem.length} channel(s) in ${g.name} – each kept its own words.`); }),
-      el('span', { className: 'muted', textContent: from === null ? '' : ` or copy from channel ${from}:` }),
+    !looks ? el('div', { className: 'muted', style: 'flex-basis:100%' }, 'Presets and copying looks to the group: ',
+      el('a', { textContent: 'Channel looks tab', style: 'cursor:pointer;text-decoration:underline', onclick: () => showTab('chlook') })) : null,
+    looks ? el('div', { className: 'presets', style: 'flex-basis:100%' },
+      el('span', { className: 'muted', textContent: `Presets for all ${mem.length}:` }), ...toAll) : null,
+    !looks || from === null ? null : el('div', { style: 'flex-basis:100%;display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' },
+      el('span', { className: 'muted', textContent: `Copy from channel ${from} to the others:` }),
       copy('everything', (d, s) => { const card = d.card; putParts(d, presetOf(s)); if (s.card && !s.card.src) d.card = card; }),
       copy('badge look', (d, s) => { d.badge = { ...styleOf(s.badge), text: d.badge.text }; }),
       copy('title look', (d, s) => { d.title = { ...s.title, text: d.title.text }; }),
@@ -1255,6 +1275,7 @@ function renderChanChips() {
                    onclick: () => { S.ch = k; render(); } })));
 }
 function renderChannels() {
+  if (S.tab === 'chlook') return renderChLooks();
   renderChanChips();
   if (S.ch === null) {
     $('chbar').replaceChildren(el('span', { className: 'muted', textContent: 'No channels yet – press “+ channel”, or “Make channels from these folders…” in a folder of folders.' }));
@@ -1274,41 +1295,7 @@ function renderChannels() {
   $('chbar').replaceChildren(...bar,
     el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
-    chPresetRow(st),
-    el('div', { style: 'flex-basis:100%;display:flex;gap:.8rem;align-items:center;flex-wrap:wrap' },
-      ...($('pausecards').checked ? [
-      el('label', {}, el('input', { type: 'checkbox', checked: st.up_next,
-                                    onchange: e => { st.up_next = e.target.checked; markDirty(); } }),
-         ' “Just played / Coming up next” on pause cards'),
-      el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black)' }),
-         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null),
-      el('div', { className: 'muted', style: 'flex-basis:100%;font-size:.85em' },
-         'Card image: find a .png, .jpg or .webp in the library on the left (or type part of its name in Find) and press “card” on it. ',
-         'Copy new images to the server first, e.g. into movies/.')]
-      : [el('span', { className: 'muted', textContent: 'Pause cards are off for every channel (top of the page) – videos play back to back.' })])),
-    el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap' },
-      el('label', {}, el('input', { type: 'checkbox', checked: st.captions.on,
-                                    onchange: e => { st.captions.on = e.target.checked; markDirty(); } }),
-         ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
-      fontSelect(st.captions),
-      el('span', { className: 'muted', style: 'font-size:.85em', title: 'The list is read when this page loads' },
-         'More fonts: add them on the Look & fonts tab.'),
-      el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
-                                             oninput: e => { st.captions.size = Number(e.target.value) || 4.5; markDirty(); } }), ' % of screen height'),
-      el('button', { textContent: 'same captions on all channels', onclick: () => {
-        for (const k of keys()) settingsOf(k).captions = { ...st.captions };
-        markDirty(); status('Caption settings copied to every channel.'); } })),
-    capColours(),
-    badgeEditor(st),
-    titleEditor(st),
-    metaEditor(st),
-    el('div', { style: 'flex-basis:100%;margin-top:.6rem' },
-      el('label', { title: 'What a viewer sees and hears while this channel loads' },
-        el('strong', { textContent: 'Tuning to this channel: ' }),
-        el('select', { onchange: e => { st.transition = e.target.value === 'own' ? JSON.parse(JSON.stringify(S.siteLook)) : null; markDirty(); renderChannels(); } },
-          el('option', { value: 'site', textContent: 'the site\'s look (Look & fonts tab)', selected: !st.transition }),
-          el('option', { value: 'own', textContent: 'its own look', selected: !!st.transition }))),
-      st.transition ? transitionEditor(st.transition, () => markDirty()) : null));
+    el('button', { textContent: 'its looks →', title: 'Presets, pause cards, captions, badge, title, names and phrases, channel change', onclick: () => showTab('chlook') }));
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }),
     e.dir ? el('span', { className: 'tag', textContent: e.count !== undefined ? `${e.count} videos` : 'folder', title: 'Plays every video in this folder, sub-folders too, in natural order' }) : null,
@@ -1321,7 +1308,62 @@ function renderChannels() {
                    onclick: () => { S.plan[S.ch] = S.plan[S.ch].filter(x => x !== e); markDirty(); render(); } })))
     : [el('div', { className: 'row muted', textContent: 'Empty – add videos from the library.' })]));
 }
-function render() { renderRoots(); renderCrumbs(); renderFiles(); renderGroups(); renderChannels(); }
+// ── the Channel looks tab: how the open channel looks ───────────────────
+function renderChLooks() {
+  renderGroups();
+  $('lchans').replaceChildren(el('span', { className: 'muted', textContent: 'Channel: ' }), ...keys().map(k =>
+    el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''),
+                   textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : ''),
+                   onclick: () => { S.ch = k; renderChLooks(); } })));
+  if (S.ch === null) {
+    $('lchan').replaceChildren(el('p', { className: 'muted', textContent: 'No channels yet – make some on the Channels tab.' }));
+    return;
+  }
+  const st = settingsOf(S.ch);
+  const sec = (title, ...kids) => el('div', { className: 'lsec' }, el('h3', { textContent: title }), ...kids);
+  $('lchan').replaceChildren(
+    el('h2', {}, isHidden(S.ch) ? `Hidden channel ${hname(S.ch)}` : `Channel ${S.ch}`,
+      st.name ? el('span', { textContent: '· ' + st.name }) : null,
+      el('span', { className: 'muted', textContent: `${S.plan[S.ch].length} entries – videos and name on the Channels tab` })),
+    sec('Presets', chPresetRow(st)),
+    sec('Pause cards',
+      ...($('pausecards').checked ? [
+      el('label', {}, el('input', { type: 'checkbox', checked: st.up_next,
+                                    onchange: e => { st.up_next = e.target.checked; markDirty(); } }),
+         ' “Just played / Coming up next” on pause cards'),
+      el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black)' }),
+         st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null),
+      el('div', { className: 'muted', style: 'flex-basis:100%;font-size:.85em' },
+         'Card image: on the Channels tab, find a .png, .jpg or .webp in the library (or type part of its name in Find) and press “card” on it. ',
+         'Copy new images to the server first, e.g. into movies/.')]
+      : [el('span', { className: 'muted', textContent: 'Pause cards are off for every channel (top of the page) – videos play back to back.' })])),
+    sec('Captions',
+      el('label', {}, el('input', { type: 'checkbox', checked: st.captions.on,
+                                    onchange: e => { st.captions.on = e.target.checked; markDirty(); } }),
+         ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
+      fontSelect(st.captions),
+      el('span', { className: 'muted', style: 'font-size:.85em', title: 'The list is read when this page loads' },
+         'More fonts: add them on the Look & fonts tab.'),
+      el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
+                                             oninput: e => { st.captions.size = Number(e.target.value) || 4.5; markDirty(); } }), ' % of screen height'),
+      el('button', { textContent: 'same captions on all channels', onclick: () => {
+        for (const k of keys()) settingsOf(k).captions = { ...st.captions };
+        markDirty(); status('Caption settings copied to every channel.'); } }),
+      capColours()),
+    sec('Badge and title', badgeEditor(st), titleEditor(st)),
+    sec('Names and phrases', metaEditor(st)),
+    sec('Channel change',
+      el('label', { title: 'What a viewer sees and hears while this channel loads' },
+        'Tuning to this channel: ',
+        el('select', { onchange: e => { st.transition = e.target.value === 'own' ? JSON.parse(JSON.stringify(S.siteLook)) : null; markDirty(); renderChannels(); } },
+          el('option', { value: 'site', textContent: 'the site\'s look (Look & fonts tab)', selected: !st.transition }),
+          el('option', { value: 'own', textContent: 'its own look', selected: !!st.transition }))),
+      st.transition ? el('div', { style: 'flex-basis:100%' }, transitionEditor(st.transition, () => markDirty())) : null));
+}
+function render() {
+  if (S.tab === 'chlook') return renderChLooks();
+  renderRoots(); renderCrumbs(); renderFiles(); renderGroups(); renderChannels();
+}
 
 $('gotoform').addEventListener('submit', async ev => {
   ev.preventDefault();
