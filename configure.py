@@ -19,7 +19,9 @@ How channels are stored – nothing new for the players to learn:
   rsync -a, or to a Pi, keeps them working).  Files really stored in a
   chan_<n> folder are shown but never deleted or moved.
 
-Order within a channel is alphabetical, as before.
+A whole folder can be added too ("+ folder"): it is linked as a folder and
+plays every video in it, sub-folders included.  Order within a channel is
+natural ("Marker 2" before "Marker 10"), at every folder level.
 
 Per channel the page also sets whether pause cards show "Just played /
 Coming up next", and a card image shown during the pause (stored as
@@ -77,6 +79,7 @@ from channel_manager import (CHANGED_STAMP, HIDDEN_DIR, HIDDEN_RE,  # noqa: E402
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
+from ordering import channel_videos, natural_key, natural_sorted  # noqa: E402
 
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 VIDEO_RE = re.compile(r"\.(mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
@@ -203,9 +206,20 @@ class Library:
 
 
 def _videos(d: str):
-    for name in sorted(os.listdir(d)):
-        if VIDEO_RE.search(name) and not name.startswith("."):
-            yield name, os.path.join(d, name)
+    """What a channel folder plays: videos and folders (links or real),
+    as (name, path), in play order.  Real folders without videos (e.g. a
+    subs/ folder) are not entries."""
+    for name in natural_sorted(os.listdir(d)):
+        if name.startswith("."):
+            continue
+        fp = os.path.join(d, name)
+        if VIDEO_RE.search(name):
+            yield name, fp
+        elif os.path.isdir(fp) and (os.path.islink(fp) or channel_videos(fp)):
+            yield name, fp
+        elif os.path.islink(fp) and not os.path.exists(fp) \
+                and not CARD_RE.search(name):
+            yield name, fp                     # a folder link whose target is gone
 
 
 # ── state / listing ────────────────────────────────────────────────────────
@@ -214,14 +228,19 @@ def _items(lib: Library, d: str) -> list[dict]:
     for name, fp in _videos(d):
         link = os.path.islink(fp)
         real = os.path.realpath(fp)
-        ok = os.path.isfile(real)
-        items.append({
+        is_dir = os.path.isdir(real)
+        ok = is_dir or os.path.isfile(real)
+        item = {
             "name": name,
             "kind": ("link" if ok else "broken") if link else "file",
             "real": real,
             "src": lib.locate(real),
-            "subs": ok and captions.find_srt(real) is not None,
-        })
+            "subs": ok and not is_dir and captions.find_srt(real) is not None,
+        }
+        if is_dir:
+            item["dir"] = True
+            item["count"] = len(channel_videos(real))
+        items.append(item)
     return items
 
 
@@ -368,7 +387,7 @@ def tree(lib: Library, root: int, rel: str) -> dict:
     """The videos in each sub-folder of a folder (one level), for grouping."""
     d = lib.resolve(root, rel)
     folders = []
-    for ent in sorted(os.scandir(d), key=lambda e: e.name.lower()):
+    for ent in sorted(os.scandir(d), key=lambda e: natural_key(e.name)):
         real_dir = os.path.realpath(ent.path)
         if ent.name.startswith(".") or real_dir in SYSTEM_DIRS \
                 or not os.path.isdir(real_dir) or not lib.allowed(real_dir):
@@ -391,8 +410,8 @@ def listing(lib: Library, root: int, rel: str) -> dict:
     d = lib.resolve(root, rel)
     if not os.path.isdir(d):
         raise ValueError("not a folder")
-    dirs, vids, imgs = [], [], []
-    for ent in sorted(os.scandir(d), key=lambda e: e.name.lower()):
+    dirs, dreal, vids, imgs = [], {}, [], []
+    for ent in sorted(os.scandir(d), key=lambda e: natural_key(e.name)):
         if ent.name.startswith("."):
             continue
         real = os.path.realpath(ent.path)
@@ -408,6 +427,7 @@ def listing(lib: Library, root: int, rel: str) -> dict:
                     not n.startswith(".") for n in os.listdir(real)):
                 continue
             dirs.append(ent.name)
+            dreal[ent.name] = real
         elif VIDEO_RE.search(ent.name) and os.path.isfile(real):
             vids.append(_video_info(ent.name, real))
         elif CARD_RE.search(ent.name) and os.path.isfile(real):
@@ -417,7 +437,7 @@ def listing(lib: Library, root: int, rel: str) -> dict:
         root = lib.goto(d)[0]
     rel = os.path.relpath(d, lib.roots[root])
     return {"root": root, "path": "" if rel == "." else rel,
-            "dirs": dirs, "videos": vids, "images": imgs}
+            "dirs": dirs, "dreal": dreal, "videos": vids, "images": imgs}
 
 
 # ── applying a plan ────────────────────────────────────────────────────────
@@ -430,6 +450,8 @@ def _link_target(lib: Library, real: str, chan_dir: str) -> str:
 def _link_name(name: str, real: str) -> str:
     """A safe link name that keeps the library file's extension."""
     name = name.replace("/", "-").replace("\\", "-").strip().lstrip(".")
+    if os.path.isdir(real):
+        return name[:200] or "folder"
     stem = os.path.splitext(name)[0] if VIDEO_RE.search(name) else name
     stem = stem[:200] or "video"
     return stem + os.path.splitext(real)[1]
@@ -444,8 +466,13 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
         if "keep" in e:
             continue
         real = lib.resolve(int(e["root"]), str(e["rel"]))
-        if not (os.path.isfile(real) and VIDEO_RE.search(real)):
-            raise ValueError(f"not a video: {e['rel']}")
+        if os.path.isdir(real):
+            # a folder plays everything in it; never one holding movies/
+            if Library._inside(lib.movies, real):
+                raise ValueError(f"{real} holds the movies folder "
+                                 "itself – pick a folder further in")
+        elif not (os.path.isfile(real) and VIDEO_RE.search(real)):
+            raise ValueError(f"not a video or folder: {e['rel']}")
         add.append(real)
         if e.get("name"):
             names[real] = _link_name(str(e["name"]), real)
@@ -470,6 +497,8 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
         os.makedirs(d, exist_ok=True)
     for real in new:
         base, ext = os.path.splitext(names.get(real) or os.path.basename(real))
+        if os.path.isdir(real):
+            base, ext = names.get(real) or os.path.basename(real) or "folder", ""
         name, n = base + ext, 2
         while os.path.lexists(os.path.join(d, name)):
             name, n = f"{base} ({n}){ext}", n + 1

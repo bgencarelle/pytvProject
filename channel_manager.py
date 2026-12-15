@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 
 import av  # PyAV – thin FFmpeg bindings
 import config
+from ordering import channel_videos
 
 # ── timing ────────────────────────────────────────────────────────────────
 TICK_HZ = 1_000_000                    # µ-seconds / second
@@ -69,6 +70,8 @@ class Channel:
     captions:     bool          = True      # show .srt captions if found
     caption_font: Optional[str] = None      # font file (movies/fonts/…)
     caption_size: float         = 4.5       # % of the screen height
+
+    dir:          Optional[str] = None      # the channel folder
 
     # convenience – refreshed by offset()
     path:         Optional[str] = None
@@ -137,6 +140,7 @@ class ChannelManager:
     # ----------------------------------------------------------- load one
     def _load_channel(self, dir_path: str) -> Channel:
         chan = self._load_playlist(dir_path)
+        chan.dir = dir_path
         try:
             with open(os.path.join(dir_path, SETTINGS_FILE), encoding="utf-8") as f:
                 st = json.load(f)
@@ -185,13 +189,12 @@ class ChannelManager:
 
         # 2. probe directory
         files, durs = [], []
-        for name in sorted(os.listdir(dir_path)):
-            if _VIDEO_RE.search(name):
-                fp = os.path.join(dir_path, name)
-                dur = _probe_duration_us(fp)
-                if dur:
-                    files.append(fp)
-                    durs.append(dur)
+        for rel in channel_videos(dir_path):
+            fp = os.path.join(dir_path, rel)
+            dur = _probe_duration_us(fp)
+            if dur:
+                files.append(fp)
+                durs.append(dur)
 
         if not files:
             return Channel()
@@ -206,7 +209,7 @@ class ChannelManager:
             with open(cache_fp, "w", encoding="utf-8") as f:
                 json.dump(
                     {
-                        "files":        [os.path.basename(p) for p in files],
+                        "files":        [os.path.relpath(p, dir_path) for p in files],
                         "durations_us": durs,
                         "start_us":     start_us,
                         "total_us":     total_us,

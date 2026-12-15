@@ -117,7 +117,8 @@ function el(tag, attrs = {}, ...kids) {
   return e;
 }
 const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
-const byName = (a, b) => a.name.localeCompare(b.name);
+// natural order, as the players use: "Marker 2" before "Marker 10"
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
 function keys() {
   const ks = Object.keys(S.plan);
   return [...ks.filter(k => !isHidden(k)).sort((a, b) => a - b), ...ks.filter(isHidden).sort((a, b) => a.localeCompare(b))];
@@ -191,9 +192,14 @@ function renderFiles() {
     el('span', { className: 'name', textContent: '..', onclick: () => browse(S.root, L.path.split('/').slice(0, -1).join('/')) })));
   for (const d of L.dirs) {
     const rel = L.path ? L.path + '/' + d : d;
+    const real = (L.dreal || {})[d], used = real ? usedIn(real) : [], here = used.includes(S.ch);
     rows.push(el('div', { className: 'row dir' },
       el('span', { className: 'name', textContent: '📁 ' + d, onclick: () => browse(S.root, rel) }),
-      el('button', { textContent: '+ all', disabled: !canAdd, title: canAdd ? `Add every video in this folder to channel ${to}` : 'Pick or create a channel first',
+      used.length ? el('span', { className: 'tag on', textContent: used.map(label).join(', '), title: 'This folder is in these channels' }) : null,
+      el('button', { textContent: here ? '✓ folder' : '+ folder', disabled: !canAdd || here || !real,
+                     title: canAdd ? `Add this folder to channel ${to}: it plays every video in it, sub-folders too, in natural order (2 before 10) – videos added to the folder later join in` : 'Pick or create a channel first',
+                     onclick: () => addFile({ name: d, real, dir: true, src: { root: S.root, rel } }) }),
+      el('button', { textContent: '+ each video', disabled: !canAdd, title: canAdd ? `Add the videos directly in this folder to channel ${to} one by one, so you can leave some out` : 'Pick or create a channel first',
                      onclick: () => addFolder(rel) })));
   }
   for (const v of L.videos) {
@@ -255,7 +261,7 @@ function renderChannels() {
     : [el('strong', { textContent: `Channel ${S.ch}` })];
   const st = settingsOf(S.ch);
   $('chbar').replaceChildren(...bar,
-    el('span', { className: 'muted', textContent: ' – plays in this (alphabetical) order ' }),
+    el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
     el('div', { style: 'flex-basis:100%;display:flex;gap:.8rem;align-items:center;flex-wrap:wrap' },
       el('label', {}, el('input', { type: 'checkbox', checked: st.up_next,
@@ -274,7 +280,8 @@ function renderChannels() {
         for (const k of keys()) settingsOf(k).captions = { ...st.captions };
         markDirty(); status('Caption settings copied to every channel.'); } })));
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
-    el('span', { className: 'name', textContent: e.name }),
+    el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }),
+    e.dir ? el('span', { className: 'tag', textContent: e.count !== undefined ? `${e.count} videos` : 'folder', title: 'Plays every video in this folder, sub-folders too, in natural order' }) : null,
     e.subs ? el('span', { className: 'tag', textContent: 'cc', title: 'Has an .srt file (captions)' }) : null,
     e.kind === 'file' ? el('span', { className: 'tag', textContent: 'stored here', title: 'A real file in the channel folder – it is never deleted. Move it yourself to take it out.' }) : null,
     e.kind === 'broken' ? el('span', { className: 'tag warn', textContent: 'missing', title: 'The library file is gone' }) : null,

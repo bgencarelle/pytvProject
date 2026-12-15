@@ -61,6 +61,16 @@ mimetypes.add_type("font/otf", ".otf")
 HIDDEN_KEY = "-1"     # schedule key of a hidden channel (never in up/down)
 
 
+def _media_name(chan, fp: str) -> str:
+    """A file's name in its channel's URLs: its path inside the channel
+    folder ("Marker 01/01_haru.mov" for a video in a linked folder)."""
+    if chan.dir:
+        rel = os.path.relpath(fp, chan.dir)
+        if not rel.startswith(".."):
+            return rel.replace(os.sep, "/")
+    return os.path.basename(fp)
+
+
 def _chan_json(chan, media_prefix: str) -> dict:
     files, names, subs = [], [], []
     for fp in chan.files:
@@ -70,9 +80,9 @@ def _chan_json(chan, media_prefix: str) -> dict:
             subs.append(None)
         else:
             has = chan.captions and captions.find_srt(fp) is not None
-            subs.append(f"/api/subs{media_prefix[6:]}/{urllib.parse.quote(os.path.basename(fp))}"
+            name = _media_name(chan, fp)          # folder/…/file inside a channel
+            subs.append(f"/api/subs{media_prefix[6:]}/{urllib.parse.quote(name)}"
                         if has else None)
-            name = os.path.basename(fp)
             files.append(f"{media_prefix}/{urllib.parse.quote(name)}")
             # shown on cards: the video's own name, not a link's sort prefix
             names.append(os.path.basename(os.path.realpath(fp)))
@@ -190,7 +200,7 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             name = urllib.parse.unquote(parts[3])
             # only the playlist's files and the card – no path traversal
             for fp in chan.files + ([chan.card] if chan.card else []):
-                if fp != PAUSE_SENTINEL and os.path.basename(fp) == name:
+                if fp != PAUSE_SENTINEL and _media_name(chan, fp) == name:
                     if subs:
                         return _json(h, {"cues": list(captions.cues_for(fp))})
                     return _file(h, fp, head, cache=True)

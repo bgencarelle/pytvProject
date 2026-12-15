@@ -94,7 +94,14 @@ to change channels.  It closes itself after 30 idle minutes too.
 * Channels stay `movies/chan_NN` folders; an added video is a link
   (symlink) to the library file, so nothing is copied and both players work
   as before.  Files really stored in a channel folder are shown but never
-  deleted or moved.  Order within a channel is alphabetical, as before.
+  deleted or moved.
+* **+ folder** adds a whole folder as one entry: it plays every video in it,
+  sub-folders included, and videos you put in it later join in (after the
+  next Save, or a restart of the player).  **+ each video** adds the
+  videos one by one instead, so some can be left out.
+* Order within a channel is *natural* – numbers by value, so “Marker 2”
+  plays before “Marker 10” and “ep9” before “ep10” – at every folder level.
+  (Names with zero-padded numbers, `01 02 … 10`, play as before.)
 * Links to files inside `movies/` are relative, so copying the whole folder
   (`rsync -a movies/ pi:pytvProject/movies/`) keeps them working on another
   machine.  Files outside `movies/` are linked by

@@ -15,6 +15,7 @@ from typing import List, Tuple
 
 import av                               # PyAV
 import config
+from ordering import channel_videos
 
 # ── constants ──────────────────────────────────────────────────────────────
 CHAN_RE        = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
@@ -40,14 +41,12 @@ def _probe_duration_us(fp: str) -> int:
 def _build_channel(dir_path: str) -> Tuple[List[str], List[int]]:
     """Return (files, durations_us) including pause sentinels."""
     files, durs = [], []
-    for name in sorted(os.listdir(dir_path)):
-        if VIDEO_RE.search(name):
-            fp = os.path.join(dir_path, name)
-            if os.path.isfile(fp):
-                dur = _probe_duration_us(fp)
-                if dur:
-                    files.append(name)
-                    durs.append(dur)
+    # videos, and folders of videos (sub-folders too), in natural order
+    for rel in channel_videos(dir_path):
+        dur = _probe_duration_us(os.path.join(dir_path, rel))
+        if dur:
+            files.append(rel)
+            durs.append(dur)
 
     add_pause = len(files) > 1 or getattr(config, "SINGLE_VID_PAUSE", False)
     if not add_pause:
