@@ -48,9 +48,12 @@ from ordering import channel_videos             # noqa: E402
 WEB_DIR = ".web"                    # inside the movies folder
 INDEX = "index.json"
 # name → (height, max kbit/s of the picture)
-RUNGS = {"1080": (1080, 5000), "720": (720, 2500), "480": (480, 1000)}
+# (only the busiest moments reach the limit; the quality setting decides the rest)
+RUNGS = {"1080": (1080, 8000), "720": (720, 4000), "480": (480, 1500)}
 DEFAULT_CRF = 20
-OLD_CRF = 23                        # copies made before the setting was kept
+# copies made before these were kept with each copy
+OLD_CRF = 23
+OLD_MAX = {"1080": 5000, "720": 2500, "480": 1000}
 CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 # audio a browser plays inside MP4 – copied as it is; anything else is
 # re-encoded to AAC (which can move it by a few ms, so it is reported)
@@ -191,7 +194,7 @@ def make_copy(real: str, rung: str, out_fp: str, src: dict, crf: int) -> dict:
     size = os.path.getsize(out_fp)
     dur = _f(got["format"].get("duration")) or 1.0
     return {"file": os.path.basename(out_fp), "height": int(gv.get("height") or 0),
-            "kbps": round(size * 8 / dur / 1000), "crf": crf,
+            "kbps": round(size * 8 / dur / 1000), "crf": crf, "max": kbps,
             "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
                      else "re-encoded"}
 
@@ -252,6 +255,12 @@ def wanted(src: dict, rungs: list[str]) -> list[str]:
     return out
 
 
+def same_settings(e: dict, rung: str, crf: int) -> bool:
+    """Was this copy made with today's quality setting and size limit?"""
+    return (e.get("crf", OLD_CRF) == crf
+            and e.get("max", OLD_MAX.get(rung)) == RUNGS[rung][1])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -301,7 +310,7 @@ def main() -> int:
                 if os.path.isfile(os.path.join(out_dir, e["file"]))}
         skip = set(ent.get("skip", []))
         for r in rungs:
-            if r in made and made[r].get("crf", OLD_CRF) == a.crf:
+            if r in made and same_settings(made[r], r, a.crf):
                 have += 1
             elif r in made:
                 redo += 1               # the old copy plays until the new one is ready
@@ -310,7 +319,7 @@ def main() -> int:
                 todo.append((real, r))
     print(f"{len(vids)} videos in channels; {have} copies ready at crf {a.crf}, "
           f"{len(todo)} to check/make ({', '.join(rungs)})"
-          + (f", {redo} of them made again (other quality)" if redo else ""))
+          + (f", {redo} of them made again (other quality or limit)" if redo else ""))
 
     if a.clean:
         keep = set(vids)
@@ -329,12 +338,13 @@ def main() -> int:
         for real in vids:
             ent = index.get(real, {})
             r = ent.get("rungs", {})
-            have_s = ", ".join("%sp %s kb/s crf %s" % (k, v["kbps"], v.get("crf", OLD_CRF))
+            have_s = ", ".join("%sp %s kb/s crf %s max %s" % (k, v["kbps"], v.get("crf", OLD_CRF),
+                                                               v.get("max", OLD_MAX.get(k)))
                                for k, v in sorted(r.items(), key=lambda x: -int(x[0])))
             if not have_s:
                 have_s = ("original is light already" if ent.get("skip")
                           else "no copies yet (plays the original)")
-            print(f"  {have_s:50}  {real}")
+            print(f"  {have_s:60}  {real}")
         return 0
     # the originals' size and rate, for the browser's choice
     for real in vids:
