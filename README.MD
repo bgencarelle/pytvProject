@@ -652,15 +652,16 @@ gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
 The browser player starts every viewer on 360p (the smallest copy at
-least 360 high; the lightest if there is none): quick to start, and still
-a picture worth watching.  It steps up once the line has proven it can
+least 360 high; the lightest if there is none, or when the browser
+reports a line under 1 Mbit/s): quick to start, and still a picture worth
+watching.  It steps up once the line has proven it can
 carry more - two speed tests in a row (5 s after tuning in, then every
 8 s; on a line that fails them, less and less often, down to every 2
 minutes), each with three times the next size's peak rate, and no stall
 for 30 s - and then as high as the slower of the two tests carries,
 several sizes at once on a fast line (360p straight to 1080p, say).  On a
 good line that is about 13 s after tuning in.  A test times the data
-itself, from its first bytes on, so a server far away (a slow first byte)
+itself, from each answer's start on, so a server far away (a slow first byte)
 isn't taken for a slow line.  A step up takes hold in the clip that is
 playing: the bigger copy is loaded alongside, a few seconds ahead, and
 takes over on time, so nothing stops (a step down comes with the next
@@ -686,11 +687,16 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   after 10 s (or three times the usual load time) is started again.
 - **It steps down to a lighter copy by itself** (when the version is
   chosen automatically): when the picture on screen is still loading
-  after 3 s (at once, not after the load), after a load that took over
-  4 s, two stalls in half a minute, or one stall within a minute of a
-  step up - the next smaller copy from then on.  It tries that size
-  again after 3 minutes at the earliest.  A phone in *data saver* mode or
-  on a 3G/2G network stays on the lightest.
+  after 3 s (8 s for the first load of a visit, when the server or its
+  disk may be waking up; at once, not after the load), after a load that
+  took over 4 s (not counting the first), when a speed test finds the
+  line carries less than 1.5 times the size playing, two stalls in half
+  a minute, or one stall within a minute of a step up - the next smaller
+  copy from then on.  After a slow load or a slow test it goes on
+  testing and climbs back once the line proves itself; after stalls it
+  tries that size again after 3 minutes at the earliest (a reload
+  included).  A phone in *data saver* mode or on a 3G/2G network stays
+  on the lightest.
 
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
 as `max_quality`) caps it for the whole site: *the best there is* (the

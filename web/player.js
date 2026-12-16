@@ -53,7 +53,10 @@ const S = {
   // Learned per device (persisted): how long a clip takes from "cue it"
   // to "ready to play" – a few ms from a fast disk, seconds on a phone.
   // Mid-clip starts (tuning in, changing channel) are cued that far ahead.
-  loadLag: Number(localStorage.getItem('pytv.loadLag') || 0.12),
+  // the last visit's load time, but no more than 1.5 s: one slow visit (a
+  // server just started, its disk waking) shouldn't weigh on the next
+  loadLag: Math.min(1.5, Number(localStorage.getItem('pytv.loadLag') || 0.12)),
+  loads: 0,             // loads finished this visit (the first is often slow)
   muted: false,         // playing without sound until the first tap
   busySince: 0,         // when the screen began waiting for a video
   stalls: [],           // wall times the playing video ran out of data
@@ -196,6 +199,7 @@ function stop(v) {
 const STATIC_MAX = 8;     // s: the static waits this long past its burst, then the tuning sign
 const STUCK = 10;         // s: a load with no answer by then is dropped and made again
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
+const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => { if (S.debug) console.log(...a); };
 // how far ahead to cue a mid-clip start: the learned load time and a margin
@@ -206,7 +210,10 @@ function learnLag(sec) {
   S.loadLag = Math.min(12, Math.max(0.05, (1 - k) * S.loadLag + k * sec));
   localStorage.setItem('pytv.loadLag', S.loadLag.toFixed(3));
   LOG(`load took ${(sec * 1000).toFixed(0)} ms → cue ${cueAhead().toFixed(2)} s ahead`);
-  if (sec > 4) slowLine(`a load took ${sec.toFixed(1)} s`);
+  // the visit's first load is no measure of the line (a server or disk
+  // waking, the connection being set up)
+  const first = S.loads++ === 0;
+  if (sec > 4 && !first) slowLine(`a load took ${sec.toFixed(1)} s`, false);
 }
 
 function arm(v, ch, idx, pos, retry = 0) {
@@ -233,9 +240,9 @@ function arm(v, ch, idx, pos, retry = 0) {
     const q = S.q;
     setTimeout(() => {
       if (v._armId !== id || v._state !== 'cueing' || v !== active || S.q !== q) return;
-      slowLine('slow to load');
+      slowLine('slow to load', false);
       if (S.q !== q) stop(v);
-    }, SLOW_LOAD * 1000);
+    }, (S.loads ? SLOW_LOAD : SLOW_FIRST) * 1000);
   }
 
   const fire = () => {
@@ -1493,19 +1500,22 @@ function stalled(v) {
   S.stalls = S.stalls.filter((x) => t - x < 30).concat(t);
   LOG(`${v.id} stalled (${S.stalls.length} in 30 s)`);
   // two in 30 s – or one soon after a step up (that step was too much)
-  if (S.stalls.length >= 2 || t - (S.qUpAt || 0) < 60) slowLine('stalls');
+  if (S.stalls.length >= 2 || t - (S.qUpAt || 0) < 60) slowLine('stalls', true);
 }
-// the line can't keep up: a lighter copy from the next load on (auto only),
-// for the rest of this visit
-function slowLine(why) {
+// the line can't keep up: a lighter copy from the next load on (auto only).
+// After stalls (*hard*: the line ran dry while playing) the bigger size
+// waits a minute and isn't tried again for CAP_FOR, also after a reload;
+// after a slow load only the next speed tests decide (10 s on)
+function slowLine(why, hard) {
   const list = (S.sched.qualities || []).map((q) => q.name);
   const i = list.indexOf(S.q);
   if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < 15) return;
   S.q = list[i + 1];
   S.upNow = null;                       // no bigger copy cued mid-clip
   S.qDownAt = wallNow();
+  S.qDownHold = hard ? 60 : 10;
   S.stalls = [];
-  sessionStorage.setItem('pytv.qcap', `${S.q}@${Date.now()}`);   // for a while (topIndex)
+  if (hard) sessionStorage.setItem('pytv.qcap', `${S.q}@${Date.now()}`);   // for a while (topIndex)
   LOG(`${why} → ${S.q}`);
 }
 
@@ -1543,7 +1553,7 @@ const UP_FIRST = 5, UP_EVERY = 8;      // s: first test after tuning in, then be
 const UP_SLOW = 120;                   // s: a line that fails keeps being tested, less often
 const CAP_FOR = 180;                   // s: a size that proved too much is not tried again before
 const START_H = 360;                   // the picture's height at the start (auto)
-// the time counted is the data's own: from each answer's first bytes on,
+// the time counted is the data's own: from each answer's start on,
 // so a long way to the server (a slow first byte) isn't taken for a slow line
 async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   const t0 = performance.now();
@@ -1551,16 +1561,15 @@ async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   try {
     for (let n = 0; n < 4 && performance.now() - t0 < 2500; n++) {
       const r = await fetch('/api/speed', { cache: 'no-store' });
+      const t1 = performance.now();      // the answer has begun: the clock runs from here
       const rd = r.body.getReader();
-      let t1 = 0;
       for (;;) {
         const { done, value } = await rd.read();
         if (done) break;
-        if (!t1) { t1 = performance.now(); continue; }  // the first bytes: the clock starts
         bytes += value.length;
         if (performance.now() - t0 > 2500) { rd.cancel(); break; }   // slow line: enough to know
       }
-      if (t1) busy += performance.now() - t1;
+      busy += performance.now() - t1;
     }
   } catch (_) { return 0; }
   return bytes * 8 / 1e6 / Math.max(0.05, busy / 1000);
@@ -1606,7 +1615,10 @@ function autoQuality() {
 // much; the lightest on "save data" or a 2G/3G network
 function startQuality(list) {
   const c = navigator.connection;
-  if (c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''))) return list[list.length - 1].name;
+  // (and where the browser knows the line is under 1 Mbit/s: Chrome)
+  if (c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || '') || (c.downlink && c.downlink < 1))) {
+    return list[list.length - 1].name;
+  }
   let j = list.length - 1;
   list.forEach((q, k) => { if ((q.height || Infinity) >= START_H) j = k; });
   return list[Math.max(j, topIndex(list))].name;
@@ -1624,15 +1636,24 @@ async function climbOnce() {
   const list = S.sched.qualities || [];
   const i = list.findIndex((q) => q.name === S.q);
   const c = navigator.connection, t = wallNow();
-  // calm: no stall for 30 s, a minute since a step down; a slow first load
-  // (far from the server, not a slow line) is no reason to wait
-  const calm = S.started && !document.hidden && wallNow() - (S.qDownAt || 0) > 60 &&
-    !S.stalls.some((x) => t - x < 30) && S.loadLag < 4;
+  // calm: no stall for 30 s, a while since a step down (slowLine); how
+  // long loads take is no reason to wait – the test measures the line
+  const calm = S.started && !document.hidden && wallNow() - (S.qDownAt || 0) > (S.qDownHold || 0) &&
+    !S.stalls.some((x) => t - x < 30);
   // "save data" on the phone, a 2G/3G network: stays light
   const thin = c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''));
   if (!S.qAuto || thin || i <= topIndex(list) || !calm) { upPassed = 0; return; }
   const next = list[i - 1];
   S.mbps = await measureSpeed();
+  // the line can't even carry the size it is on (with room to spare): a
+  // lighter one at once, the picture still loading included
+  if (S.mbps && S.mbps * 1000 < list[i].kbps * 1.5 && S.q === list[i].name) {
+    slowLine(`line ${S.mbps.toFixed(1)} Mbit/s`, false);
+    if (S.q !== list[i].name && active._state === 'cueing') stop(active);
+    upPassed = 0;
+    upWait = Math.min(UP_SLOW, upWait * 2);
+    return;
+  }
   upPassed = S.mbps >= next.kbps * UP_ROOM / 1000 ? upPassed + 1 : 0;
   // a slow line: tested less and less often (each test takes some of it)
   upWait = upPassed ? UP_EVERY : Math.min(UP_SLOW, upWait * 2);
