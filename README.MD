@@ -868,6 +868,54 @@ pause-card text is drawn with Pillow into small cached textures.
 
 ---
 
+## Backups (`backup.sh`)
+
+`bash backup.sh` backs up a library and brings a backup back.  It asks
+what to do:
+
+1. **Back up the settings** – a small
+   `pytv-settings-<computer>-<date>.tar.gz`: `movies/pytv.json` (looks,
+   guide, presets, names and phrases, groups, card templates …), every
+   channel and hidden channel folder (its `channel.json`, its links to the
+   videos – their order is their names – and its cards), fonts and sounds.
+   Also the small files those links lead to outside the library: the
+   videos' captions (`.srt`, beside them or in `subs/`) and card pictures.
+   No videos.
+2. **Back up the settings and the videos** – the same, and
+   `pytv-videos-<computer>-<date>.tar` beside it: every video the channels
+   play (stored in their folders, or where their links lead) and
+   `movies/static_video.mp4`.  It says how big that will be and how much
+   room there is first.  The lighter copies are asked about: they can be
+   made again with `utilities/web_copies.py`.
+3. **Import settings** from a settings backup into this library: all of
+   it, only the site settings (`pytv.json`, fonts, sounds) or only the
+   channels.  The settings there now are backed up first
+   (`pytv-settings-before-import-…`, which is the way back).  Each channel
+   in the backup ends up as it was then; channels here that the backup
+   doesn't have are kept unless you say to clear them.  Videos stored in a
+   folder are never touched.  It tells the player, as a Save does, and
+   says which links lead to videos that aren't on this computer.
+4. **Put the videos back** from a videos backup, each to where it was (the
+   library's own into the library); a file already there is kept.
+
+The library is the one the `pytv-web` service plays (else
+`PYTV_MOVIES_PATH`, else `movies`); `--movies DIR` gives another.  Backups
+go to `~/pytv-backups` (`--to DIR` for another, e.g. a USB disk), and
+imports offer the newest there, or take any path.  A `.tar` is an archive
+like a zip that keeps links as links and very large files whole; every
+Linux and Mac opens it, and Windows 10 and later or 7-Zip.  Run it as the
+user the library belongs to, or with `sudo` to put files back outside the
+library (they then belong to the library's owner).  The backups stay on
+this computer: copy them off it yourself, e.g. `scp` from your own.  Close
+the setup page before an import, or reload it afterwards.
+
+To move to a new server: back up with 2, copy both files over, install
+PyTV there (`bootstrap.sh`, `setup_server.sh`), then run `backup.sh` with
+3 and 4.  The links lead to the same places as before, so put the videos
+back first (4) or keep the same folders.
+
+---
+
 ## Headless / VPS testing & benchmarks
 
 PyTV can run without a display or sound card (servers, VPS, CI):
