@@ -491,7 +491,7 @@ Browser player only.
 
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
 channel (the address bar follows channel changes, so a reload or a copied
-link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture
+link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480|360|180` fixed picture
 quality (see *Lighter copies*), `?debug` sync diagnostics,
 `?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
 *Audio sync*), `?steady=0` tight sync for a kiosk (see *Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
@@ -568,8 +568,8 @@ python3 utilities/remote_bridge.py --input auto --url https://tv.example.com/act
 ### Lighter copies (bandwidth)
 
 1080p masters are heavy to stream.  Make lighter copies of every video the
-channels play – 1080p, 720p and 480p, H.264, index first – once on the
-server (again after adding videos; after Save the setup page says how many
+channels play – 1080p, 720p, 480p, 360p and 180p, H.264, index first –
+once on the server (again after adding videos; after Save the setup page says how many
 lack copies):
 
 ```bash
@@ -577,15 +577,19 @@ lack copies):
 .venv/bin/python utilities/web_copies.py --list        # what is there
 .venv/bin/python utilities/web_copies.py --clean       # drop unused copies
 .venv/bin/python utilities/web_copies.py --rungs 720,480 --crf 18   # only these sizes, finer
+.venv/bin/python utilities/web_copies.py --rungs 360,180           # add the slow-line sizes
 ```
 
 Picture quality is `--crf`: lower is finer and bigger.  18 is about
 indistinguishable from the original, 20 (the default) very close, 23
 x264's usual.  Copies made at another setting are made again on the next
 run; the old copy plays until its replacement is ready.  Each size also has
-a ceiling for its busiest moments (1080p 8, 720p 4, 480p 1.5 Mbit/s, set in
-`RUNGS` at the top of the script); copies made under another ceiling are
-also made again.  All sizes of a video come out of one pass, at x264's
+a ceiling for its busiest moments (1080p 8, 720p 4, 480p 1.5 Mbit/s, 360p
+700 and 180p 250 kbit/s, set in `RUNGS` at the top of the script); copies
+made under another ceiling are also made again.  360p and 180p are for slow
+lines – where a viewer starts, and where a weak phone signal stays – so
+their sound is made lighter too (AAC at 96 and 64 kbit/s) when the
+original's is heavier; the other sizes copy it untouched.  All sizes of a video come out of one pass, at x264's
 `veryfast` speed (about twice as fast as `medium`; `--preset medium` packs
 the files a little tighter if time doesn't matter).  One Ctrl-C stops
 a run cleanly and keeps the copies already made – to keep it going after
@@ -638,18 +642,19 @@ starts no video without room for its copies plus that, and stops encoding
 gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
-The browser player starts every viewer on the lightest copy (480p if you
-made one): quick to start, and kind to a phone's data.  It steps up one
-size at a time only once the line has proven it can carry more - two
-speed tests in a row (20 s after tuning in, then every 40 s), each with
-three times the bigger copy's peak rate, and no stall or slow load
-meanwhile.  A step up takes hold at the next clip, so nothing stops.  It
+The browser player starts every viewer on the lightest copy (180p if you
+made one): quick to start, and kind to a phone's data.  It steps up only
+once the line has proven it can carry more - two speed tests in a row (20 s
+after tuning in, then every 40 s), each with three times the next size's
+peak rate, and no stall or slow load meanwhile - and then as high as the
+slower of the two tests carries, several sizes at once on a fast line
+(180p straight to 720p, say).  A step up takes hold at the next clip, so nothing stops.  It
 climbs no higher than the screen can use: your originals for a big screen
 on a fast line, 1080p for most, and on phones and tablets the smallest
 version at least as tall as the picture is shown on them held sideways
 (counted in the screen's points, not its device pixels): 480p on a phone,
 720p on a tablet.  Viewers have no say;
-`?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
+`?q=source|1080|720|480|360|180` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
 
 On a slow line (a phone) it keeps the screen alive and catches up:
 
@@ -677,8 +682,8 @@ with no copies at all plays its original.  Open players switch on Save.
 
 To compare them, open the player in the browser you're signed in to the
 setup page with, while the setup page is running (*Look & fonts → Trying it
-out* has a link): there **q** steps through auto, original, 1080p, 720p and
-480p, reloads the clip on screen, and says which file the server really
+out* has a link): there **q** steps through auto, original and each size
+of copy there is, reloads the clip on screen, and says which file the server really
 sends for it (e.g. "480p copy", "original (no 480p copy)", "720p copy,
 original deleted").  **i** shows the info, with the quality in use.
 Viewers don't get the key: the server only offers it to a browser holding

@@ -1446,7 +1446,7 @@ function tick() {
 }
 
 // ── picture quality: lighter copies (utilities/web_copies.py) ───────────
-// Chosen automatically – viewers have no say.  ?q=source|1080|720|480 in
+// Chosen automatically – viewers have no say.  ?q=source|1080|720|480|360|180 in
 // the link fixes it (for testing, or a kiosk); otherwise "auto": every
 // viewer starts on the lightest copy (quick to start, kind to a phone's
 // data) and steps up one size at a time only once the line has proven it
@@ -1501,13 +1501,16 @@ function topIndex(list) {
 // where auto stands: the version in use if it is still on offer and
 // allowed, else the lightest
 function autoQuality() {
-  const list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480)
+  const list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480, 360, 180)
   if (!list.length) return 'source';
   const i = list.findIndex((q) => q.name === S.q);
   return i >= topIndex(list) ? S.q : list[list.length - 1].name;
 }
-// every so often: is the line good for the next size up?
-let upPassed = 0;                      // tests in a row that were
+// every so often: is the line good for a bigger size?  Two tests in a row
+// that carry the next size up prove the line; it then goes as high as the
+// slower of the two carries – several sizes at once on a fast line (from
+// 180p straight to 720p, say), not one a minute.
+let upPassed = 0, upPrev = 0;          // tests in a row that were, the one before
 async function climb() {
   setTimeout(climb, UP_EVERY * 1000);
   const list = S.sched.qualities || [];
@@ -1522,9 +1525,13 @@ async function climb() {
   S.mbps = await measureSpeed();
   upPassed = S.mbps >= next.kbps * UP_ROOM / 1000 ? upPassed + 1 : 0;
   LOG(`line ${S.mbps.toFixed(1)} Mbit/s for ${next.name} (${upPassed}/2)`);
+  const proven = Math.min(S.mbps, upPrev);
+  upPrev = S.mbps;
   if (upPassed < 2 || !S.qAuto || S.q !== list[i].name) return;
   upPassed = 0;
-  S.q = next.name;                      // from the next clip on
+  let j = i - 1;                        // the best the slower test carries, up to the screen's
+  while (j - 1 >= topIndex(list) && list[j - 1].kbps * UP_ROOM / 1000 <= proven) j--;
+  S.q = list[j].name;                   // from the next clip on
   LOG(`line proven → ${S.q}`);
 }
 const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');

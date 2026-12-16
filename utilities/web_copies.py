@@ -3,15 +3,16 @@
 web_copies.py – lighter copies of the channels' videos for the browser player.
 
 1080p masters are heavy to stream.  This makes smaller copies of every
-video the channels play (1080p, 720p and 480p, H.264, index first) in
+video the channels play (1080p, 720p, 480p, 360p and 180p, H.264, index first) in
 the folder pytv-copies.  The browser player then picks the copy that suits each
 viewer's connection (or ?q=… in its link); the local player keeps playing
 the originals.
 
 Sync is kept: only the picture is re-encoded – every frame keeps its
-timestamp (same count, same rate) and the audio is copied untouched – and
-each copy is checked against its original (duration, frame rate, audio
-start) before it is used.
+timestamp (same count, same rate) and the audio is copied untouched (but
+for the slow-line sizes, 360p and 180p, whose sound is made lighter when
+the original's is heavy) – and each copy is checked against its original
+(duration, frame rate, audio start) before it is used.
 
     python3 utilities/web_copies.py              # make what is missing
     python3 utilities/web_copies.py --list       # what exists, what is missing
@@ -89,7 +90,12 @@ WEB_DIR = ".web"                    # inside the movies folder
 INDEX = "index.json"
 # name → (height, max kbit/s of the picture)
 # (only the busiest moments reach the limit; the quality setting decides the rest)
-RUNGS = {"1080": (1080, 8000), "720": (720, 4000), "480": (480, 1500)}
+RUNGS = {"1080": (1080, 8000), "720": (720, 4000), "480": (480, 1500),
+         "360": (360, 700), "180": (180, 250)}
+# the smallest sizes are for slow lines: their sound is made lighter too
+# (AAC at this many kbit/s) when the original's is heavier – otherwise the
+# sound would weigh more than the picture
+LOW_AUDIO = {"360": 96, "180": 64}
 DEFAULT_CRF = 20
 # x264 speed; the picture is set by --crf, a slower preset only packs it a
 # little tighter
@@ -235,6 +241,22 @@ PARTS: set[str] = set()                  # copies being written (*.part.mp4)
 STOP = threading.Event()
 
 
+def light_audio(a: dict | None, rung: str) -> bool:
+    """Is this size's sound made lighter than the original's?"""
+    lim = LOW_AUDIO.get(rung)
+    return bool(a and lim and (_f(a.get("bit_rate")) / 1000 or 1e9) > lim * 1.25)
+
+
+def audio_args(a: dict | None, rung: str) -> list[str]:
+    if a is None:
+        return []
+    if light_audio(a, rung):
+        return ["-map", "0:a:0", "-c:a", "aac", "-b:a", f"{LOW_AUDIO[rung]}k"]
+    if a.get("codec_name") in COPY_AUDIO:
+        return ["-map", "0:a:0", "-c:a", "copy"]
+    return ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"]
+
+
 def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
                 crf: int, preset: str) -> dict:
     """Encode *real* once into every size in *rungs* (the original is read
@@ -243,12 +265,7 @@ def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
     v = _video(src)
     fps = _rate(v.get("r_frame_rate")) or _rate(v.get("avg_frame_rate")) or 25.0
     a = _audio(src)
-    if a is None:
-        audio = []
-    elif a.get("codec_name") in COPY_AUDIO:
-        audio = ["-map", "0:a:0", "-c:a", "copy"]
-    else:
-        audio = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"]
+    audio = {r: audio_args(a, r) for r in rungs}
     tmps = {r: os.path.join(out_dir, copy_rel(real, out_dir, r)) + ".part.mp4" for r in rungs}
     for t in tmps.values():
         os.makedirs(os.path.dirname(t), exist_ok=True)
@@ -276,7 +293,7 @@ def _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict
                 "-g", str(max(1, round(fps))), "-sc_threshold", "0",
                 # every frame keeps its time: no frames added or dropped
                 "-fps_mode", "passthrough",
-                *audio, "-movflags", "+faststart", "-map_metadata", "-1", tmps[r]]
+                *audio[r], "-movflags", "+faststart", "-map_metadata", "-1", tmps[r]]
     nice = ["nice", "-n", "19"] if shutil.which("nice") else []
     p = subprocess.Popen(nice + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                          text=True, start_new_session=True)   # Ctrl-C is ours to pass on
@@ -309,7 +326,8 @@ def _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict
         out[r] = {"file": os.path.relpath(fp, out_dir), "height": int(gv.get("height") or 0),
                   "kbps": round(os.path.getsize(fp) * 8 / dur / 1000),
                   "crf": crf, "max": RUNGS[r][1],
-                  "audio": "copied" if a is None or a.get("codec_name") in COPY_AUDIO
+                  "audio": "copied" if a is None or (a.get("codec_name") in COPY_AUDIO
+                                                       and not light_audio(a, r))
                            else "re-encoded"}
     return out
 
@@ -669,7 +687,7 @@ def estimate_bytes(src: dict, rungs: list[str]) -> int:
     dur = _f(src["format"].get("duration")) or _f(_video(src).get("duration")) or 3600.0
     a = _audio(src)
     akbps = (_f(a.get("bit_rate")) / 1000 or 320) if a else 0
-    return int(dur * sum(RUNGS[r][1] + akbps for r in rungs) * 1000 / 8)
+    return int(dur * sum(RUNGS[r][1] + min(akbps, LOW_AUDIO.get(r, akbps)) for r in rungs) * 1000 / 8)
 
 
 def main() -> int:
