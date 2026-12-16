@@ -770,7 +770,14 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
   `default_server`; GET/HEAD only, version hidden, remote control off
   (unless you make a remote key – see *Remotes*).
   Re-running the script keeps certbot's SSL lines and adds the
-  HTTP→HTTPS redirect.
+  HTTP→HTTPS redirect.  It also turns on **HTTP/2** for https (certbot
+  leaves it off): over HTTP/1.1 a browser opens at most 6 connections to
+  a site, and the player keeps several open (the live stream, two
+  videos, a speed test) – past 6 a new video waits for a free one and
+  the channel looks stuck loading.  Over HTTP/2 they share one.  After
+  running certbot yourself, run the script once more (`--certbot` does
+  it by itself); an nginx without HTTP/2 is left as it was.  To check:
+  `curl -sI --http2 https://tv.example.com/ | head -1` says `HTTP/2`.
 * Domains, as in videoInterleaving's script: a re-run keeps every name
   the site has; `--add-domain NAME` adds one, `--domain` /
   `--replace-domain NAME` replaces them all (repeat either for several).

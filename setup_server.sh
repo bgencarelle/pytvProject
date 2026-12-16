@@ -485,6 +485,27 @@ $SSL_BLOCK
 $REDIRECT_BLOCK
 EOF
 
+    # HTTP/2 on the HTTPS side.  Over HTTP/1.1 a browser opens at most 6
+    # connections to a site, and the player keeps several open (the live
+    # stream, two videos, a speed test, the video it is leaving): past 6 a
+    # new video waits for a free one and the channel looks stuck loading.
+    # Over HTTP/2 they share one connection.  certbot writes the 443 lines
+    # without it; added here, and again after certbot.
+    NGINX_VER="$(nginx -v 2>&1 | sed -n 's#.*nginx/\([0-9.]*\).*#\1#p')"
+    add_http2() {
+        local f="$1"
+        if [ "$DRY_RUN" = true ]; then echo "[DRY-RUN] would turn on HTTP/2 in $f"; return 0; fi
+        grep -Eq 'listen[^;]*443[^;]*ssl' "$f" || return 0       # no HTTPS yet
+        if printf '%s\n%s\n' 1.25.1 "$NGINX_VER" | sort -V -C; then
+            # nginx 1.25.1 and later: its own line ("listen ... http2" is old)
+            grep -q '^[[:space:]]*http2 on;' "$f" ||
+                sed -i '0,/server_tokens off;/s//server_tokens off;\n    http2 on;/' "$f"
+        else
+            sed -i -E '/listen[^;]*443[^;]*ssl/{/http2/!s/ ssl/ ssl http2/}' "$f"
+        fi
+    }
+    add_http2 "$SITE_AVAILABLE"
+
     run ln -sf "$SITE_AVAILABLE" "$SITE_ENABLED"
     # Debian's stock "default" site claims default_server and would catch
     # requests by IP; videoInterleaving's script removes it too.
@@ -494,6 +515,11 @@ EOF
     fi
 
     if [ "$DRY_RUN" = false ]; then
+        if ! nginx -t >/dev/null 2>&1 && grep -q 'http2' "$SITE_AVAILABLE"; then
+            # an nginx without HTTP/2: the site as before, without it
+            sed -i -E '/^[[:space:]]*http2 on;/d; s/ ssl http2/ ssl/' "$SITE_AVAILABLE"
+            log_warning "nginx would not take HTTP/2 – the site stays on HTTP/1.1"
+        fi
         if nginx_test="$(nginx -t 2>&1)"; then
             if [ "$HAVE_SYSTEMD" = true ]; then
                 systemctl reload nginx 2>/dev/null || systemctl restart nginx
@@ -524,6 +550,18 @@ EOF
             fi
             if run "${CERTBOT_CMD[@]}"; then
                 CERTBOT_DONE=true
+                if [ "$DRY_RUN" = false ] && ! grep -Eq 'http2' "$SITE_AVAILABLE"; then
+                    cp "$SITE_AVAILABLE" "$SITE_AVAILABLE.pre-http2"
+                    add_http2 "$SITE_AVAILABLE"
+                    if nginx -t >/dev/null 2>&1; then
+                        rm -f "$SITE_AVAILABLE.pre-http2"
+                        systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
+                        log_success "HTTP/2 on for https"
+                    else
+                        mv "$SITE_AVAILABLE.pre-http2" "$SITE_AVAILABLE"
+                        log_warning "nginx would not take HTTP/2 – left as certbot wrote it"
+                    fi
+                fi
                 [ "$DRY_RUN" = true ] || { UNCOVERED=(); CERT_EXTRA=(); log_success "Certificate up to date: ${NAMES[*]}"; }
             else
                 log_warning "certbot did not finish – each name's DNS must point to this server first."
