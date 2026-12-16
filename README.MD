@@ -589,11 +589,17 @@ a ceiling for its busiest moments (1080p 8, 720p 4, 480p 1.5 Mbit/s, 360p
 made under another ceiling are also made again.  360p and 180p are for slow
 lines – where a viewer starts, and where a weak phone signal stays – so
 their sound is made lighter too (AAC at 96 and 64 kbit/s) when the
-original's is heavier; the other sizes copy it untouched.  All sizes of a video come out of one pass, at x264's
-`veryfast` speed (about twice as fast as `medium`; `--preset medium` packs
-the files a little tighter if time doesn't matter).  One Ctrl-C stops
-a run cleanly and keeps the copies already made – to keep it going after
-you log out, run it in `tmux`, with `| tee -a web_copies.log` for a log.
+original's is heavier; the other sizes copy it untouched.  All sizes of a
+video come out of one pass, at x264's `veryfast` speed (about twice as fast
+as `medium`; `--preset medium` packs the files a little tighter if time
+doesn't matter).  Sizes smaller than a copy the video already has are made
+from that copy – 360p and 180p from its 480p one – rather than from the
+original: far less to read and decode, and still checked against the
+original.  A line says which video it is starting on (`making 360p, 180p
+of … from its 480p copy …`), one more as each size is done.  One Ctrl-C
+stops a run cleanly and keeps the copies already made – to keep it going
+after you log out, run it in `tmux`, with `| tee -a web_copies.log` for a
+log; `tail -f web_copies.log` from another terminal follows it.
 
 They go in a folder of their own, `pytv-copies`, each named after its
 original and in the same folders, so you can always see what a copy is

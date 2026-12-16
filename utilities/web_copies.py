@@ -258,32 +258,36 @@ def audio_args(a: dict | None, rung: str) -> list[str]:
 
 
 def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
-                crf: int, preset: str) -> dict:
+                crf: int, preset: str, base: str | None = None) -> dict:
     """Encode *real* once into every size in *rungs* (the original is read
-    and decoded once for all of them).  Returns {rung: index entry, or the
-    exception that kept that size from being made}."""
+    and decoded once for all of them) – or, with *base*, a bigger copy of it
+    instead (far less to read and decode; it keeps every frame of the
+    original).  Each new copy is checked against the original either way.
+    Returns {rung: index entry, or the exception that kept that size from
+    being made}."""
     v = _video(src)
     fps = _rate(v.get("r_frame_rate")) or _rate(v.get("avg_frame_rate")) or 25.0
-    a = _audio(src)
-    audio = {r: audio_args(a, r) for r in rungs}
+    a = _audio(src)                         # the original's sound
+    a_in = _audio(probe(base)) if base else a   # the sound read: the copy's, with *base*
+    audio = {r: audio_args(a_in, r) for r in rungs}
     tmps = {r: os.path.join(out_dir, copy_rel(real, out_dir, r)) + ".part.mp4" for r in rungs}
     for t in tmps.values():
         os.makedirs(os.path.dirname(t), exist_ok=True)
         PARTS.add(t)
     try:
-        return _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps)
+        return _encode(base or real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps)
     finally:
         for t in tmps.values():
             PARTS.discard(t)                # half-made: gone, and folders left empty
             _drop(out_dir, os.path.relpath(t, out_dir))
 
 
-def _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict:
+def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict:
     # one decode, split into one scaled picture per size
     chains = [f"[0:v:0]split={len(rungs)}" + "".join(f"[s{k}]" for k in range(len(rungs)))]
     chains += [f"[s{k}]scale=-2:'min({RUNGS[r][0]},ih)'[o{k}]" for k, r in enumerate(rungs)]
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-           "-i", real, "-filter_complex", ";".join(chains)]
+           "-i", inp, "-filter_complex", ";".join(chains)]
     for k, r in enumerate(rungs):
         kbps = RUNGS[r][1]
         cmd += ["-map", f"[o{k}]",
@@ -327,7 +331,7 @@ def _encode(real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict
                   "kbps": round(os.path.getsize(fp) * 8 / dur / 1000),
                   "crf": crf, "max": RUNGS[r][1],
                   "audio": "copied" if a is None or (a.get("codec_name") in COPY_AUDIO
-                                                       and not light_audio(a, r))
+                                                       and audio[r][-1:] == ["copy"])
                            else "re-encoded"}
     return out
 
@@ -880,21 +884,43 @@ def main() -> int:
     def parts() -> int:
         return sum(os.path.getsize(t) for t in list(PARTS) if os.path.isfile(t))
 
+    def base_for(real, sizes):
+        """The smallest fresh copy of *real* bigger than every size to make
+        (its 480p copy, for 360p and 180p) – or None: from the original."""
+        with lock:
+            ent = index.get(real) or {}
+            if ent.get("src") != source_key(real):
+                return None
+            have = [(int(r), os.path.join(out_dir, e["file"])) for r, e in ent.get("rungs", {}).items()
+                    if r.isdigit() and r not in sizes and int(r) > max(int(x) for x in sizes)
+                    and e.get("file")]
+        have = [h for h in sorted(have) if os.path.isfile(h[1])]
+        return have[0] if have else None
+
     def one(real):
         if STOP.is_set():
             raise RuntimeError("stopped")
         if full.is_set():
             return None
         src = probe(real)
-        need = estimate_bytes(src, per_video[real])
+        sizes = per_video[real]
+        base = base_for(real, sizes)
+        need = estimate_bytes(src, sizes)
         with room:                    # room for this video's copies, and the reserve?
             others = max(0, sum(pending.values()) - parts())
             if min_free and free_bytes(out_dir) - others < need + min_free:
                 full.set()
                 return None
             pending[real] = need
+        print(f"  making {', '.join(r + 'p' for r in sizes)} of {os.path.basename(real)}"
+              + (f" from its {base[0]}p copy" if base else "") + " …")
         try:
-            return make_copies(real, per_video[real], out_dir, src, a.crf, a.preset)
+            res = make_copies(real, sizes, out_dir, src, a.crf, a.preset, base and base[1])
+            bad = [r for r, got in res.items() if isinstance(got, Exception)]
+            if base and bad and not STOP.is_set() and not DISK_LOW.is_set():
+                # what didn't pass from the copy: from the original after all
+                res.update(make_copies(real, bad, out_dir, src, a.crf, a.preset))
+            return res
         finally:
             with room:
                 pending.pop(real, None)
