@@ -302,6 +302,11 @@ to change channels.  It closes itself after 30 idle minutes too.
   everything, badge look, title look, captions, card, cards between videos or
   channel change to every member.  Your groups
   are kept in `movies/pytv.json` and follow channels you renumber or rename.
+* **A channel's number**: the box beside *Channel* above its videos –
+  type another number and the channel moves there (Save moves its folder,
+  `chan_01` → `chan_04`, with its links, card, settings, groups and the
+  clones that follow it).  A number another channel has offers to swap
+  the two.  For many at once, *select… → Renumber…* below.
 * **Several channels at once:** **select…** (next to *+ hidden*) turns
   the channel buttons into tick boxes – pick channels one by one, or
   *all*, *none* or the open group – then:
@@ -465,6 +470,24 @@ shows its file name).
   has that number).  It is silent, has the first channel's badge, and is
   in channel up/down like any other.  Browser player only: the local
   player doesn't show it and ignores a remote asking for it.
+
+**Today channel** (setup page, *Look & fonts*, under the guide; saved in
+`movies/pytv.json` as `today`): a second guide channel, for the whole day
+where the guide is for what is coming up soon.  It shows today, midnight
+to midnight on the viewer's clock: the date and the clock at the top, a
+column per channel (the guide's channels, hidden ones the viewer opened
+too) and a row per hour, listing every video that starts in that hour –
+its time in the accent colour, its first line in bold, its second under
+it – and, at the top of an hour, the one still playing from before (◂).
+Hours already gone are dimmed, the hour we are in is outlined and the
+video on now is lit.  A day taller than the screen rolls up slowly: it
+starts at what is on now, waits a moment, then goes on through the day
+and round again; with more channels than fit across (about four on a wide
+screen), the columns turn over every 20 seconds (1/2, 2/2 by the date).
+It has its own number (0: after the last channel and the guide), name,
+words for each video, font, size and colours, as the guide.  Only the
+display: the schedule, and what each channel plays when, is the same.
+Browser player only.
 
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
 channel (the address bar follows channel changes, so a reload or a copied

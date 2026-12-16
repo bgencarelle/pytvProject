@@ -280,13 +280,18 @@ GUIDE_DEFAULT = {"on": False,
                  "spotlight": True,    # a "now on" panel in the room the rows leave
                  "bg": "#0b1630", "fg": "#e8eefc", "accent": "#ffd34d",
                  "bar": "#1d3a78", "now_bar": "#2f5fc4", "bar_text": "#e8eefc"}
+# movies/pytv.json "today": a second guide channel, for the whole day –
+# midnight to midnight, an hour a row, a column per channel, every video
+# that starts in the hour (the first guide is for what is coming up soon).
+# The same settings; "span" and "spotlight" don't apply to it.
+TODAY_DEFAULT = {**GUIDE_DEFAULT, "name": "Today"}
 GUIDE_SPANS = (0, 5, 10, 15, 30, 60, 120, 240)
 GUIDE_COLOURS = ("bg", "fg", "accent", "bar", "now_bar", "bar_text")
 
 
-def normalize_guide(g) -> dict:
+def normalize_guide(g, default: dict = GUIDE_DEFAULT) -> dict:
     g = g if isinstance(g, dict) else {}
-    out = dict(GUIDE_DEFAULT)
+    out = dict(default)
     out["on"] = bool(g.get("on", False))
     try:
         out["number"] = min(999, max(0, int(g.get("number", 0))))
@@ -516,6 +521,7 @@ class Channel:
     name:         Optional[str] = None      # its own name ({name} in the badge)
     under:        List[str]     = field(default_factory=list)  # per file: its title's line under
     listing:      List[str]     = field(default_factory=list)  # per file: its words in the guide
+    day_listing:  List[str]     = field(default_factory=list)  # … in the day's guide ("today")
     meta:         dict          = field(default_factory=dict)  # its metadata block (normalize_meta)
     transition:   Optional[dict] = None     # its own change-over, else the site's
     shift_us:     int           = 0         # runs this far ahead of the clock (µs)
@@ -554,6 +560,7 @@ class ChannelManager:
             self.settings = {}
         self.file_text = normalize_file_text(self.settings.get("file_text"))
         self.guide = normalize_guide(self.settings.get("guide"))
+        self.today = normalize_guide(self.settings.get("today"), TODAY_DEFAULT)
         # the cards between videos: their looks, for the whole site
         self.card_templates = cards.templates(self.settings, TITLE_POS)
         self.pause_cards = bool(self.settings.get("pause_cards", getattr(config, "PAUSE_CARDS", True)))
@@ -746,6 +753,11 @@ class ChannelManager:
         if guide["on"]:
             chan.listing = [listing_text(guide["text"], fp, table, chan.meta["videos"])
                             for fp in chan.files]
+        today = getattr(self, "today", None) or TODAY_DEFAULT
+        if today["on"]:
+            chan.day_listing = (chan.listing if guide["on"] and today["text"] == guide["text"] else
+                                [listing_text(today["text"], fp, table, chan.meta["videos"])
+                                 for fp in chan.files])
         return chan
 
     def _load_playlist(self, dir_path: str) -> Channel:

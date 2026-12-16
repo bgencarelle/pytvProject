@@ -1027,12 +1027,12 @@ function guideRows() {
 const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hhmm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 // the videos of *chan* between wall times ws and we: [{i, s, e}]
-function guideBars(chan, ws, we) {
+function guideBars(chan, ws, we, most = 300) {
   const out = [];
   if (!chan.total_us) return out;
   let [i, off] = locate(chan, ws, effRef());
   let s = ws - off / 1e6;
-  for (let n = 0; s < we && n < 300; n++) {
+  for (let n = 0; s < we && n < most; n++) {
     const e = s + chan.durations_us[i] / 1e6;
     out.push({ i, s, e });
     s = e;
@@ -1086,6 +1086,15 @@ const cell = (text, fit, cls, style) => !fit ? `<b class="${cls}" style="${style
   `<b class="${cls}${fit.two ? ' two' : ''}" style="${style};font-size:${fit.fs.toFixed(1)}px"><span style="${clampCss(fit).slice(1)}">${esc(text)}</span></b>`;
 const GUIDE_LOOK = { title: 'Guide', size: 100, spotlight: true, font: null, bg: '#0b1630', fg: '#e8eefc',
   accent: '#ffd34d', bar: '#1d3a78', now_bar: '#2f5fc4', bar_text: '#e8eefc' };
+// a guide channel's look, set on #guide (its colours, its font)
+function guideLookVars() {
+  const L = { ...GUIDE_LOOK, ...(chanOf(S.ch).look || {}) };
+  const ff = capFont(L.font);
+  const fam = (ff ? `"${ff}", ` : '') + '"DejaVu Sans", Arial, sans-serif';
+  const vars = `--g-bg:${L.bg};--g-fg:${L.fg};--g-accent:${L.accent};--g-bar:${L.bar};--g-now:${L.now_bar};--g-bt:${L.bar_text};font-family:${fam.replace(/"/g, "'")}`;
+  if (gEl.dataset.vars !== vars) { gEl.style.cssText = vars; gEl.dataset.vars = vars; }
+  return { L, fam };
+}
 // time columns: about four across what the guide shows
 const SLOTS = [60, 120, 300, 600, 900, 1200, 1800, 3600];
 // A programme guide, as on cable: the title, a box about one programme (each
@@ -1096,17 +1105,16 @@ const SLOTS = [60, 120, 300, 600, 900, 1200, 1800, 3600];
 // question, many people) have it once, across them all.
 let gScroll = null, gMinFs = 8;                                  // {el, rowsH, speed}: the rolling grid
 function drawGuide(t, show) {
+  if (show && chanOf(S.ch).day) return drawToday(t);
   gEl.classList.toggle('on', show);
+  if (!show && gEl.dataset.mode) gEl.dataset.mode = '';   // tuned away: Today starts afresh
   if (show && gScroll && gScroll.el.isConnected) {   // the roll moves every frame
     gScroll.el.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
   }
   if (!show || t - gLast < 0.5) return;
   gLast = t;
-  const L = { ...GUIDE_LOOK, ...(chanOf(S.ch).look || {}) };
-  const ff = capFont(L.font);
-  const fam = (ff ? `"${ff}", ` : '') + '"DejaVu Sans", Arial, sans-serif';
-  const vars = `--g-bg:${L.bg};--g-fg:${L.fg};--g-accent:${L.accent};--g-bar:${L.bar};--g-now:${L.now_bar};--g-bt:${L.bar_text};font-family:${fam.replace(/"/g, "'")}`;
-  if (gEl.dataset.vars !== vars) { gEl.style.cssText = vars; gEl.dataset.vars = vars; }
+  gEl.dataset.mode = 'soon';
+  const { L, fam } = guideLookVars();
   const k = L.size / 100;
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
@@ -1237,6 +1245,111 @@ function drawGuide(t, show) {
   const rollEl = gEl.querySelector('.groll');
   gScroll = roll ? { el: rollEl, rowsH: rows.length * rowH, speed: rowH / 3 } : null;   // a row every 3 s
   if (gScroll) rollEl.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
+}
+
+// ── the Today channel: the whole day's schedule ──────────────────────────
+// A second guide: midnight to midnight on this screen's clock, an hour a
+// row, a column per channel (the guide's rows), every video that starts in
+// the hour with its time and words – and, at the top of an hour, the one
+// still playing from before.  Only a picture of the schedule: locate() as
+// everywhere.  Gone hours are dimmed, what is on now is lit; a day taller
+// than the screen rolls up, round and round, the same on every screen, and
+// with more channels than fit the columns turn over every 20 s.
+let dScroll = null, dKey = '', dSched = null, dHidden = null;
+const DAY_PAGE_S = 20;
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+// the roll starts where this screen tuned in: at what is on now, still for
+// a moment, then on through the day and round again
+let dEnter = { ch: null, t: 0, top: null };
+const dRollAt = (t) => ((dEnter.top || 0) + Math.max(0, t - dEnter.t - 4) * dScroll.speed) % dScroll.h;
+function drawToday(t) {
+  if (gEl.dataset.mode !== 'day' || dEnter.ch !== S.ch) dEnter = { ch: S.ch, t, top: null };
+  gEl.classList.add('on');
+  if (dScroll && dScroll.el.isConnected) dScroll.el.style.transform = `translateY(${-dRollAt(t)}px)`;
+  const { L, fam } = guideLookVars();
+  const k = L.size / 100;
+  const rows = guideRows();
+  const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
+  const pad = H * 0.025;
+  // which channels are across: as many as have room, page by page
+  const per = Math.max(1, Math.min(rows.length, Math.floor((W - pad * 2) * 0.86 / (H * 0.36))));
+  const pages = Math.max(1, Math.ceil(rows.length / per));
+  const page = Math.floor(t / DAY_PAGE_S) % pages;
+  const d0 = new Date(t * 1000); d0.setHours(0, 0, 0, 0);
+  const ds = d0.getTime() / 1000, de = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime() / 1000;
+  // drawn again each half minute, a new page, a new size or look; the roll moves every frame
+  const key = [Math.floor(t / 30), page, W, H, gEl.dataset.vars, rows.length, S.ch].join('|');
+  if (key === dKey && dSched === S.sched && dHidden === S.guideHidden && gEl.dataset.mode === 'day') return;
+  dKey = key; dSched = S.sched; dHidden = S.guideHidden; gEl.dataset.mode = 'day';
+  const fs = H * 0.03 * k, entH = fs * 2.45, hourPad = fs * 0.3;
+  const words = (chan, i) => ((chan.day_listing && chan.day_listing[i]) || (chan.listing && chan.listing[i]) ||
+    (chan.names && chan.names[i]) || '').split('\n').filter(Boolean);
+  // each hour: its start and end, the videos of each channel that start in it
+  const hours = [];
+  for (let h = ds; h < de - 1;) {
+    const n = new Date(h * 1000); n.setHours(n.getHours() + 1, 0, 0, 0);
+    hours.push({ s: h, e: Math.min(de, n.getTime() / 1000), per: [] });
+    h = n.getTime() / 1000;
+  }
+  rows.forEach((r, ri) => {
+    const bars = guideBars(r.chan, ds, de, 6000).filter((b) => r.chan.files[b.i] !== null);
+    let j = 0;
+    for (const hr of hours) {
+      const mine = [];
+      while (j < bars.length && bars[j].e <= hr.s) j++;
+      for (let q = j; q < bars.length && bars[q].s < hr.e; q++) if (bars[q].s >= hr.s || !mine.length) mine.push(bars[q]);
+      hr.per[ri] = mine;
+    }
+  });
+  // every hour as tall as its busiest channel (all of them, so pages keep the roll)
+  let total = 0, nowTop = 0;
+  for (const hr of hours) {
+    hr.h = Math.max(1, ...hr.per.map((x) => x.length)) * entH + hourPad;
+    if (hr.s <= t && t < hr.e) {    // the hour we are in: from the first video on now
+      const at = Math.min(...hr.per.map((x) => { const i = x.findIndex((b) => b.e > t); return i < 0 ? x.length : i; }), 99);
+      nowTop = total + (at > 1 ? at * entH : 0);
+    }
+    total += hr.h;
+  }
+  const headH = H * 0.1 * Math.min(k, 1.4), colH = H * 0.075 * Math.min(k, 1.4);
+  const bodyH = H - pad - headH - colH;
+  const timeW = textW('00:00', fam, fs * 1.15, true) + fs * 1.4;
+  const shown = rows.slice(page * per, page * per + per).map((r) => ({ r, ri: rows.indexOf(r) }));
+  const entry = (r, b) => {
+    const w = words(r.chan, b.i), now = b.s <= t && t < b.e, gone = b.e <= t;
+    return `<div class="dent${now ? ' now' : ''}${gone ? ' gone' : ''}" style="height:${(entH - 2).toFixed(1)}px">` +
+      `<span class="dt"><i>${b.s < ds ? '◂ ' : ''}${hhmm(b.s)}</i> ${esc(w[0] || '')}</span>` +
+      (w.length > 1 ? `<span class="ds">${esc(w.slice(1).join(' – '))}</span>` : '') + '</div>';
+  };
+  let body = '';
+  for (const hr of hours) {
+    const cls = hr.e <= t ? ' past' : hr.s <= t ? ' cur' : '';
+    body += `<div class="drow${cls}" style="height:${hr.h.toFixed(1)}px">` +
+      `<div class="dhour" style="flex-basis:${timeW.toFixed(1)}px">${hhmm(hr.s)}</div>` +
+      shown.map(({ r, ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(r, b)).join('')}</div>`).join('') + '</div>';
+  }
+  const roll = total > bodyH + 1;
+  if (roll) body += body;
+  const dt = new Date(t * 1000);
+  const date = `${DAYS[dt.getDay()]} ${dt.getDate()} ${MONTHS[dt.getMonth()]}`;
+  const bp = (chanOf(S.ch).badge || {}).pos || 'tr';
+  const room = bp[0] === 't' ? W * (bp === 'tc' ? 0.56 : 0.78) : W;
+  const titleFs = Math.min(headH * 0.62, (room - pad * 2) * 0.6 / (textW(L.title, fam, 100, true) || 1) * 100);
+  gEl.innerHTML =
+    `<div class="ghead dhead" style="height:${headH.toFixed(1)}px;width:${(room - pad * 2).toFixed(1)}px">` +
+    `<span class="gtitle" style="font-size:${titleFs.toFixed(1)}px">${esc(L.title)}</span>` +
+    `<span class="ddate" style="font-size:${(titleFs * 0.55).toFixed(1)}px">${esc(date)}` +
+    (pages > 1 ? ` · ${page + 1}/${pages}` : '') + `</span></div>` +
+    `<div class="drow dcols" style="height:${colH.toFixed(1)}px;font-size:${(colH * 0.34).toFixed(1)}px">` +
+    `<div class="dhour" style="flex-basis:${timeW.toFixed(1)}px;font-size:1.25em"><span class="gclock">${hhmm(t)}</span></div>` +
+    shown.map(({ r }) => `<div class="dcol${r.hidden ? ' hid' : ''}"><span class="gnum">${esc(r.num)}</span><span class="gname">${esc(r.name)}</span></div>`).join('') +
+    `</div><div class="gbody" style="height:${bodyH.toFixed(1)}px"><div class="groll" style="font-size:${fs.toFixed(1)}px">${body}</div></div>`;
+  const rollEl = gEl.querySelector('.groll');
+  if (dEnter.top === null) dEnter.top = nowTop;
+  dScroll = roll ? { el: rollEl, h: total, speed: entH / 2.5 } : null;   // a video every 2.5 s
+  if (dScroll) rollEl.style.transform = `translateY(${-dRollAt(t)}px)`;
+  if (!rows.length) gEl.querySelector('.gbody').innerHTML = '<div class="dnone">No channels yet.</div>';
 }
 
 // ── waiting for a video: a "tuning" sign, so a slow line doesn't look dead ──

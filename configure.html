@@ -167,6 +167,9 @@
   <h2>Guide channel – browser player</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">A channel of its own that shows what is on and coming up: laid out like a cable programme guide, with a row for every public channel – and for the hidden ones each viewer has opened – and a cell per video, as long as it plays, with words from its file name (the names and phrases above). The rows share the screen; when there are too many the grid rolls up slowly. Silent; the local player doesn't show it.</p>
   <div id="guideset"></div>
+  <h2>Today channel – browser player</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">A second guide channel, for the whole day rather than what is coming up soon: midnight to midnight on the viewer's clock, a row for each hour and a column for each channel (the same channels as the guide), listing every video that starts in that hour, with its time and its words. Hours already gone are dimmed; what is on now is lit. When the day is longer than the screen it rolls up slowly, round and round; with more channels than fit across, the columns turn over every 20 seconds. Only the display – the schedule is the same. Silent; the local player doesn't show it.</p>
+  <div id="todayset"></div>
   <h2>Captions – every channel</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channel looks tab); the default font is Century Schoolbook.</p>
   <div id="capstyle"></div>
@@ -255,6 +258,8 @@ function loadState(st) {
   S.fileWords = st.file_words || { channels: {}, who: [], markers: [], help: '' };
   S.guide = { on: false, number: 0, name: 'Guide', span: 0, text: '{person}\n{phrase}', ...GUIDE_LOOKS[0].look, ...(st.site && st.site.guide || {}) };
   S.guide.font = S.guide.font ? { folder: S.guide.font } : null;
+  S.today = { on: false, number: 0, name: 'Today', span: 0, text: '{person}\n{phrase}', ...GUIDE_LOOKS[0].look, ...(st.site && st.site.today || {}) };
+  S.today.font = S.today.font ? { folder: S.today.font } : null;
   S.guideSpans = st.guide_spans || [0, 5, 10, 15, 30, 60, 120, 240];
   S.metaPresets = JSON.parse(JSON.stringify((st.site && st.site.meta_presets) || []));
   if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
@@ -344,14 +349,14 @@ const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringif
 // rename and delete beside them; "+ save" keeps what is set now.
 const rerender = () => S.tab === 'look' ? renderLook() : S.tab === 'cards' ? renderCards() : render();
 function snapshot() {             // all a preset can change, to undo it
-  return JSON.stringify({ settings: S.settings, siteLook: S.siteLook, guide: S.guide });
+  return JSON.stringify({ settings: S.settings, siteLook: S.siteLook, guide: S.guide, today: S.today });
 }
 function undoBar(msg, snap) {
   const bar = $('undo');
   bar.replaceChildren(el('span', { textContent: msg }),
     el('button', { textContent: 'Undo', onclick: () => {
       const v = JSON.parse(snap);
-      S.settings = v.settings; S.siteLook = v.siteLook; S.guide = v.guide;
+      S.settings = v.settings; S.siteLook = v.siteLook; S.guide = v.guide; S.today = v.today;
       bar.classList.remove('on'); markDirty(); rerender(); status('Undone.'); } }),
     el('button', { textContent: '×', title: 'Close', onclick: () => bar.classList.remove('on') }));
   bar.classList.add('on');
@@ -816,9 +821,11 @@ function renderFileText() {
 }
 
 // ── the guide channel (movies/pytv.json guide; web/player.js draws it) ──
-function guideNumber() {
+// the Today channel comes after the guide, when both want the same number
+function guideNumber(G = S.guide) {
   const nums = keys().filter(k => !isHidden(k)).map(Number);
-  const n = Number(S.guide.number) || 0;
+  if (G === S.today && S.guide.on) nums.push(guideNumber(S.guide));
+  const n = Number(G.number) || 0;
   return n && !nums.includes(n) ? n : Math.max(0, ...nums) + 1;
 }
 // ready-made colours for the guide
@@ -831,8 +838,8 @@ const GUIDE_LOOKS = [
 const GUIDE_COLOURS = [['bg', 'Background'], ['fg', 'Words'], ['accent', 'Numbers, clock, now'], ['bar', 'Programmes'], ['now_bar', 'Programme on now'], ['bar_text', 'Words on programmes']];
 // how the guide looks: its words at the top, font, size, colours – a small
 // picture of it, with the first channels' words
-function guideLook(sample) {
-  const G = S.guide, fam = previewFont(G.font);
+function guideLook(sample, G = S.guide) {
+  const day = G === S.today, fam = previewFont(G.font);
   const ff = (fam ? `"${fam}",` : '') + '"DejaVu Sans",Arial,sans-serif';
   const k = G.size / 100;
   const pic = el('div', { style: `width:min(32rem,100%);aspect-ratio:16/9;box-sizing:border-box;padding:.6rem;overflow:hidden;border-radius:.3rem;` +
@@ -859,7 +866,17 @@ function guideLook(sample) {
     el('div', { style: 'flex:1;display:flex;gap:2px;min-width:0;position:relative' },
       cellEl(who, what, true, i ? 30 : 42), cellEl(who, what, false, i ? 38 : 30), cellEl(who, what, false, i ? 32 : 28),
       el('i', { style: `position:absolute;top:0;bottom:0;left:12%;width:2px;background:${G.accent};opacity:.7` }))));
-  pic.append(head, ...(spot ? [spot] : []), times, ...rows);
+  if (day) {   // the whole day: an hour a row, a column per channel
+    const hourCell = (h, now) => box(`flex:0 0 14%;padding:.15em .35em;background:${tint(12, G.bar)};color:${now ? G.accent : G.fg};font-weight:bold`, h);
+    const entry = (tm, who, what, now) => box(`padding:.1em .35em;margin-bottom:2px;background:${now ? G.now_bar : G.bar};color:${G.bar_text}`,
+      box('font-weight:bold', el('span', { style: `color:${G.accent};margin-right:.4em`, textContent: tm }), who), box('opacity:.85;font-size:.85em', what));
+    const cols = sam.map(([n]) => box(`flex:1;padding:.15em .35em;background:${tint(12, G.bar)};color:${G.accent};font-weight:bold`, n));
+    const hour = (h, mins, state) => el('div', { style: `display:flex;gap:2px;font-size:${0.6 * k}rem;${state === 'past' ? 'opacity:.5' : ''}` },
+      hourCell(h, state === 'now'), ...sam.map(([, who, what], i) => el('div', { style: 'flex:1;min-width:0' },
+        ...mins.map((m, j) => entry(`${h.slice(0, 2)}:${m}`, who, what, state === 'now' && j === i)))));
+    pic.append(head, el('div', { style: `display:flex;gap:2px;font-size:${0.66 * k}rem` }, hourCell('Wed 16'), ...cols),
+      hour('20:00', ['10', '40'], 'past'), hour('21:00', ['05', '30'], 'now'), hour('22:00', ['00'], ''));
+  } else pic.append(head, ...(spot ? [spot] : []), times, ...rows);
   const ch = () => { markDirty(); renderGuide(); };
   return el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start;margin-top:.5rem' }, pic,
     el('div', { style: 'display:flex;flex-direction:column;gap:.45rem;min-width:16rem;flex:1' },
@@ -872,7 +889,7 @@ function guideLook(sample) {
       el('div', { style: 'display:grid;grid-template-columns:auto auto;gap:.25rem .6rem;align-items:center;justify-content:start' },
         ...GUIDE_COLOURS.flatMap(([key, name]) => [el('span', { textContent: name }),
           el('input', { type: 'color', value: G[key], onchange: e => { G[key] = e.target.value; ch(); } })])),
-      el('label', { title: 'Each channel in turn: who and what is on now and next, in full' },
+      day ? null : el('label', { title: 'Each channel in turn: who and what is on now and next, in full' },
         el('input', { type: 'checkbox', checked: G.spotlight, onchange: e => { G.spotlight = e.target.checked; ch(); } }),
         ' a “now on” box above the grid')));
 }
@@ -885,30 +902,36 @@ function guideSample(tpl) {
   });
 }
 function renderGuide() {
-  const G = S.guide, ch = () => { markDirty(); renderGuide(); };
+  $('guideset').replaceChildren(...guideSet(S.guide));
+  $('todayset').replaceChildren(...guideSet(S.today));
+}
+// the settings of a guide channel: the coming-up one, or Today (the whole day)
+function guideSet(G) {
+  const day = G === S.today, ch = () => { markDirty(); renderGuide(); };
   const W = S.fileWords;
   const pub = Object.keys(W.channels || {}).filter(k => !k.startsWith('~') && S.settings[k]).slice(0, 2);
   const pics = pub.map(k => {
     const w = (W.channels[k] || [])[0] || {}, T = chanTable(k);
     return [k, T.names[(w.who || '').toLowerCase()] || w.who || 'A person', T.markers[w.marker] || 'A question?'];
   });
-  const taken = Number(G.number) && keys().some(k => !isHidden(k) && Number(k) === Number(G.number));
-  const kids = [el('label', {}, el('input', { type: 'checkbox', checked: G.on, onchange: e => { G.on = e.target.checked; ch(); } }), ' a guide channel')];
+  const isGuide = day && S.guide.on && guideNumber(S.guide) === Number(G.number);
+  const taken = Number(G.number) && (isGuide || keys().some(k => !isHidden(k) && Number(k) === Number(G.number)));
+  const kids = [el('label', {}, el('input', { type: 'checkbox', checked: G.on, onchange: e => { G.on = e.target.checked; ch(); } }), day ? ' a Today channel – the whole day' : ' a guide channel – coming up soon')];
   if (G.on) kids.push(
     el('div', { style: 'display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:.4rem' },
       el('label', { title: '0: after the last channel' }, 'Number ', el('input', { type: 'number', min: 0, max: 999, value: G.number, style: 'width:5em',
         onchange: e => { G.number = Math.max(0, Math.min(999, Math.round(Number(e.target.value) || 0))); ch(); } })),
-      el('span', { className: 'muted', textContent: (taken ? `channel ${G.number} is taken – ` : '') + `it will be channel ${guideNumber()}` }),
-      el('label', {}, 'Name ', el('input', { type: 'text', maxLength: 40, value: G.name, style: 'width:10em', onchange: e => { G.name = e.target.value.trim() || 'Guide'; ch(); } })),
-      el('label', { title: 'How much time the grid covers' }, 'Shows ', el('select', { onchange: e => { G.span = Number(e.target.value); ch(); } },
+      el('span', { className: 'muted', textContent: (taken ? `channel ${G.number} is ${isGuide ? 'the guide' : 'taken'} – ` : '') + `it will be channel ${guideNumber(G)}` }),
+      el('label', {}, 'Name ', el('input', { type: 'text', maxLength: 40, value: G.name, style: 'width:10em', onchange: e => { G.name = e.target.value.trim() || (day ? 'Today' : 'Guide'); ch(); } })),
+      day ? null : el('label', { title: 'How much time the grid covers' }, 'Shows ', el('select', { onchange: e => { G.span = Number(e.target.value); ch(); } },
         ...S.guideSpans.map(m => el('option', { value: m, selected: m === G.span, textContent: m ? (m < 60 ? `${m} minutes` : `${m / 60} hour${m > 60 ? 's' : ''}`) : 'fit the videos (about five across)' }))))),
     el('div', { style: 'margin-top:.5rem' }, el('strong', { textContent: 'Words for each video' }),
       el('span', { className: 'muted', textContent: ' – two lines at most, made from its file name; a video with none of these shows its file name.' }),
       wordsField({ value: G.text, placeholder: '{person}\n{phrase}', oninput: v => { G.text = v.split('\n').slice(0, 2).join('\n'); markDirty(); },
         onchange: () => renderGuide(), example: tpl => guideSample(tpl).join('    ') })),
     el('strong', { style: 'display:block;margin-top:.6rem', textContent: 'How it looks' }),
-    guideLook(pics));
-  $('guideset').replaceChildren(...kids);
+    guideLook(pics, G));
+  return kids;
 }
 
 // the same colours, under each channel's captions (they are for every channel)
@@ -1061,6 +1084,7 @@ function fontUsers(file) {
     if (p.settings[part] && p.settings[part].font && p.settings[part].font.folder === file) out.push(`channel preset “${p.name}” ${part}`);
   for (const p of S.titlePresets || []) if (p.style.font && p.style.font.folder === file) out.push(`title preset “${p.name}”`);
   if (S.guide.font && S.guide.font.folder === file) out.push('the guide');
+  if (S.today.font && S.today.font.folder === file) out.push('the Today channel');
   return out;
 }
 const SHAPES = [['4:3', '4:3 – classic TV'], ['16:9', '16:9 – widescreen'], ['3:2', '3:2'], ['1:1', '1:1 – square'], ['auto', 'the whole window']];
@@ -1351,6 +1375,25 @@ function renameHidden(input) {
   for (const g of S.groups || []) g.members = g.members.map(m => m === old ? k : m);
   S.ch = k; markDirty(); render();
 }
+// a new number for the channel shown (the number box beside "Channel");
+// a number another channel has: swap the two
+function renumberOne(input) {
+  const old = S.ch, v = input.value.trim(), n = Number(v);
+  if (v === old) return;
+  if (!/^\d+$/.test(v) || n > 999) { status('⚠ Channel numbers go from 0 to 999'); input.value = old; return; }
+  const k = String(n);
+  if (k === old) { input.value = old; return; }
+  const swap = k in S.plan;
+  if (swap) {
+    if (!confirm(`Channel ${k} is taken${settingsOf(k).name ? ` (${settingsOf(k).name})` : ''}. Swap channels ${old} and ${k}?`)) { input.value = old; return; }
+    moveKey(k, '#swap'); moveKey(old, k); moveKey('#swap', old);
+    S.ch = k;
+  } else moveKey(old, k);
+  if (S.picked) S.picked = new Set([...S.picked].map(x => x === old ? k : swap && x === k ? old : x));
+  const guides = [S.guide, S.today].filter(G => G.on && Number(G.number) === n);
+  markDirty(); render();
+  status((swap ? `Channels ${old} and ${k} swapped` : `Channel ${old} is now channel ${k}`) + (guides.length ? ` – the ${guides[0] === S.guide ? 'guide' : 'Today channel'} wanted ${k}, so it moves after the last channel` : '') + ' – Save to make it so.');
+}
 // ── channel groups: built-in ones plus yours (movies/pytv.json) ──────────
 function groupList() {
   const ks = keys();
@@ -1447,7 +1490,9 @@ function renderChannels() {
     ? [el('strong', { textContent: 'Hidden channel ' }),
        el('input', { id: 'hname', value: hname(S.ch), title: 'Rename: letters, digits, - and _', onchange: e => renameHidden(e.target) }),
        el('span', { className: 'muted', textContent: ` link: …/player?ch=${hname(S.ch)} ` })]
-    : [el('strong', { textContent: `Channel ${S.ch}` })];
+    : [el('strong', { textContent: 'Channel ' }),
+       el('input', { id: 'cnum', type: 'number', min: 0, max: 999, value: S.ch, style: 'width:4.5em',
+                     title: 'Its number: type another to move it there (taken: swap the two)', onchange: e => renumberOne(e.target) })];
   const st = settingsOf(S.ch);
   bar.push(el('label', { title: 'Shown as {name} in its badge and in the player\'s info (i)' }, ' name ',
     el('input', { value: st.name || '', maxLength: 40, placeholder: isHidden(S.ch) ? hname(S.ch) : 'e.g. Questions', style: 'width:10em',
@@ -2170,7 +2215,7 @@ function planBody() {
   }
   return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked,
                                                   card_templates: S.cardTpls.filter(t => !t.builtin || t.changed).map(({ builtin, changed, ...t }) => t),
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, meta_presets: S.metaPresets,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, meta_presets: S.metaPresets,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })),
                                                   channel_presets: (S.chPresets || []).map(p => ({ name: p.name, settings: {

@@ -225,6 +225,8 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "files": files, "names": names,
         "under": [u or None for u in chan.under] if any(chan.under) else None,
         "listing": [x or None for x in chan.listing] if chan.listing else None,   # the guide's words
+        "day_listing": ([x or None for x in chan.day_listing]                      # the day's guide's
+                        if chan.day_listing and chan.day_listing is not chan.listing else None),
         "durations_us": chan.durations_us,
         "start_us": chan.start_us,
         "total_us": chan.total_us,
@@ -282,14 +284,31 @@ def guide_number(ch_mgr: ChannelManager) -> int | None:
     return max(ch_mgr.channels, default=0) + 1
 
 
-def _guide_json(ch_mgr: ChannelManager) -> dict:
+def today_number(ch_mgr: ChannelManager) -> int | None:
+    """The day's guide's number (None: none), as guide_number; after the
+    guide too, when that has the number or comes last."""
+    g = getattr(ch_mgr, "today", None)
+    if not g or not g["on"]:
+        return None
+    taken = set(ch_mgr.channels)
+    gn = guide_number(ch_mgr)
+    if gn is not None:
+        taken.add(gn)
+    if g["number"] and g["number"] not in taken:
+        return g["number"]
+    return max(taken, default=0) + 1
+
+
+def _guide_json(ch_mgr: ChannelManager, g: dict | None = None) -> dict:
     """The guide as a channel of the schedule: no videos, one long empty
-    stretch; the player draws the guide in its place."""
-    g = ch_mgr.guide
+    stretch; the player draws the guide in its place.  *g*: which guide
+    (the coming-up one, or ch_mgr.today – "day": the whole day's)."""
+    day = g is not None
+    g = g if day else ch_mgr.guide
     first = ch_mgr.channels.get(ch_mgr.min_ch) if ch_mgr.channels else None
     hour = 3600 * TICK_HZ
     return {
-        "guide": True, "files": [None], "names": [None], "under": None, "listing": None,
+        "guide": True, "day": day, "files": [None], "names": [None], "under": None, "listing": None,
         "durations_us": [hour], "start_us": [0], "total_us": hour,
         "up_next": False, "subs": [None], "caption_font": None, "caption_size": 4.5,
         # the badge of the first channel, so it looks like the others
@@ -312,7 +331,7 @@ def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
     """The hidden channels this viewer has opened (?seen=a,b – the player
     remembers them), for the guide: timing and words only, no files."""
     out = []
-    if ch_mgr.guide["on"]:
+    if ch_mgr.guide["on"] or ch_mgr.today["on"]:
         for name in [x.strip() for x in seen.split(",") if x.strip()][:20]:
             found = ch_mgr.find_hidden(name)
             if not found or any(o["label"] == found[0] for o in out):
@@ -321,7 +340,8 @@ def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
             out.append({"label": label, "name": chan.name,
                          "files": [None if fp == PAUSE_SENTINEL else 1 for fp in chan.files],
                          "durations_us": chan.durations_us, "start_us": chan.start_us,
-                         "total_us": chan.total_us, "listing": [x or None for x in chan.listing]})
+                         "total_us": chan.total_us, "listing": [x or None for x in chan.listing],
+                         "day_listing": [x or None for x in chan.day_listing]})
     return {"hidden": out}
 
 
@@ -336,6 +356,9 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
     gn = guide_number(ch_mgr)
     if gn is not None:
         chans[str(gn)] = _guide_json(ch_mgr)
+    tn = today_number(ch_mgr)
+    if tn is not None:
+        chans[str(tn)] = _guide_json(ch_mgr, ch_mgr.today)
     found = ch_mgr.find_hidden(hidden) if hidden else None
     if found:
         name, chan = found
