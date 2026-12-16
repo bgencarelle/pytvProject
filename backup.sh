@@ -4,7 +4,8 @@
 #
 #   bash backup.sh                       # asks what to do
 #   bash backup.sh --movies /srv/films   # another library than the service's
-#   bash backup.sh --to /mnt/usb         # where backups go (and are looked for)
+#   bash backup.sh --to /mnt/usb         # where backups go (and are looked for);
+#                                        # else pytv-backups beside the library
 #
 # What it can do:
 #
@@ -38,7 +39,7 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MOVIES=""
 OUT=""
-usage() { sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '3,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --movies)   [ "$#" -ge 2 ] || usage 2; MOVIES="$2"; shift 2 ;;
@@ -74,11 +75,12 @@ M="$(cd "$MOVIES" && pwd -P)"                 # its real path: links are resolve
 [ "$M" != / ] || die "the library can't be / itself"
 OWNER="$(stat -c %u:%g "$M")"
 
-# where backups go: --to, or pytv-backups in the home of whoever ran it
+# where backups go: --to, or pytv-backups beside the library – in the parent
+# of its folder as it is named (movies → its parent), not of where a link
+# named movies leads
 if [ -z "$OUT" ]; then
-    home="$HOME"
-    if [ -n "${SUDO_USER:-}" ]; then home="$(getent passwd "$SUDO_USER" | cut -d: -f6)"; fi
-    OUT="${home:-$PROJECT_DIR}/pytv-backups"
+    OUT="$(dirname -- "$(realpath -s -- "$MOVIES")")"
+    OUT="${OUT%/}/pytv-backups"
 fi
 
 VID='.*\.\(mkv\|mp4\|mov\|avi\|webm\|flv\)'                       # as channel_manager.py
@@ -184,6 +186,7 @@ backup_settings() {   # backup_settings name-prefix "videos line" → prints the
 
 do_backup() {   # $1 = videos too
     mkdir -p "$OUT" || die "can't make $OUT"
+    own "$OUT"
     local copies="" vf="" vsize=0 free
     if [ "$1" = yes ]; then
         if [ -n "$COPIES" ] && yes_no "Also the lighter copies in $COPIES? (utilities/web_copies.py can make them again)" n; then
@@ -306,7 +309,7 @@ do_import() {
     fi
     say "The page's settings are replaced by the backup's: close the setup page now (or reload it afterwards)."
     yes_no "Go ahead?" y || { say "Nothing changed."; return; }
-    mkdir -p "$OUT"
+    mkdir -p "$OUT" && own "$OUT"
     say "First, the settings there are now…"
     local before; before="$(backup_settings pytv-settings-before-import "not in this backup")"
     say "  $before"

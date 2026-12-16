@@ -900,7 +900,10 @@ what to do:
 
 The library is the one the `pytv-web` service plays (else
 `PYTV_MOVIES_PATH`, else `movies`); `--movies DIR` gives another.  Backups
-go to `~/pytv-backups` (`--to DIR` for another, e.g. a USB disk), and
+go to `pytv-backups` beside the library, in the parent of its folder as it
+is named – for `/home/you/pytvProject/movies`, that is
+`/home/you/pytvProject/pytv-backups`, even when `movies` is a link to
+another disk (`--to DIR` for another place, e.g. a USB disk) – and
 imports offer the newest there, or take any path.  A `.tar` is an archive
 like a zip that keeps links as links and very large files whole; every
 Linux and Mac opens it, and Windows 10 and later or 7-Zip.  Run it as the
