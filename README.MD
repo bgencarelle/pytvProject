@@ -813,11 +813,19 @@ built for that and measured with real audio (`utilities/audio_sync_test.py`):
   starts are cued in advance (during the static / pause card).
   * **Steady** (the default): playing comes first and it drifts into step.
     A clip that arrives late (a slow line) starts at once, a little behind,
-    instead of seeking again; the rate is trimmed by 1 % at most while well
-    off, 0.5 % when near, in small fixed steps and at most every 2 s (each
-    change can make a phone's sound or picture skip); it seeks again only
-    when a second or more off.  Viewers on phones and slow machines get a
-    picture that doesn't stop.
+    instead of seeking again; the rate is trimmed by 3 % at most while
+    more than 0.1 s off (a second made up in about half a minute; the
+    sound is half a semitone higher meanwhile), 0.5 % when near, in small
+    fixed steps and at most every 2 s (each change can make a phone's
+    sound or picture skip); it seeks again only when a second or more
+    off.  Behind with a card coming next, it doesn't seek at all (up to
+    the card's length less a second, 10 s at most): nothing is skipped,
+    the clip plays out into the card's time and the card is that much
+    shorter, so the next clip still starts on time.  The start-up delay
+    it learns can be large too (up to 1 s: far from the server, `play()`
+    can take half a second to get going), so later starts aren't late
+    again.  Viewers on phones and slow machines get a picture that
+    doesn't stop.
   * **Tight** (`?steady=0` in the link, for kiosks whose clocks chrony keeps
     together): within a few ms – it seeks again past 40 ms off and trims
     the rate every frame.  `audio_sync_test.py` measures this one.

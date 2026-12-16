@@ -197,7 +197,7 @@ const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => { if (S.debug) console.log(...a); };
 // how far ahead to cue a mid-clip start: the learned load time and a margin
-const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2));
+const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2, S.playLead + 0.2));
 // one more load time measured (cue → ready): rises fast, falls slowly
 function learnLag(sec) {
   const k = sec > S.loadLag ? 0.5 : 0.2;
@@ -321,6 +321,15 @@ function enforce(t) {
   const [idx, offUs] = locate(chan, t, effRef());
 
   if (chan.files[idx] === null) {             // a card between videos
+    // the clip before it ran late (a stall): it plays out into the card's
+    // time, if it ends in time for the next clip – the card is shorter
+    const prev = keyOf(S.ch, (idx - 1 + chan.files.length) % chan.files.length);
+    const rest = (active.duration - active.currentTime) / (active.playbackRate || 1);
+    if (S.steady && active._state === 'playing' && active.dataset.key === prev && !active.ended &&
+        rest < (chan.durations_us[idx] - offUs) / 1e6 - 0.5) {
+      armNext(chan, idx);
+      return;
+    }
     showPause(chan, idx, offUs);
     if (active._state === 'playing') stop(active);
     armNext(chan, idx);
@@ -381,6 +390,15 @@ function upgrade(chan, idx, offUs, left) {
   arm(standby, S.ch, idx, offUs / 1e6 + ahead);
 }
 
+/** Steady: how far behind the clip may run, when a card follows it – the
+ * card's own time, less a second (the next clip still starts on time). */
+function gapAfter(chan, idx) {
+  if (!S.steady) return 0;
+  const j = (idx + 1) % chan.files.length;
+  return chan.files[j] === null ? Math.min(GAP_MAX, chan.durations_us[j] / 1e6 - 1) : 0;
+}
+const GAP_MAX = 10;       // s: the most a clip runs into the card after it
+
 /** Cue the next real clip so it starts exactly at its scheduled time. */
 function armNext(chan, idx) {
   const j = nextReal(chan, idx, +1);
@@ -435,6 +453,7 @@ function frameCheck(v, mediaTime, tShow) {
  *    Device clock drift is ~0.01 %, so this has plenty of authority.
  */
 const MAX_TRIM = 0.005;
+const LEAD_MAX = 1.0;     // s: the most play() is started ahead of its moment
 /*
  * Two ways to keep in step.  Steady (the browser player's way): playing
  * matters most, and it drifts into step – it re-cues (a pause and a seek, a
@@ -447,7 +466,7 @@ const MAX_TRIM = 0.005;
  */
 const SYNC = {
   tight:  { recue: 0.040, late: 0.004, dead: 0.0015, zero: 0.0005, fast: 0.02, far: MAX_TRIM, every: 0, step: 0 },
-  steady: { recue: 1.0, late: 1.0, dead: 0.015, zero: 0.005, fast: MAX_TRIM, far: 0.01, every: 2, step: 0.001 },
+  steady: { recue: 1.0, late: 1.0, dead: 0.015, zero: 0.005, fast: 0.02, far: 0.03, every: 2, step: 0.001 },
 };
 S.steady = new URLSearchParams(location.search).get('steady') !== '0';
 function audioCheck(v, t) {
@@ -467,10 +486,13 @@ function audioCheck(v, t) {
       const xs = v._calib.sort((a, b) => a - b);
       const med = xs[xs.length >> 1] || 0;
       v._calib = null;
-      if (Math.abs(med) < 0.15 && !v._late) {    // learn start-up delay
+      // learn the start-up delay – a big one too (a viewer far from the
+      // server: play() can take half a second to get going), else every
+      // start is that late again
+      if (Math.abs(med) < 1.0 && !v._late) {
         const lead = v._lead ?? S.playLead;
-        v._lead = Math.min(0.5, Math.max(0, lead - 0.6 * med));
-        S.playLead = Math.min(0.5, Math.max(0, S.playLead - 0.3 * med));
+        v._lead = Math.min(LEAD_MAX, Math.max(0, lead - 0.6 * med));
+        S.playLead = Math.min(LEAD_MAX, Math.max(0, S.playLead - 0.3 * med));
         localStorage.setItem('pytv.playLead', S.playLead.toFixed(4));
       }
       LOG(`start error ${(med * 1000).toFixed(1)} ms → ${v.id} lead ${((v._lead ?? S.playLead) * 1000).toFixed(1)} ms`);
@@ -478,7 +500,9 @@ function audioCheck(v, t) {
     if (since < 0.9) return;
   }
   const P = S.steady ? SYNC.steady : SYNC.tight;
-  if (Math.abs(err) > P.recue) {
+  // behind with a card coming: no jump – it plays on (nothing skipped),
+  // catches up by the rate and plays out into the card (enforce)
+  if (Math.abs(err) > Math.max(P.recue, err < 0 ? gapAfter(chan, idx) : 0)) {
     LOG(`off by ${(err * 1000).toFixed(1)} ms → re-cue`);
     arm(v, ch, idx, offUs / 1e6 + cueAhead());
     return;
