@@ -595,7 +595,10 @@ as `medium`; `--preset medium` packs the files a little tighter if time
 doesn't matter).  Sizes smaller than a copy the video already has are made
 from that copy – 360p and 180p from its 480p one – rather than from the
 original: far less to read and decode, and still checked against the
-original.  A line says which video it is starting on (`making 360p, 180p
+original.  If that copy turns out damaged (it won't read cleanly, or no
+longer matches the original), the sizes are made from the original
+instead and the damaged copy is made again with them (shown as `again:`).
+A line says which video it is starting on (`making 360p, 180p
 of … from its 480p copy …`), one more as each size is done.  One Ctrl-C
 stops a run cleanly and keeps the copies already made – to keep it going
 after you log out, run it in `tmux`, with `| tee -a web_copies.log` for a

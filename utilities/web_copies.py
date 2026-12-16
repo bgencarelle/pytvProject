@@ -275,14 +275,16 @@ def make_copies(real: str, rungs: list[str], out_dir: str, src: dict,
         os.makedirs(os.path.dirname(t), exist_ok=True)
         PARTS.add(t)
     try:
-        return _encode(base or real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps)
+        return _encode(base or real, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
+                       strict=bool(base))
     finally:
         for t in tmps.values():
             PARTS.discard(t)                # half-made: gone, and folders left empty
             _drop(out_dir, os.path.relpath(t, out_dir))
 
 
-def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict:
+def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
+            strict=False) -> dict:
     # one decode, split into one scaled picture per size
     chains = [f"[0:v:0]split={len(rungs)}" + "".join(f"[s{k}]" for k in range(len(rungs)))]
     chains += [f"[s{k}]scale=-2:'min({RUNGS[r][0]},ih)'[o{k}]" for k, r in enumerate(rungs)]
@@ -308,12 +310,14 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict:
         _, err = p.communicate()
     finally:
         RUNNING.discard(p)
-    if p.returncode or STOP.is_set() or DISK_LOW.is_set():
+    # from one of our own copies, any error at all means it is damaged (the
+    # original is used instead); an original's small flaws are let be
+    if p.returncode or (strict and err.strip()) or STOP.is_set() or DISK_LOW.is_set():
         for t in tmps.values():
             _rm(t)
         raise RuntimeError("stopped" if STOP.is_set() else
                            "stopped: the disk is nearly full" if DISK_LOW.is_set() else
-                           (err.strip()[-400:] or "ffmpeg failed"))
+                           (_ff_error(err) or "ffmpeg failed"))
     out: dict = {}
     for r, tmp in tmps.items():
         try:
@@ -334,6 +338,16 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps) -> dict:
                                                        and audio[r][-1:] == ["copy"])
                            else "re-encoded"}
     return out
+
+
+def _ff_error(err: str) -> str:
+    """ffmpeg's last few lines, whole and without its memory addresses."""
+    lines = [re.sub(r" @ 0x[0-9a-f]+", "", ln).strip() for ln in err.splitlines()]
+    seen: list[str] = []
+    for ln in lines:
+        if ln and ln not in seen:
+            seen.append(ln)
+    return "\n      ".join(ln[:200] for ln in seen[-4:])
 
 
 def check(src: dict, got: dict) -> None:
@@ -905,6 +919,14 @@ def main() -> int:
         src = probe(real)
         sizes = per_video[real]
         base = base_for(real, sizes)
+        remake = []                   # a bigger copy found broken: made again too
+        if base:
+            try:
+                check(src, probe(base[1]))
+            except Exception:         # noqa: BLE001 – not a copy to start from
+                print(f"  its {base[0]}p copy of {os.path.basename(real)} is damaged"
+                      " – making it again from the original")
+                remake, base = [str(base[0])], None
         need = estimate_bytes(src, sizes)
         with room:                    # room for this video's copies, and the reserve?
             others = max(0, sum(pending.values()) - parts())
@@ -912,14 +934,25 @@ def main() -> int:
                 full.set()
                 return None
             pending[real] = need
-        print(f"  making {', '.join(r + 'p' for r in sizes)} of {os.path.basename(real)}"
-              + (f" from its {base[0]}p copy" if base else "") + " …")
+        print(f"  making {', '.join(r + 'p' for r in sizes + remake)} of "
+              f"{os.path.basename(real)}" + (f" from its {base[0]}p copy" if base else "") + " …")
         try:
-            res = make_copies(real, sizes, out_dir, src, a.crf, a.preset, base and base[1])
+            try:
+                res = make_copies(real, sizes + remake, out_dir, src, a.crf, a.preset,
+                                  base and base[1])
+            except Exception as e:     # noqa: BLE001 – ffmpeg gave up on it
+                if not base or STOP.is_set() or DISK_LOW.is_set():
+                    raise
+                # the copy would not decode: it is made again with the rest
+                print(f"  could not read its {base[0]}p copy of {os.path.basename(real)}"
+                      f" ({str(e).splitlines()[0][:160]}) – from the original instead,"
+                      f" and its {base[0]}p copy made again")
+                res = {r: e for r in sizes}
+                remake = [str(base[0])]
             bad = [r for r, got in res.items() if isinstance(got, Exception)]
             if base and bad and not STOP.is_set() and not DISK_LOW.is_set():
-                # what didn't pass from the copy: from the original after all
-                res.update(make_copies(real, bad, out_dir, src, a.crf, a.preset))
+                # what didn't come out right from the copy: from the original after all
+                res.update(make_copies(real, bad + remake, out_dir, src, a.crf, a.preset))
             return res
         finally:
             with room:
@@ -955,16 +988,18 @@ def main() -> int:
             with lock:
                 ent = index.setdefault(real, {"src": source_key(real), "rungs": {}})
                 for rung, got in res.items():
-                    n += 1
+                    extra = rung not in per_video[real]     # a broken copy made again
+                    n += not extra
+                    tag = "  again:" if extra else f"[{n}/{len(todo)}]"
                     if isinstance(got, Exception):
                         failed += 1
-                        print(f"[{n}/{len(todo)}] {rung}p {name}: NOT made – {got}")
+                        print(f"{tag} {rung}p {name}: NOT made – {got}")
                     else:
                         ent["rungs"][rung] = got
                         if rung in ent.get("skip", []):     # left out by older versions
                             ent["skip"].remove(rung)
                         note = "" if got["audio"] == "copied" else "  (audio re-encoded)"
-                        print(f"[{n}/{len(todo)}] {rung}p {name}: {got['kbps']} kb/s{note}")
+                        print(f"{tag} {rung}p {name}: {got['kbps']} kb/s{note}")
                 save_index(movies, index)
     except KeyboardInterrupt:            # one Ctrl-C stops everything
         STOP.set()
