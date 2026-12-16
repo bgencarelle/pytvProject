@@ -5,7 +5,7 @@
 #   bash backup.sh                       # asks what to do
 #   bash backup.sh --movies /srv/films   # another library than the service's
 #   bash backup.sh --to /mnt/usb         # where backups go (and are looked for);
-#                                        # else pytv-backups beside the library
+#                                        # else pytv-backups beside the videos' folder
 #
 # What it can do:
 #
@@ -75,13 +75,6 @@ M="$(cd "$MOVIES" && pwd -P)"                 # its real path: links are resolve
 [ "$M" != / ] || die "the library can't be / itself"
 OWNER="$(stat -c %u:%g "$M")"
 
-# where backups go: --to, or pytv-backups beside the library – in the parent
-# of its folder as it is named (movies → its parent), not of where a link
-# named movies leads
-if [ -z "$OUT" ]; then
-    OUT="$(dirname -- "$(realpath -s -- "$MOVIES")")"
-    OUT="${OUT%/}/pytv-backups"
-fi
 
 VID='.*\.\(mkv\|mp4\|mov\|avi\|webm\|flv\)'                       # as channel_manager.py
 SMALL='.*\.\(srt\|vtt\|png\|jpe?g\|webp\|gif\|ttf\|otf\|ogg\|wav\|mp3\|m4a\|flac\)'
@@ -197,7 +190,16 @@ do_backup() {   # $1 = videos too
         vsize="$(size_of "$TMP/v.list")"
         free="$(df -B1 --output=avail "$OUT" | tail -1 | tr -d ' ')"
         say "  $(tr -cd '\0' < "$TMP/v.list" | wc -c) video file(s), $(human "$vsize"); free in $OUT: $(human "$free")"
-        if [ "$vsize" -gt "$free" ]; then die "not enough room in $OUT – give another place with --to DIR"; fi
+        while [ "$vsize" -gt "$free" ]; do      # too little room: somewhere else?
+            warn "not enough room in $OUT"
+            local o; o="$(ask "Where instead? (a folder, e.g. on a bigger disk; empty: stop)" "")"
+            [ -n "$o" ] || die "nothing backed up"
+            mkdir -p -- "$o" || continue
+            rmdir -- "$OUT" 2>/dev/null || true       # the one made for nothing, if empty
+            OUT="$(cd "$o" && pwd)"; own "$OUT"
+            free="$(df -B1 --output=avail "$OUT" | tail -1 | tr -d ' ')"
+            say "  free in $OUT: $(human "$free")"
+        done
         vf="$OUT/pytv-videos-$HOST-$STAMP.tar"
     fi
     say "Backing up the settings…"
@@ -375,6 +377,34 @@ do_videos() {
     touch "$M/.pytv-changed" && own "$M/.pytv-changed"
     say "Done."
 }
+
+# where backups go: --to, or pytv-backups beside the media – in the parent of
+# the folder the videos are in (where the links lead), on their disk, as
+# utilities/web_copies.py puts pytv-copies (beside those, when they are
+# there); else beside the library
+media_parent() {
+    local common="" d
+    while IFS= read -r -d '' d; do
+        if [ -n "$COPIES" ] && case "$d/" in "$COPIES"/*) true ;; *) false ;; esac; then continue; fi
+        if [ -f "$d" ]; then is_video "$d" || continue; d="$(dirname -- "$d")"; fi
+        if [ -z "$common" ]; then common="$d"; continue; fi
+        while [ "$common" != / ] && case "$d/" in "$common"/*) false ;; *) true ;; esac; do
+            common="$(dirname -- "$common")"
+        done
+    done < <(outside_targets)
+    [ -n "$common" ] || return 1
+    d="$(dirname -- "$common")"
+    # not too high up ("/", "/mnt"), and somewhere we may write
+    [ "$(tr -cd / <<< "$d" | wc -c)" -ge 2 ] && [ -w "$d" ] || return 1
+    printf '%s' "$d"
+}
+if [ -z "$OUT" ]; then
+    # copies already next to the originals (pytv-copies, on their disk): beside them
+    if [ -n "$COPIES" ] && ! inside "$COPIES" && [ "$(basename -- "$COPIES")" = pytv-copies ] && [ -w "$(dirname -- "$COPIES")" ]; then
+        OUT="$(dirname -- "$COPIES")/pytv-backups"
+    elif p="$(media_parent)"; then OUT="$p/pytv-backups"
+    else p="$(dirname -- "$(realpath -s -- "$MOVIES")")"; OUT="${p%/}/pytv-backups"; fi
+fi
 
 say "PyTV backup"
 say "  library: $M"

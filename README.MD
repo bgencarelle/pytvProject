@@ -900,11 +900,15 @@ what to do:
 
 The library is the one the `pytv-web` service plays (else
 `PYTV_MOVIES_PATH`, else `movies`); `--movies DIR` gives another.  Backups
-go to `pytv-backups` beside the library, in the parent of its folder as it
-is named – for `/home/you/pytvProject/movies`, that is
-`/home/you/pytvProject/pytv-backups`, even when `movies` is a link to
-another disk (`--to DIR` for another place, e.g. a USB disk) – and
-imports offer the newest there, or take any path.  A `.tar` is an archive
+go to `pytv-backups` beside the media: in the parent of the folder the
+channels' videos are in, on their disk – where `utilities/web_copies.py`
+puts `pytv-copies`, and beside that folder when it is there (copies in
+`/mnt/storage/pytv-copies`: backups in `/mnt/storage/pytv-backups`).  When the videos are all stored in the
+library itself, or that place is too high up (`/`, `/mnt`) or can't be
+written, they go beside the library (`/home/you/pytvProject/pytv-backups`).
+`--to DIR` gives another place, e.g. a USB disk; when there isn't room
+for the videos, it asks for one.  Imports offer the newest backups there,
+or take any path.  A `.tar` is an archive
 like a zip that keeps links as links and very large files whole; every
 Linux and Mac opens it, and Windows 10 and later or 7-Zip.  Run it as the
 user the library belongs to, or with `sudo` to put files back outside the
