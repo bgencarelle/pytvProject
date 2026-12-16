@@ -2,6 +2,7 @@ html, body {
   margin: 0; height: 100%; background: #000; overflow: hidden;
   touch-action: none; overscroll-behavior: none;   /* swipes change channel */
   -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;   /* a phone: no long-press menu, no grey flash */
   cursor: none; font-family: monospace; color: #0f0;
 }
 /* the screen: the shape set in the setup page (player.js sets --ar; no
@@ -13,6 +14,15 @@ html, body {
 #screen.shaped {
   width: min(100vw, 100vh * var(--ar)); height: min(100vh, 100vw / var(--ar));
   --h: calc(min(100vh, 100vw / var(--ar)) / 100);
+}
+/* a phone's browser bars come and go: the height really shown (dvh), so
+   the bottom of the picture – the badge, the captions – isn't under them */
+@supports (height: 100dvh) {
+  #screen { height: 100dvh; --h: 1dvh; }
+  #screen.shaped {
+    width: min(100vw, 100dvh * var(--ar)); height: min(100dvh, 100vw / var(--ar));
+    --h: calc(min(100dvh, 100vw / var(--ar)) / 100);
+  }
 }
 video, #static, .card, #start {
   position: absolute; inset: 0; width: 100%; height: 100%;

@@ -494,7 +494,7 @@ channel (the address bar follows channel changes, so a reload or a copied
 link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480` fixed picture
 quality (see *Lighter copies*), `?debug` sync diagnostics,
 `?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
-*Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
+*Audio sync*), `?steady=0` tight sync for a kiosk (see *Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
 clips they already have.
 `?remote=<name>` names the screen for remote controls (see *Remotes*).
 
@@ -786,9 +786,19 @@ built for that and measured with real audio (`utilities/audio_sync_test.py`):
   (GStreamer's default lets each machine sit anywhere within ±40 ms).
 * **Browser player:** *cue & fire* – pause on the right frame, then call
   `play()` at the exact moment the schedule reaches it, minus a learned
-  start-up delay; then trim `playbackRate` by ≤0.5 % (pitch not preserved,
-  so it's a tiny resample, not a warbly time-stretch).  Channel changes and
-  clip starts are cued in advance (during the static / pause card).
+  start-up delay; then trim `playbackRate` (pitch not preserved, so it's a
+  tiny resample, not a warbly time-stretch).  Channel changes and clip
+  starts are cued in advance (during the static / pause card).
+  * **Steady** (the default): playing comes first and it drifts into step.
+    A clip that arrives late (a slow line) starts at once, a little behind,
+    instead of seeking again; the rate is trimmed by 1 % at most while well
+    off, 0.5 % when near, in small fixed steps and at most every 2 s (each
+    change can make a phone's sound or picture skip); it seeks again only
+    when a second or more off.  Viewers on phones and slow machines get a
+    picture that doesn't stop.
+  * **Tight** (`?steady=0` in the link, for kiosks whose clocks chrony keeps
+    together): within a few ms – it seeks again past 40 ms off and trims
+    the rate every frame.  `audio_sync_test.py` measures this one.
 * **Per-device calibration:** a browser doesn't report its audio output
   latency, so each kiosk/browser has an *audio bias* (ms): `?audio_bias_ms=`
   in the URL or keys **5/6** (±1 ms, remembered by the browser).  Measure

@@ -87,12 +87,16 @@ const sysNowMs = () => performance.timeOrigin + performance.now() + (anchor ?? 0
 const wallNow = () => (sysNowMs() + S.clockOff) / 1000;
 const perfToWall = (p) => (performance.timeOrigin + p + (anchor ?? 0) + S.clockOff) / 1000;
 
-async function syncClock() {
+async function syncClock(budgetMs = Infinity) {
   // NTP-style: the server stamps its time while handling the request; take
   // the midpoint of request-sent → first-response-byte from Resource Timing
   // (excludes fetch()/JSON overhead) and keep the tightest of several tries.
+  // Tuning in, a slow line (a phone) may spend only *budgetMs* on it – at
+  // least three tries – so the picture isn't held up; the check every
+  // minute makes all ten.
   let best = null;
-  for (let i = 0; i < 10; i++) {
+  const t0 = performance.now();
+  for (let i = 0; i < 10 && (i < 3 || performance.now() - t0 < budgetMs); i++) {
     const url = `/api/time?n=${Date.now()}_${i}`;
     const j = await (await fetch(url, { cache: 'no-store' })).json();
     const e = performance.getEntriesByName(new URL(url, location.href).href).pop();
@@ -226,7 +230,13 @@ function arm(v, ch, idx, pos, retry = 0) {
     const lead = v._lead ?? S.playLead;
     const fireAt = now + d / 1e6 - lead - S.audioBias;
     const wait = fireAt - wallNow();
-    if (wait < 0.004) {                        // missed it: cue further ahead
+    // missed it: steady starts now, a little behind, and catches up by
+    // the rate (when not too far behind); tight cues further ahead
+    if (S.steady && wait < 0.004 && wait > -SYNC.steady.late && i === idx) {
+      LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, play now`);
+      return startPlay(v, id, true);
+    }
+    if (wait < 0.004) {
       if (retry < 3 && i === idx) {
         LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
         return arm(v, ch, idx, o / 1e6 + cueAhead() * (1 + retry / 2), retry + 1);
@@ -266,9 +276,10 @@ function arm(v, ch, idx, pos, retry = 0) {
   else cue();
 }
 
-function startPlay(v, id) {
+function startPlay(v, id, late = false) {
   if (v._armId !== id || !S.started) return;
   v._state = 'playing';
+  v._late = late;                 // started behind on purpose: nothing to learn from it
   v._startWall = wallNow();
   v._calib = [];
   S.errEma = null;
@@ -381,6 +392,21 @@ function frameCheck(v, mediaTime, tShow) {
  *    Device clock drift is ~0.01 %, so this has plenty of authority.
  */
 const MAX_TRIM = 0.005;
+/*
+ * Two ways to keep in step.  Steady (the browser player's way): playing
+ * matters most, and it drifts into step – it re-cues (a pause and a seek, a
+ * visible hitch on a slow device) only when a second or more off, and
+ * otherwise trims the rate, rarely (each change can make a phone's sound or
+ * picture skip) and in small fixed steps, 1 % at most while well off, 0.5 %
+ * near.  Tight (?steady=0 in the link: kiosks whose clocks chrony keeps
+ * together, the sync tests): within a few ms of the other players, with
+ * re-cues past 40 ms.
+ */
+const SYNC = {
+  tight:  { recue: 0.040, late: 0.004, dead: 0.0015, zero: 0.0005, fast: 0.02, far: MAX_TRIM, every: 0, step: 0 },
+  steady: { recue: 1.0, late: 1.0, dead: 0.015, zero: 0.005, fast: MAX_TRIM, far: 0.01, every: 2, step: 0.001 },
+};
+S.steady = new URLSearchParams(location.search).get('steady') !== '0';
 function audioCheck(v, t) {
   if (v.seeking || v.readyState < 3) return;
   const [ch, idx] = v.dataset.key.split(':').map(Number);
@@ -398,7 +424,7 @@ function audioCheck(v, t) {
       const xs = v._calib.sort((a, b) => a - b);
       const med = xs[xs.length >> 1] || 0;
       v._calib = null;
-      if (Math.abs(med) < 0.15) {                // learn start-up delay
+      if (Math.abs(med) < 0.15 && !v._late) {    // learn start-up delay
         const lead = v._lead ?? S.playLead;
         v._lead = Math.min(0.5, Math.max(0, lead - 0.6 * med));
         S.playLead = Math.min(0.5, Math.max(0, S.playLead - 0.3 * med));
@@ -408,7 +434,8 @@ function audioCheck(v, t) {
     }
     if (since < 0.9) return;
   }
-  if (Math.abs(err) > 0.040) {
+  const P = S.steady ? SYNC.steady : SYNC.tight;
+  if (Math.abs(err) > P.recue) {
     LOG(`off by ${(err * 1000).toFixed(1)} ms → re-cue`);
     arm(v, ch, idx, offUs / 1e6 + cueAhead());
     return;
@@ -417,12 +444,15 @@ function audioCheck(v, t) {
   const e = S.errEma;
   // just after a start, close any leftover start error quickly (≤2 %,
   // ~1/3 semitone for <1 s) rather than letting it echo for seconds
-  const lim = since < 3 && Math.abs(e) > 0.006 ? 0.02 : MAX_TRIM;
+  const lim = since < 3 && Math.abs(e) > 0.006 ? P.fast : Math.abs(e) > 0.1 ? P.far : MAX_TRIM;
   const gain = since < 3 ? 1.5 : 0.5;
   let rate = v.playbackRate;
-  if (Math.abs(e) > 0.0015) rate = 1 - Math.max(-lim, Math.min(lim, e * gain));
-  else if (Math.abs(e) < 0.0005) rate = 1;
-  if (Math.abs(v.playbackRate - rate) > 1e-5) v.playbackRate = rate;
+  if (Math.abs(e) > P.dead) rate = 1 - Math.max(-lim, Math.min(lim, e * gain));
+  else if (Math.abs(e) < P.zero) rate = 1;
+  if (P.step) rate = 1 + Math.round((rate - 1) / P.step) * P.step;   // a few fixed steps
+  if (Math.abs(v.playbackRate - rate) <= 1e-5 || t - (v._rateAt || 0) < P.every) return;
+  v.playbackRate = rate;
+  v._rateAt = t;
 }
 
 // ── the screen's shape (setup page → Look & fonts) ──────────────────────
@@ -689,8 +719,14 @@ function drawTitle(t) {
   const box = `background:${ti.box ? hexA(ti.box_color, ti.box_alpha) : 'transparent'};padding:0.1em 0.3em;` +
     `display:block;width:fit-content;margin:0 ${ax === 1 ? '0' : 'auto'} 0 ${ax === 0 ? '0' : 'auto'};`;
   const text = ti.text.split('{n}').join(chanLabel(S.ch)).split('{name}').join(chanName(S.ch) || chanLabel(S.ch));
-  tEl.style.cssText = box + (aT ? '' : 'display:none;');
-  uEl.style.cssText = box + `font-size:${(ti.under_size / ti.size).toFixed(4)}em;` + (aU ? '' : 'display:none;');
+  // styles and place written only when they change: each write costs a
+  // style pass and the size read after it a layout – every frame, on a
+  // slow phone that shows
+  const tCss = box + (aT ? '' : 'display:none;');
+  const uCss = box + `font-size:${(ti.under_size / ti.size).toFixed(4)}em;` + (aU ? '' : 'display:none;');
+  const shape = tCss + '|' + uCss + '|' + text + '|' + under;
+  if (tEl.dataset.css !== tCss) { tEl.style.cssText = tCss; tEl.dataset.css = tCss; }
+  if (uEl.dataset.css !== uCss) { uEl.style.cssText = uCss; uEl.dataset.css = uCss; }
   if (tEl.textContent !== text) tEl.textContent = text;
   if (uEl.textContent !== under) uEl.textContent = under;
   tEl.style.opacity = String(aT);
@@ -698,6 +734,8 @@ function drawTitle(t) {
   el.classList.add('on');
   // place it: its anchor point on the spot, kept inside the screen
   const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
+  if (el._shape === shape && el._W === W && el._H === H) return;
+  el._shape = shape; el._W = W; el._H = H;
   const w = el.offsetWidth, h = el.offsetHeight;
   el.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
   el.style.top = Math.max(0, Math.min(H - h, fy * H - ay * h)) + 'px';
@@ -737,7 +775,7 @@ function drawOverlays(t) {
       : `${S.serverChrony.synced ? 'synced' : 'NOT synced'}, offset ${S.serverChrony.offset_ms} ms,` +
         ` max error ${S.serverChrony.max_error_ms} ms`}`,
     st ? `frame error  median ${st.median.toFixed(1)} ms, p95 |${st.p95abs.toFixed(1)}| ms` : 'frame error  –',
-    `audio error  ${S.errEma === null ? '–' : (S.errEma * 1000).toFixed(1) + ' ms'}` +
+    `sync ${S.steady ? 'steady' : 'tight'}  audio error  ${S.errEma === null ? '–' : (S.errEma * 1000).toFixed(1) + ' ms'}` +
       `  rate ${active.playbackRate.toFixed(4)}`,
     `play lead ${(S.playLead * 1000).toFixed(1)} ms  audio bias ${(S.audioBias * 1000).toFixed(0)} ms (5/6)` +
       `  frame ${(S.frameDur * 1000).toFixed(1)} ms${HAS_RVFC ? '' : '  (no rVFC)'}`);
@@ -1096,6 +1134,9 @@ function guideLookVars() {
   if (gEl.dataset.vars !== vars) { gEl.style.cssText = vars; gEl.dataset.vars = vars; }
   return { L, fam };
 }
+// a small screen (a phone: a few hundred points tall) reads closer than a
+// TV: the guides' words a little bigger there, up to 30 %
+const smallBoost = (H) => Math.min(1.3, Math.max(1, 480 / H));
 // time columns: about four across what the guide shows
 const SLOTS = [60, 120, 300, 600, 900, 1200, 1800, 3600];
 // A programme guide, as on cable: the title, a box about one programme (each
@@ -1116,11 +1157,11 @@ function drawGuide(t, show) {
   gLast = t;
   gEl.dataset.mode = 'soon';
   const { L, fam } = guideLookVars();
-  const k = L.size / 100;
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
+  const k = L.size / 100 * smallBoost(H);
   const pad = H * 0.025;
-  gMinFs = Math.max(7, H * 0.02);
+  gMinFs = Math.max(H < 480 ? 9 : 7, H * 0.02);
   // the times: columns of a round length, from the one we are in
   let span = guideSpan(rows);
   const slot = SLOTS.reduce((best, x) => Math.abs(span / x - 4) < Math.abs(span / best - 4) ? x : best, SLOTS[0]);
@@ -1269,9 +1310,9 @@ function drawToday(t) {
   gEl.classList.add('on');
   if (dScroll && dScroll.el.isConnected) dScroll.el.style.transform = `translateY(${-dRollAt(t)}px)`;
   const { L, fam } = guideLookVars();
-  const k = L.size / 100;
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
+  const k = L.size / 100 * smallBoost(H);
   const pad = H * 0.025;
   // which channels are across: as many as have room, page by page
   const per = Math.max(1, Math.min(rows.length, Math.floor((W - pad * 2) * 0.86 / (H * 0.36))));
@@ -1586,7 +1627,7 @@ async function main() {
   const named = qch && !/^\d+$/.test(qch);          // ?ch=<name>: a hidden channel
   S.schedUrl = '/api/schedule' + (named ? '?hidden=' + encodeURIComponent(qch) : '');
   S.sched = await (await fetch(S.schedUrl, { cache: 'no-store' })).json();
-  await syncClock();
+  await syncClock(1200);
   setInterval(() => syncClock().catch(() => {}), 60000);
   pickQuality(qs);
   applyScreen(S.sched.screen);

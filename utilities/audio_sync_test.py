@@ -89,7 +89,7 @@ def run_browser(sink: str, a, secs: float) -> threading.Thread:
                 env=dict(os.environ, PULSE_SINK=sink))
             p = b.new_page(viewport={"width": 640, "height": 360})
             p.goto(f"http://localhost:{a.port}/player?ch={a.channel}"
-                   f"&audio_bias_ms={a.bias}")
+                   f"&audio_bias_ms={a.bias}&steady=0")
             p.wait_for_timeout(secs * 1000)
             b.close()
     t = threading.Thread(target=go, daemon=True)
