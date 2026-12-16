@@ -638,14 +638,17 @@ starts no video without room for its copies plus that, and stops encoding
 gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
-The browser player times the viewer's connection when it starts and takes
-the best version that both the line (with room to spare) and the screen
-can use: your originals for a big screen on a fast line, a 1080p copy for
-most, 720p/480p for small screens and slow lines.  Phones and tablets
-get, straight away and without the speed test, the smallest version at
-least as tall as the picture is shown on them held sideways (counted in
-the screen's points, not its device pixels): 480p on a phone, 720p on a
-tablet.  Viewers have no say;
+The browser player starts every viewer on the lightest copy (480p if you
+made one): quick to start, and kind to a phone's data.  It steps up one
+size at a time only once the line has proven it can carry more - two
+speed tests in a row (20 s after tuning in, then every 40 s), each with
+three times the bigger copy's peak rate, and no stall or slow load
+meanwhile.  A step up takes hold at the next clip, so nothing stops.  It
+climbs no higher than the screen can use: your originals for a big screen
+on a fast line, 1080p for most, and on phones and tablets the smallest
+version at least as tall as the picture is shown on them held sideways
+(counted in the screen's points, not its device pixels): 480p on a phone,
+720p on a tablet.  Viewers have no say;
 `?q=source|1080|720|480` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
 
 On a slow line (a phone) it keeps the screen alive and catches up:
@@ -660,8 +663,8 @@ On a slow line (a phone) it keeps the screen alive and catches up:
 - **It steps down to a lighter copy by itself** (when the version is
   chosen automatically): after a load that took over 4 s or two stalls in
   half a minute, the next smaller copy from then on, for the rest of the
-  visit.  A phone in *data saver* mode gets the lightest; one on a 3G/2G
-  network is held to its own speed estimate.
+  visit, and it climbs no higher again.  A phone in *data saver* mode or
+  on a 3G/2G network stays on the lightest.
 
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
 as `max_quality`) caps it for the whole site: *the best there is* (the

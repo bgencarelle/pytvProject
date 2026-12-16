@@ -830,7 +830,8 @@ function cycleQuality() {
   const cur = S.qAuto ? 'auto' : S.q;
   const next = order[(order.indexOf(cur) + 1) % order.length];
   S.qAuto = next === 'auto';
-  S.q = S.qAuto ? autoQuality() : next;
+  S.q = S.qAuto ? names[names.length - 1] : next;   // auto: from the lightest again
+  upPassed = 0;
   vids.forEach((v) => { stop(v); v.dataset.key = ''; });   // reload this clip now
   const chan = chanOf(S.ch);
   let [idx] = chan ? locate(chan, wallNow(), effRef()) : [0];
@@ -1405,71 +1406,95 @@ function tick() {
 
 // ── picture quality: lighter copies (utilities/web_copies.py) ───────────
 // Chosen automatically – viewers have no say.  ?q=source|1080|720|480 in
-// the link fixes it (for testing, or a kiosk); otherwise "auto": the best
-// version this line carries with room to spare (around a clip change two
-// clips load at once) and this screen can show.
-async function measureSpeed() {
-  const kept = Number(sessionStorage.getItem('pytv.mbps'));
-  if (kept) return kept;
+// the link fixes it (for testing, or a kiosk); otherwise "auto": every
+// viewer starts on the lightest copy (quick to start, kind to a phone's
+// data) and steps up one size at a time only once the line has proven it
+// – two speed tests in a row, each with three times the bigger copy's
+// peak rate, and no stall or slow load meanwhile – up to what the screen
+// can show.  A step up takes hold at the next clip, so nothing stops.
+const UP_ROOM = 3;                     // the line must carry 3× the bigger copy's peak
+const UP_FIRST = 20, UP_EVERY = 40;    // s: first test after tuning in, then between tests
+async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   const t0 = performance.now();
   let bytes = 0;
   try {
-    const r = await fetch('/api/speed', { cache: 'no-store' });
-    const rd = r.body.getReader();
-    for (;;) {
-      const { done, value } = await rd.read();
-      if (done) break;
-      bytes += value.length;
-      if (performance.now() - t0 > 2000) { rd.cancel(); break; }   // slow line: enough to know
+    for (let n = 0; n < 4 && performance.now() - t0 < 2500; n++) {
+      const r = await fetch('/api/speed', { cache: 'no-store' });
+      const rd = r.body.getReader();
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        bytes += value.length;
+        if (performance.now() - t0 > 2500) { rd.cancel(); break; }   // slow line: enough to know
+      }
     }
   } catch (_) { return 0; }
-  const mbps = bytes * 8 / 1e6 / Math.max(0.05, (performance.now() - t0) / 1000);
-  sessionStorage.setItem('pytv.mbps', mbps.toFixed(2));
-  return mbps;
+  return bytes * 8 / 1e6 / Math.max(0.05, (performance.now() - t0) / 1000);
 }
-// the best version this connection carries AND this screen can show: the
-// originals for a big screen on a fast line, smaller copies otherwise
-// a phone or tablet: mobile networks come and go, so the smallest copy
-// that fills its screen, from the start (no speed test)
+// a phone or tablet: no bigger than the smallest copy that fills its screen
 const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) ||
   /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
   (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);   // iPad
-function autoQuality() {
-  let list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480)
-  if (!list.length) return 'source';
-  // "save data" on the phone: the lightest; a copy that stalled this visit: no better
-  if (navigator.connection && navigator.connection.saveData) return list[list.length - 1].name;
-  // a phone or tablet: the smallest version at least as tall as the
-  // picture is shown – held sideways, 16:9, in the screen's own points
-  // (not its device pixels: on a phone those would ask for 1080p) – so a
-  // phone gets 480p and a tablet 720p; none that tall: the biggest there is.
-  // The list is already capped by the site's best picture.
+// the best version this screen can use (an index in the list, best first):
+// a phone or tablet the smallest version at least as tall as the picture
+// is shown – held sideways, 16:9, in the screen's own points (not its
+// device pixels: on a phone those would ask for 1080p) – so a phone goes
+// no higher than 480p and a tablet 720p; a computer what its screen
+// shows sharp.  No better than a copy that already proved too much this
+// visit (slowLine).  The list is already capped by the site's best picture.
+function topIndex(list) {
+  let top;
   if (MOBILE) {
     const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
     const shown = Math.min(short, long * 9 / 16);
-    const tall = list.filter((q) => (q.height || Infinity) >= shown);
-    return (tall[tall.length - 1] || list[0]).name;
+    top = 0;
+    list.forEach((q, j) => { if ((q.height || Infinity) >= shown) top = j; });
+  } else {
+    const screenPx = Math.min(screen.width, screen.height) * (devicePixelRatio || 1);
+    top = list.findIndex((q) => !q.height || q.height <= screenPx * 1.1);
+    if (top < 0) top = list.length - 1;
   }
   const cap = list.findIndex((q) => q.name === sessionStorage.getItem('pytv.qcap'));
-  if (cap > 0) list = list.slice(cap);
-  const screenPx = Math.min(screen.width, screen.height) * (devicePixelRatio || 1);
-  const fit = list.filter((q) => q.kbps * 1.6 / 1000 <= S.mbps);
-  if (!fit.length) return list[list.length - 1].name;            // slow line: lightest
-  const sharp = fit.filter((q) => !q.height || q.height <= screenPx * 1.1);
-  return (sharp[0] || fit[fit.length - 1]).name;
+  return Math.max(top, cap);
+}
+// where auto stands: the version in use if it is still on offer and
+// allowed, else the lightest
+function autoQuality() {
+  const list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480)
+  if (!list.length) return 'source';
+  const i = list.findIndex((q) => q.name === S.q);
+  return i >= topIndex(list) ? S.q : list[list.length - 1].name;
+}
+// every so often: is the line good for the next size up?
+let upPassed = 0;                      // tests in a row that were
+async function climb() {
+  setTimeout(climb, UP_EVERY * 1000);
+  const list = S.sched.qualities || [];
+  const i = list.findIndex((q) => q.name === S.q);
+  const c = navigator.connection, t = wallNow();
+  const calm = S.started && !document.hidden && wallNow() - (S.qDownAt || 0) > 120 &&
+    !S.stalls.some((x) => t - x < 60) && S.loadLag < 1.5;
+  // "save data" on the phone, a 2G/3G network: stays light
+  const thin = c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''));
+  if (!S.qAuto || thin || i <= topIndex(list) || !calm) { upPassed = 0; return; }
+  const next = list[i - 1];
+  S.mbps = await measureSpeed();
+  upPassed = S.mbps >= next.kbps * UP_ROOM / 1000 ? upPassed + 1 : 0;
+  LOG(`line ${S.mbps.toFixed(1)} Mbit/s for ${next.name} (${upPassed}/2)`);
+  if (upPassed < 2 || !S.qAuto || S.q !== list[i].name) return;
+  upPassed = 0;
+  S.q = next.name;                      // from the next clip on
+  LOG(`line proven → ${S.q}`);
 }
 const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');
 // the setup page's "best picture": the originals, or no better than a copy
 const maxIsSource = () => (S.sched.max_quality || 'source') === 'source';
-async function pickQuality(qs) {
+function pickQuality(qs) {
   const list = (S.sched.qualities || []).map((q) => q.name);
   const forced = qs.get('q');
+  setTimeout(climb, UP_FIRST * 1000);
   if (forced && (forced === 'source' && maxIsSource() || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
   S.qAuto = true;
-  S.mbps = list.length && !MOBILE ? await measureSpeed() : 0;   // a phone: 480p, no test
-  // a phone on a slow network says so: no better than its own estimate
-  const c = navigator.connection;
-  if (c && /(^|-)[23]g$/.test(c.effectiveType || '') && c.downlink > 0) S.mbps = Math.min(S.mbps, c.downlink);
   S.q = autoQuality();
 }
 
@@ -1563,7 +1588,7 @@ async function main() {
   S.sched = await (await fetch(S.schedUrl, { cache: 'no-store' })).json();
   await syncClock();
   setInterval(() => syncClock().catch(() => {}), 60000);
-  await pickQuality(qs);
+  pickQuality(qs);
   applyScreen(S.sched.screen);
 
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
