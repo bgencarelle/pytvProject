@@ -653,12 +653,15 @@ stops.
 
 The browser player starts every viewer on the lightest copy (180p if you
 made one): quick to start, and kind to a phone's data.  It steps up only
-once the line has proven it can carry more - two speed tests in a row (20 s
-after tuning in, then every 40 s), each with three times the next size's
+once the line has proven it can carry more - two speed tests in a row (10 s
+after tuning in, then every 15 s; on a line that fails them, less and less
+often, down to every 2 minutes), each with three times the next size's
 peak rate, and no stall or slow load meanwhile - and then as high as the
 slower of the two tests carries, several sizes at once on a fast line
-(180p straight to 720p, say).  A step up takes hold at the next clip, so nothing stops.  It
-climbs no higher than the screen can use: your originals for a big screen
+(180p straight to 720p, say).  On a good line that is about 25 s after
+tuning in.  A step up takes hold in the clip that is playing: the bigger
+copy is loaded alongside, a few seconds ahead, and takes over on time, so
+nothing stops (a step down comes with the next load).  It climbs no higher than the screen can use: your originals for a big screen
 on a fast line, 1080p for most, and on phones and tablets the smallest
 version at least as tall as the picture is shown on them held sideways
 (counted in the screen's points, not its device pixels): 480p on a phone,

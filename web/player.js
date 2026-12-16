@@ -335,7 +335,36 @@ function enforce(t) {
       audioCheck(active, t);
     }
   }
-  if ((chan.durations_us[idx] - offUs) / 1e6 < Math.max(6, cueAhead() + 2)) armNext(chan, idx);
+  const left = (chan.durations_us[idx] - offUs) / 1e6;
+  if (left < Math.max(6, cueAhead() + 2)) armNext(chan, idx);
+  else upgrade(chan, idx, offUs, left);
+}
+
+/** A step up in quality, in the clip that is playing: the hidden player
+ * cues this clip's bigger copy a few seconds ahead, on schedule; once it
+ * plays it takes over (the picture changes, nothing stops).  Only for a
+ * step up (a slow line waits for the next clip), with time enough left. */
+function upgrade(chan, idx, offUs, left) {
+  const url = chan.files[idx] + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
+  if (!S.upNow || S.upNow !== S.q || active._state !== 'playing' || active.dataset.url === url) {
+    if (active.dataset.url === url) S.upNow = null;     // done (or it was this already)
+    return;
+  }
+  const key = keyOf(S.ch, idx);
+  if (standby.dataset.key === key && standby._state === 'playing') {
+    if (standby.readyState < 2) return;
+    const off = standby.currentTime - active.currentTime;
+    if (Math.abs(off) > 0.25) { stop(standby); return; }  // started late: cue it again
+    standby.classList.add('on');                          // no blank frame between
+    swap();
+    S.upNow = null;
+    LOG(`picture → ${S.q} mid-clip (${(off * 1000).toFixed(0)} ms)`);
+    return;
+  }
+  const ahead = Math.max(3, cueAhead() * 2);
+  if (standby._state !== 'idle' || left < ahead + 8 || wallNow() - active._startWall < 3) return;
+  if (++S.upTries > 2) { S.upNow = null; return; }       // it won't load: the next clip, then
+  arm(standby, S.ch, idx, offUs / 1e6 + ahead);
 }
 
 /** Cue the next real clip so it starts exactly at its scheduled time. */
@@ -1421,6 +1450,7 @@ function slowLine(why) {
   const i = list.indexOf(S.q);
   if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < 15) return;
   S.q = list[i + 1];
+  S.upNow = null;                       // no bigger copy cued mid-clip
   S.qDownAt = wallNow();
   S.stalls = [];
   sessionStorage.setItem('pytv.qcap', S.q);
@@ -1452,9 +1482,12 @@ function tick() {
 // data) and steps up one size at a time only once the line has proven it
 // – two speed tests in a row, each with three times the bigger copy's
 // peak rate, and no stall or slow load meanwhile – up to what the screen
-// can show.  A step up takes hold at the next clip, so nothing stops.
+// can show.  A step up takes hold in the clip that is playing: the bigger
+// copy is cued in the hidden player a few seconds ahead and takes over
+// on time, without a stop (upgrade, in enforce).
 const UP_ROOM = 3;                     // the line must carry 3× the bigger copy's peak
-const UP_FIRST = 20, UP_EVERY = 40;    // s: first test after tuning in, then between tests
+const UP_FIRST = 10, UP_EVERY = 15;    // s: first test after tuning in, then between tests
+const UP_SLOW = 120;                   // s: a line that fails keeps being tested, less often
 async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   const t0 = performance.now();
   let bytes = 0;
@@ -1511,8 +1544,11 @@ function autoQuality() {
 // slower of the two carries – several sizes at once on a fast line (from
 // 180p straight to 720p, say), not one a minute.
 let upPassed = 0, upPrev = 0;          // tests in a row that were, the one before
+let upWait = UP_EVERY;                 // s to the next test: doubles while the line fails
 async function climb() {
-  setTimeout(climb, UP_EVERY * 1000);
+  try { await climbOnce(); } finally { setTimeout(climb, upWait * 1000); }
+}
+async function climbOnce() {
   const list = S.sched.qualities || [];
   const i = list.findIndex((q) => q.name === S.q);
   const c = navigator.connection, t = wallNow();
@@ -1524,6 +1560,8 @@ async function climb() {
   const next = list[i - 1];
   S.mbps = await measureSpeed();
   upPassed = S.mbps >= next.kbps * UP_ROOM / 1000 ? upPassed + 1 : 0;
+  // a slow line: tested less and less often (each test takes some of it)
+  upWait = upPassed ? UP_EVERY : Math.min(UP_SLOW, upWait * 2);
   LOG(`line ${S.mbps.toFixed(1)} Mbit/s for ${next.name} (${upPassed}/2)`);
   const proven = Math.min(S.mbps, upPrev);
   upPrev = S.mbps;
@@ -1531,7 +1569,8 @@ async function climb() {
   upPassed = 0;
   let j = i - 1;                        // the best the slower test carries, up to the screen's
   while (j - 1 >= topIndex(list) && list[j - 1].kbps * UP_ROOM / 1000 <= proven) j--;
-  S.q = list[j].name;                   // from the next clip on
+  S.q = list[j].name;
+  S.upNow = S.q; S.upTries = 0;         // and in the clip playing now (upgrade)
   LOG(`line proven → ${S.q}`);
 }
 const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');
