@@ -193,6 +193,7 @@ function stop(v) {
  * the device's hidden output latency (audioBias).  Seeking while playing
  * lands unpredictably (±50 ms); this lands within a few ms.
  */
+const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => { if (S.debug) console.log(...a); };
 // how far ahead to cue a mid-clip start: the learned load time and a margin
@@ -214,6 +215,16 @@ function arm(v, ch, idx, pos, retry = 0) {
   v.pause();
   v.playbackRate = 1;
   load(v, ch, idx);
+  // on screen, still loading after 3 s: the line can't carry this size –
+  // a lighter one now (enforce cues it), not after the load gives up
+  if (S.qAuto && v === active) {
+    const q = S.q;
+    setTimeout(() => {
+      if (v._armId !== id || v._state !== 'cueing' || v !== active || S.q !== q) return;
+      slowLine('slow to load');
+      if (S.q !== q) stop(v);
+    }, SLOW_LOAD * 1000);
+  }
 
   const fire = () => {
     if (v._armId !== id) return;
@@ -353,8 +364,11 @@ function upgrade(chan, idx, offUs, left) {
   const key = keyOf(S.ch, idx);
   if (standby.dataset.key === key && standby._state === 'playing') {
     if (standby.readyState < 2) return;
-    const off = standby.currentTime - active.currentTime;
-    if (Math.abs(off) > 0.25) { stop(standby); return; }  // started late: cue it again
+    // takes over if it is as close to the schedule as the one playing (a
+    // jump of a frame or two at most), or closer (a step towards it)
+    const off = standby.currentTime - active.currentTime, at = offUs / 1e6;
+    const errS = Math.abs(standby.currentTime - at), errA = Math.abs(active.currentTime - at);
+    if (Math.abs(off) > 0.25 && errS > errA) { stop(standby); return; }  // late: cue it again
     standby.classList.add('on');                          // no blank frame between
     swap();
     S.upNow = null;
@@ -897,7 +911,7 @@ function cycleQuality() {
   const cur = S.qAuto ? 'auto' : S.q;
   const next = order[(order.indexOf(cur) + 1) % order.length];
   S.qAuto = next === 'auto';
-  S.q = S.qAuto ? names[names.length - 1] : next;   // auto: from the lightest again
+  S.q = S.qAuto ? startQuality(S.sched.qualities) : next;   // auto: from the start again
   upPassed = 0;
   vids.forEach((v) => { stop(v); v.dataset.key = ''; });   // reload this clip now
   const chan = chanOf(S.ch);
@@ -1441,7 +1455,8 @@ function stalled(v) {
   const t = wallNow();
   S.stalls = S.stalls.filter((x) => t - x < 30).concat(t);
   LOG(`${v.id} stalled (${S.stalls.length} in 30 s)`);
-  if (S.stalls.length >= 2) slowLine('stalls');
+  // two in 30 s – or one soon after a step up (that step was too much)
+  if (S.stalls.length >= 2 || t - (S.qUpAt || 0) < 60) slowLine('stalls');
 }
 // the line can't keep up: a lighter copy from the next load on (auto only),
 // for the rest of this visit
@@ -1453,7 +1468,7 @@ function slowLine(why) {
   S.upNow = null;                       // no bigger copy cued mid-clip
   S.qDownAt = wallNow();
   S.stalls = [];
-  sessionStorage.setItem('pytv.qcap', S.q);
+  sessionStorage.setItem('pytv.qcap', `${S.q}@${Date.now()}`);   // for a while (topIndex)
   LOG(`${why} → ${S.q}`);
 }
 
@@ -1478,32 +1493,40 @@ function tick() {
 // ── picture quality: lighter copies (utilities/web_copies.py) ───────────
 // Chosen automatically – viewers have no say.  ?q=source|1080|720|480|360|180 in
 // the link fixes it (for testing, or a kiosk); otherwise "auto": every
-// viewer starts on the lightest copy (quick to start, kind to a phone's
-// data) and steps up one size at a time only once the line has proven it
-// – two speed tests in a row, each with three times the bigger copy's
-// peak rate, and no stall or slow load meanwhile – up to what the screen
-// can show.  A step up takes hold in the clip that is playing: the bigger
+// viewer starts on 360p (quick to start; the lightest on "save data" or
+// 2G/3G) and steps up once the line has proven it – two speed tests in a
+// row, 5 and 13 s after tuning in, each with three times the bigger
+// copy's peak rate, and no stall meanwhile – up to what the screen can
+// show.  When it struggles (two stalls in 30 s, one soon after a step up,
+// a load over 4 s) it steps down a size (slowLine).  A step up takes hold in the clip that is playing: the bigger
 // copy is cued in the hidden player a few seconds ahead and takes over
 // on time, without a stop (upgrade, in enforce).
 const UP_ROOM = 3;                     // the line must carry 3× the bigger copy's peak
-const UP_FIRST = 10, UP_EVERY = 15;    // s: first test after tuning in, then between tests
+const UP_FIRST = 5, UP_EVERY = 8;      // s: first test after tuning in, then between tests
 const UP_SLOW = 120;                   // s: a line that fails keeps being tested, less often
+const CAP_FOR = 180;                   // s: a size that proved too much is not tried again before
+const START_H = 360;                   // the picture's height at the start (auto)
+// the time counted is the data's own: from each answer's first bytes on,
+// so a long way to the server (a slow first byte) isn't taken for a slow line
 async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   const t0 = performance.now();
-  let bytes = 0;
+  let bytes = 0, busy = 0;
   try {
     for (let n = 0; n < 4 && performance.now() - t0 < 2500; n++) {
       const r = await fetch('/api/speed', { cache: 'no-store' });
       const rd = r.body.getReader();
+      let t1 = 0;
       for (;;) {
         const { done, value } = await rd.read();
         if (done) break;
+        if (!t1) { t1 = performance.now(); continue; }  // the first bytes: the clock starts
         bytes += value.length;
         if (performance.now() - t0 > 2500) { rd.cancel(); break; }   // slow line: enough to know
       }
+      if (t1) busy += performance.now() - t1;
     }
   } catch (_) { return 0; }
-  return bytes * 8 / 1e6 / Math.max(0.05, (performance.now() - t0) / 1000);
+  return bytes * 8 / 1e6 / Math.max(0.05, busy / 1000);
 }
 // a phone or tablet: no bigger than the smallest copy that fills its screen
 const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) ||
@@ -1528,16 +1551,28 @@ function topIndex(list) {
     top = list.findIndex((q) => !q.height || q.height <= screenPx * 1.1);
     if (top < 0) top = list.length - 1;
   }
-  const cap = list.findIndex((q) => q.name === sessionStorage.getItem('pytv.qcap'));
+  // a size that proved too much: no higher for 3 minutes, then tried again
+  const [cn, at] = (sessionStorage.getItem('pytv.qcap') || '').split('@');
+  const cap = Date.now() - Number(at || 0) < CAP_FOR * 1000 ? list.findIndex((q) => q.name === cn) : -1;
   return Math.max(top, cap);
 }
 // where auto stands: the version in use if it is still on offer and
-// allowed, else the lightest
+// allowed, else where it starts
 function autoQuality() {
   const list = S.sched.qualities || [];            // best first (originals, 1080, 720, 480, 360, 180)
   if (!list.length) return 'source';
   const i = list.findIndex((q) => q.name === S.q);
-  return i >= topIndex(list) ? S.q : list[list.length - 1].name;
+  return i >= topIndex(list) ? S.q : startQuality(list);
+}
+// the start: the smallest copy at least 360 high (360p, or the lightest
+// there is), no better than the screen or a size that just proved too
+// much; the lightest on "save data" or a 2G/3G network
+function startQuality(list) {
+  const c = navigator.connection;
+  if (c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''))) return list[list.length - 1].name;
+  let j = list.length - 1;
+  list.forEach((q, k) => { if ((q.height || Infinity) >= START_H) j = k; });
+  return list[Math.max(j, topIndex(list))].name;
 }
 // every so often: is the line good for a bigger size?  Two tests in a row
 // that carry the next size up prove the line; it then goes as high as the
@@ -1552,8 +1587,10 @@ async function climbOnce() {
   const list = S.sched.qualities || [];
   const i = list.findIndex((q) => q.name === S.q);
   const c = navigator.connection, t = wallNow();
-  const calm = S.started && !document.hidden && wallNow() - (S.qDownAt || 0) > 120 &&
-    !S.stalls.some((x) => t - x < 60) && S.loadLag < 1.5;
+  // calm: no stall for 30 s, a minute since a step down; a slow first load
+  // (far from the server, not a slow line) is no reason to wait
+  const calm = S.started && !document.hidden && wallNow() - (S.qDownAt || 0) > 60 &&
+    !S.stalls.some((x) => t - x < 30) && S.loadLag < 4;
   // "save data" on the phone, a 2G/3G network: stays light
   const thin = c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''));
   if (!S.qAuto || thin || i <= topIndex(list) || !calm) { upPassed = 0; return; }
@@ -1571,6 +1608,7 @@ async function climbOnce() {
   while (j - 1 >= topIndex(list) && list[j - 1].kbps * UP_ROOM / 1000 <= proven) j--;
   S.q = list[j].name;
   S.upNow = S.q; S.upTries = 0;         // and in the clip playing now (upgrade)
+  S.qUpAt = wallNow();                  // a stall soon after: back down (stalled)
   LOG(`line proven → ${S.q}`);
 }
 const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');

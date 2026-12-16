@@ -651,18 +651,21 @@ starts no video without room for its copies plus that, and stops encoding
 gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
-The browser player starts every viewer on the lightest copy (180p if you
-made one): quick to start, and kind to a phone's data.  It steps up only
-once the line has proven it can carry more - two speed tests in a row (10 s
-after tuning in, then every 15 s; on a line that fails them, less and less
-often, down to every 2 minutes), each with three times the next size's
-peak rate, and no stall or slow load meanwhile - and then as high as the
-slower of the two tests carries, several sizes at once on a fast line
-(180p straight to 720p, say).  On a good line that is about 25 s after
-tuning in.  A step up takes hold in the clip that is playing: the bigger
-copy is loaded alongside, a few seconds ahead, and takes over on time, so
-nothing stops (a step down comes with the next load).  It climbs no higher than the screen can use: your originals for a big screen
-on a fast line, 1080p for most, and on phones and tablets the smallest
+The browser player starts every viewer on 360p (the smallest copy at
+least 360 high; the lightest if there is none): quick to start, and still
+a picture worth watching.  It steps up once the line has proven it can
+carry more - two speed tests in a row (5 s after tuning in, then every
+8 s; on a line that fails them, less and less often, down to every 2
+minutes), each with three times the next size's peak rate, and no stall
+for 30 s - and then as high as the slower of the two tests carries,
+several sizes at once on a fast line (360p straight to 1080p, say).  On a
+good line that is about 13 s after tuning in.  A test times the data
+itself, from its first bytes on, so a server far away (a slow first byte)
+isn't taken for a slow line.  A step up takes hold in the clip that is
+playing: the bigger copy is loaded alongside, a few seconds ahead, and
+takes over on time, so nothing stops (a step down comes with the next
+load).  It climbs no higher than the screen can use: your originals for a
+big screen on a fast line, 1080p for most, and on phones and tablets the smallest
 version at least as tall as the picture is shown on them held sideways
 (counted in the screen's points, not its device pixels): 480p on a phone,
 720p on a tablet.  Viewers have no say;
@@ -678,9 +681,11 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   and while the screen waits for a video – a slow load, the line running
   dry – a pulsing *tuning* sign shows, so it never just looks dead.
 - **It steps down to a lighter copy by itself** (when the version is
-  chosen automatically): after a load that took over 4 s or two stalls in
-  half a minute, the next smaller copy from then on, for the rest of the
-  visit, and it climbs no higher again.  A phone in *data saver* mode or
+  chosen automatically): when the picture on screen is still loading
+  after 3 s (at once, not after the load), after a load that took over
+  4 s, two stalls in half a minute, or one stall within a minute of a
+  step up - the next smaller copy from then on.  It tries that size
+  again after 3 minutes at the earliest.  A phone in *data saver* mode or
   on a 3G/2G network stays on the lightest.
 
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
