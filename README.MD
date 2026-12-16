@@ -677,9 +677,13 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   kept in the browser) and, when tuning in or changing channel mid-clip,
   cues that far ahead in the schedule – so the clip starts in time at the
   right moment instead of seeking again and again and falling behind.
-- **The static runs on until the new channel is playing** (up to 20 s),
-  and while the screen waits for a video – a slow load, the line running
-  dry – a pulsing *tuning* sign shows, so it never just looks dead.
+- **The static runs on until the new channel is playing** (up to 8 s
+  past its burst; then the channel shows with the *tuning* sign), and
+  while the screen waits for a video – a slow load, the line running
+  dry – a pulsing *tuning* sign shows, so it never just looks dead.  The
+  channel buttons work all the while (during the static they go on from
+  the channel it is tuning to), and a load that fails or has no answer
+  after 10 s (or three times the usual load time) is started again.
 - **It steps down to a lighter copy by itself** (when the version is
   chosen automatically): when the picture on screen is still loading
   after 3 s (at once, not after the load), after a load that took over

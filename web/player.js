@@ -193,6 +193,8 @@ function stop(v) {
  * the device's hidden output latency (audioBias).  Seeking while playing
  * lands unpredictably (±50 ms); this lands within a few ms.
  */
+const STATIC_MAX = 8;     // s: the static waits this long past its burst, then the tuning sign
+const STUCK = 10;         // s: a load with no answer by then is dropped and made again
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => { if (S.debug) console.log(...a); };
@@ -215,6 +217,16 @@ function arm(v, ch, idx, pos, retry = 0) {
   v.pause();
   v.playbackRate = 1;
   load(v, ch, idx);
+  // a load that fails or never answers: dropped and made afresh, not
+  // waited on for ever (enforce cues it again)
+  const stuck = (why) => {
+    if (v._armId !== id || v._state !== 'cueing') return;
+    LOG(`${v.id} ${why} → load again`);
+    stop(v);
+    v.dataset.url = '';                  // the next load sets src again: a new request
+  };
+  setTimeout(() => stuck('no answer'), Math.max(STUCK, S.loadLag * 3) * 1000);
+  v.onerror = () => setTimeout(() => stuck('load failed'), 1000);
   // on screen, still loading after 3 s: the line can't carry this size –
   // a lighter one now (enforce cues it), not after the load gives up
   if (S.qAuto && v === active) {
@@ -853,10 +865,11 @@ function drawOverlays(t) {
 function act(a) {
   switch (a.type) {
     case 'switch_channel': {
-      if (S.phase !== 'normal') return;
+      // during the static too: on from the channel it is tuning to (a slow
+      // load never holds the buttons up)
       const l = chanList();
       let dest = a.to;
-      const i = l.indexOf(S.ch);
+      const i = l.indexOf(S.phase === 'static' ? S.nextCh : S.ch);
       if (dest === 'next') dest = l[(i + 1) % l.length];
       else if (dest === 'prev') dest = l[(i - 1 + l.length) % l.length];
       if (chanOf(dest)) beginStatic(Number(dest));
@@ -1504,7 +1517,7 @@ function tick() {
     // Like the local player, keep the static up until the destination is
     // actually playing on schedule (or it's a pause card / takes too long).
     const ready = standby._state === 'playing' || standby._state === 'idle';
-    if (t >= S.staticEnd && (ready || t > S.staticEnd + 20)) finishStatic();
+    if (t >= S.staticEnd && (ready || t > S.staticEnd + STATIC_MAX)) finishStatic();
   }
   if (S.phase === 'normal') enforce(t);
   drawGuide(t, S.phase === 'normal' && !!chanOf(S.ch)?.guide);
