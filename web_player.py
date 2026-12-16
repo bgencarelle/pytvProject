@@ -222,6 +222,7 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "durations_us": chan.durations_us,
         "start_us": chan.start_us,
         "total_us": chan.total_us,
+        "shift_us": chan.shift_us,        # runs this far ahead of the clock
         "up_next": chan.up_next,
         "subs": subs,                     # cue URL per file (None: no captions)
         "caption_font": (f"/fonts/{urllib.parse.quote(os.path.basename(chan.caption_font))}"

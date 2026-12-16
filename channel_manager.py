@@ -53,6 +53,9 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #                             title (see normalize_meta)
 #   {"transition": {...}}     its own change-over (see TRANSITION_DEFAULT);
 #                             without it, the site's (movies/pytv.json)
+#   {"shift": 21600}          runs this many seconds ahead of the clock
+#                             (negative: behind) – a copy of a channel
+#                             6 hours ahead of it, say (see normalize_shift)
 SETTINGS_FILE = "channel.json"
 # the channel badge: what both players show on a channel change (and,
 # with "always", the whole time); these defaults are the classic green box
@@ -189,6 +192,19 @@ def video_key(fp: str) -> str:
     """A video's name in a channel's metadata: its own file name (the
     original's, not a link's), the same wherever its folder is linked from."""
     return os.path.basename(os.path.realpath(fp))
+
+
+# a channel's time shift: up to 30 days ahead or behind, whole seconds
+SHIFT_MAX = 30 * 86400
+
+
+def normalize_shift(v) -> int:
+    """channel.json "shift" → whole seconds in ±SHIFT_MAX (0: none)."""
+    try:
+        v = round(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(-SHIFT_MAX, min(SHIFT_MAX, v))
 
 
 def normalize_meta(d) -> dict:
@@ -468,6 +484,7 @@ class Channel:
     listing:      List[str]     = field(default_factory=list)  # per file: its words in the guide
     meta:         dict          = field(default_factory=dict)  # its metadata block (normalize_meta)
     transition:   Optional[dict] = None     # its own change-over, else the site's
+    shift_us:     int           = 0         # runs this far ahead of the clock (µs)
 
     dir:          Optional[str] = None      # the channel folder
 
@@ -596,6 +613,7 @@ class ChannelManager:
             chan.name = st["name"].strip()[:40]
         if isinstance(st.get("transition"), dict):
             chan.transition = normalize_transition(st["transition"])
+        chan.shift_us = normalize_shift(st.get("shift")) * TICK_HZ
         chan.meta = normalize_meta(st.get("meta"))
         table = meta_table(getattr(self, "file_text", None) or {}, chan.meta)
         chan.under = [under_text(chan.title["under"], fp, table, chan.meta["videos"])
@@ -670,7 +688,10 @@ class ChannelManager:
         THE scheduling rule – pure, no side effects.
 
         Returns (index into chan.files, µs offset inside that entry) for
-        wall-clock *now* (epoch seconds) and reference *ref*.  The browser
+        wall-clock *now* (epoch seconds) and reference *ref*, plus the
+        channel's own time shift (whole µs, so both players add it exactly
+        the same way: a channel 6 h ahead plays now what its source plays
+        6 h from now).  The browser
         player (web/player.js, ``locate``) implements exactly this, and
         utilities/test_schedule_conformance.py checks they agree.
         Returns (-1, 0) for an unknown/empty channel.
@@ -678,7 +699,7 @@ class ChannelManager:
         chan = self.channels.get(ch)
         if not chan or not chan.total_us:
             return -1, 0
-        rel_us = int((now - ref) * TICK_HZ) % chan.total_us
+        rel_us = (int((now - ref) * TICK_HZ) + chan.shift_us) % chan.total_us
         idx    = max(0, bisect.bisect_right(chan.start_us, rel_us) - 1)
         return idx, rel_us - chan.start_us[idx]
 

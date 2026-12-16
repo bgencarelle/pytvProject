@@ -92,7 +92,7 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              CHANGED_STAMP, LOADED_STAMP, HIDDEN_DIR, HIDDEN_RE,
                              code_changed, code_files,
                              SETTINGS_FILE, CARD_RE, GLOBAL_SETTINGS,
-                             TRANSITION_DEFAULT, normalize_transition,
+                             TRANSITION_DEFAULT, normalize_transition, normalize_shift,
                              TITLE_DEFAULT, TITLE_POS, normalize_title, normalize_caption_style,
                              normalize_screen, file_words, normalize_file_text,
                              FILE_TEXT_HELP, normalize_guide, GUIDE_SPANS,
@@ -606,7 +606,7 @@ def _settings(lib: Library, d: str) -> dict:
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
             "badge": badge, "title": title, "name": name, "transition": trans,
-            "meta": normalize_meta(st.get("meta"))}
+            "meta": normalize_meta(st.get("meta")), "shift": normalize_shift(st.get("shift"))}
 
 
 def _font_choice(lib: Library, font) -> str | None:
@@ -693,8 +693,10 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
     meta = normalize_meta(st.get("meta"))
     meta = {k: v for k, v in meta.items() if v}          # only what it has
+    shift = normalize_shift(st.get("shift"))
     sf = os.path.join(d, SETTINGS_FILE)
-    if up_next and not name and not cap and not badge and not title and not chname and not trans and not meta:
+    if (up_next and not name and not cap and not badge and not title and not chname
+            and not trans and not meta and not shift):
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -713,6 +715,8 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["transition"] = trans
     if meta:
         data["meta"] = meta
+    if shift:
+        data["shift"] = shift
     with open(sf, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
 
@@ -1060,7 +1064,8 @@ def apply(lib: Library, plan: dict) -> list[str]:
                "renames": {"<old hidden name>": "<new>"},
                "renumber": {"<old n>": <new n>},
                "settings": {"<n>" | "~<name>": {"up_next": bool,
-                            "card": None | {"keep": 1} | {"root", "rel"}}}}
+                            "card": None | {"keep": 1} | {"root", "rel"},
+                            "shift": seconds ahead (negative: behind), …}}}
     entries = [{"keep": name} | {"root": i, "rel": path[, "name": n]}, …]
 
     "name" sets the link's file name (it decides the order in the channel);

@@ -7,7 +7,7 @@ through the same GStreamer sink.  Input is dispatched by events.py.
 """
 from __future__ import annotations
 
-import bisect, json, os, random, sys, time
+import json, os, random, sys, time
 from typing import Optional
 
 import gi  # silence version warning
@@ -47,8 +47,7 @@ def _pause_card_key(ch_mgr: ChannelManager, ch: int, ref_time: float):
     chan = ch_mgr.channels.get(ch)
     if not chan or not chan.total_us:
         return (ch, -1)
-    rel_us = int((time.time() - ref_time) * 1_000_000) % chan.total_us
-    return (ch, bisect.bisect_right(chan.start_us, rel_us) - 1)
+    return (ch, ch_mgr.locate(ch, time.time(), ref_time)[0])   # the one rule (time shift too)
 
 
 def _card_image(fp: str, w: int, h: int):
@@ -91,8 +90,7 @@ def _draw_pause_card(display: Display,
     if not chan.up_next:
         return
 
-    rel_us = int((time.time() - ref_time) * 1_000_000) % chan.total_us
-    idx    = bisect.bisect_right(chan.start_us, rel_us) - 1
+    idx    = ch_mgr.locate(ch, time.time(), ref_time)[0]   # the one rule (time shift too)
     files  = chan.files
     n      = len(files)
 

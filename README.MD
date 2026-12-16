@@ -186,6 +186,19 @@ to change channels.  It closes itself after 30 idle minutes too.
   `card.<ext>` link in the channel folder.
 * **Channel name** (per channel): shown in the channel buttons, in the
   player's info (`i`) and wherever its badge says `{name}`.
+* **Time shift** (per channel, on the Channels tab next to its name):
+  hours and minutes **ahead** of the clock or **behind** it, up to 30 days
+  (`"shift"` in seconds in its `channel.json`).  A channel 6 h ahead shows
+  now what it would show in 6 hours; every player – both kinds, and the
+  guide's row for it – adds the same shift, so they still agree to the
+  frame.  Its button shows ⏱ and the shift; the player's info (`i`) shows
+  it too.
+* **Clone…** (Channels tab): a new channel – a number, or a name for a
+  hidden one – with the same videos (links to the same files, with the
+  same names, so the same order and timeline) and the same looks,
+  running a given time ahead of or behind the original, e.g. a second
+  channel 6 hours ahead of it.  Press **Save** to make it.  Entries that
+  are missing or outside the library are left out (it says how many).
 * **Channel badge** (per channel, with a live preview): the words shown
   when someone tunes in – `CH {n}` by default, `{n}` being the channel
   number and `{name}` its name, so e.g. `CH {n} · {name}` – and its font (the same list as

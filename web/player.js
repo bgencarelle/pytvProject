@@ -119,11 +119,12 @@ async function syncClock() {
 }
 
 // ── THE scheduling rule – port of ChannelManager.locate() ───────────────
-//   rel_us = int((now - ref) * TICK_HZ) % total_us
+//   rel_us = (int((now - ref) * TICK_HZ) + shift_us) % total_us
 //   idx    = max(0, bisect_right(start_us, rel_us) - 1)
 //   return idx, rel_us - start_us[idx]
 function locate(chan, now, ref) {
-  let rel = Math.trunc((now - ref) * 1000000) % chan.total_us;
+  // whole µs: exact in a double (the shift is at most 30 days)
+  let rel = (Math.trunc((now - ref) * 1000000) + (chan.shift_us || 0)) % chan.total_us;
   if (rel < 0) rel += chan.total_us;          // Python's % is never negative
   const st = chan.start_us;
   let lo = 0, hi = st.length;                 // bisect_right
@@ -639,7 +640,8 @@ function drawOverlays(t) {
                  `  load ${S.loadLag.toFixed(2)} s`];                             // cue → ready, learned
   if (chan) {
     const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
-    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}`,
+    const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
+    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}` + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : ''),
       `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
       `Next       ${chan.names[nextReal(chan, idx, +1)]}`);
   }

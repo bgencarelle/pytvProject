@@ -261,7 +261,7 @@ function loadState(st) {
     badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
     title: { ...(cs.title || TITLE_DEFAULT), font: cs.title && cs.title.font ? { folder: cs.title.font } : null },
     name: cs.name || '', transition: cs.transition ? { ...cs.transition } : null,
-    meta: JSON.parse(JSON.stringify(cs.meta || { names: {}, markers: {}, videos: {} })) };
+    meta: JSON.parse(JSON.stringify(cs.meta || { names: {}, markers: {}, videos: {} })), shift: cs.shift || 0 };
   for (const [ch, items] of Object.entries(st.channels)) {
     S.plan[ch] = items.map(i => ({ ...i, keep: true }));
     S.orig[ch] = ch;                     // its number on disk (renumbering moves the folder)
@@ -1391,7 +1391,7 @@ function renderChanChips() {
                    textContent: (S.picked.has(k) ? '☑ ' : '☐ ') + label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + ` (${S.plan[k].length})`,
                    onclick: () => { S.picked.has(k) ? S.picked.delete(k) : S.picked.add(k); renderChanChips(); } }) :
     el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''),
-                   textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + ` (${S.plan[k].length})`,
+                   textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + (settingsOf(k).shift ? ' ⏱' + shiftText(settingsOf(k).shift) : '') + ` (${S.plan[k].length})`,
                    title: isHidden(k) ? 'Hidden: not in channel up/down; open with /player?ch=' + hname(k) : '',
                    onclick: () => { S.ch = k; render(); } })));
 }
@@ -1413,10 +1413,13 @@ function renderChannels() {
   bar.push(el('label', { title: 'Shown as {name} in its badge and in the player\'s info (i)' }, ' name ',
     el('input', { value: st.name || '', maxLength: 40, placeholder: isHidden(S.ch) ? hname(S.ch) : 'e.g. Questions', style: 'width:10em',
                   oninput: e => { st.name = e.target.value; markDirty(); drawPreview(); renderChanChips(); } })));
-  $('chbar').replaceChildren(...bar,
+  bar.push(shiftEditor(st));
+  fill($('chbar'), ...bar,
     el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
+    el('button', { textContent: 'Clone…', title: 'A new channel with the same videos and looks, running ahead of or behind this one', onclick: () => { S.cloning = S.cloning === S.ch ? null : S.ch; renderChannels(); } }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
-    el('button', { textContent: 'its looks →', title: 'Presets, pause cards, captions, badge, title, names and phrases, channel change', onclick: () => showTab('chlook') }));
+    el('button', { textContent: 'its looks →', title: 'Presets, pause cards, captions, badge, title, names and phrases, channel change', onclick: () => showTab('chlook') }),
+    S.cloning === S.ch ? cloneForm(S.ch) : null);
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }),
     e.dir ? el('span', { className: 'tag', textContent: e.count !== undefined ? `${e.count} videos` : 'folder', title: 'Plays every video in this folder, sub-folders too, in natural order' }) : null,
@@ -1519,6 +1522,71 @@ async function addFolder(rel) {
     for (const v of L.videos) n += addFile({ name: v.name, real: v.real, subs: v.subs, src: { root: S.root, rel: rel + '/' + v.name } });
     status(`Added ${n} video(s) from ${rel} to channel ${label(S.ch)}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
   } catch (e) { status('⚠ ' + e.message); }
+}
+// ── a channel's time shift, and copies of a channel running ahead/behind ──
+const SHIFT_MAX = 30 * 86400;           // channel_manager.py SHIFT_MAX
+function shiftText(sec) {
+  if (!sec) return '';
+  const a = Math.abs(sec), h = Math.floor(a / 3600), m = Math.round(a % 3600 / 60);
+  return (sec > 0 ? '+' : '−') + (h ? `${h} h` : '') + (h && m ? ' ' : '') + (m ? `${m} min` : '') + (!h && !m ? `${a} s` : '');
+}
+// hours, minutes, ahead or behind – into whole seconds
+function shiftInputs(sec, put) {
+  const a = Math.abs(sec || 0);
+  const h = el('input', { type: 'number', min: 0, max: SHIFT_MAX / 3600, value: Math.floor(a / 3600), style: 'width:4em' });
+  const m = el('input', { type: 'number', min: 0, max: 59, value: Math.round(a % 3600 / 60), style: 'width:3.5em' });
+  const dir = el('select', {}, el('option', { value: '1', textContent: 'ahead', selected: !(sec < 0) }),
+                               el('option', { value: '-1', textContent: 'behind', selected: sec < 0 }));
+  const read = () => {
+    const v = Number(dir.value) * (Math.max(0, Number(h.value) || 0) * 3600 + Math.max(0, Math.min(59, Number(m.value) || 0)) * 60);
+    put(Math.max(-SHIFT_MAX, Math.min(SHIFT_MAX, v)));
+  };
+  for (const x of [h, m, dir]) x.addEventListener('input', read);
+  return [h, ' h ', m, ' min ', dir];
+}
+function shiftEditor(st) {
+  const note = el('span', { className: 'muted' });
+  const say = () => { note.textContent = st.shift ? ` – it shows now what it would show ${shiftText(st.shift).replace('+', 'in ').replace('−', '')}${st.shift < 0 ? ' ago' : ''}` : ''; };
+  say();
+  return el('label', { title: 'Runs ahead of (or behind) the clock: a copy of a channel 6 h ahead shows now what the original shows in 6 hours. Every player agrees, to the frame.' },
+    ' time shift ', ...shiftInputs(st.shift, v => { st.shift = v; markDirty(); say(); renderChanChips(); }), note);
+}
+// a new channel: the same videos (same names, so the same order and the
+// same timeline) and looks, its time shift that much past this one's
+function cloneForm(src) {
+  const nums = keys().filter(k => !isHidden(k)).map(Number);
+  const to = el('input', { value: String(nums.length ? Math.max(...nums) + 1 : 1), style: 'width:7em', title: 'A number, or a name for a hidden channel' });
+  let delta = 6 * 3600;
+  const msg = el('span', { className: 'muted' });
+  const make = () => {
+    const v = to.value.trim();
+    let key;
+    if (/^\d+$/.test(v)) {
+      const n = parseInt(v, 10);
+      if (n > 999) return void (msg.textContent = '⚠ channel numbers go from 0 to 999');
+      if (String(n) in S.plan) return void (msg.textContent = `⚠ channel ${n} is taken`);
+      key = String(n);
+    } else {
+      if (!NAME_RE.test(v)) return void (msg.textContent = '⚠ a number, or a name: letters, digits, - and _ (up to 40)');
+      if (hiddenTaken(v)) return void (msg.textContent = `⚠ there is already a hidden channel “${v}”`);
+      key = '~' + v;
+    }
+    const can = S.plan[src].filter(e => e.src && e.kind !== 'broken');
+    S.plan[key] = can.map(e => ({ ...e, src: { ...e.src }, kind: e.kind === 'copies' ? 'copies' : 'link', keep: false, rename: true }));
+    const s0 = settingsOf(src), st = clone(s0);
+    st.card = s0.card && s0.card.src ? { ...clone(s0.card), keep: false } : null;
+    st.shift = Math.max(-SHIFT_MAX, Math.min(SHIFT_MAX, (s0.shift || 0) + delta));
+    S.settings[key] = st;
+    const left = S.plan[src].length - can.length;
+    S.cloning = null; S.ch = key; markDirty(); render();
+    status(`Channel ${label(key)} is a copy of channel ${label(src)}` + (delta ? `, ${shiftText(delta).replace('+', '').replace('−', '')} ${delta > 0 ? 'ahead' : 'behind'}` : '') +
+      (left ? ` – ${left} entr${left > 1 ? 'ies' : 'y'} left out (missing, or outside the library)` : '') + '. Press Save to make it.');
+  };
+  return el('div', { className: 'clone', style: 'flex-basis:100%;display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-top:.4rem;padding:.4rem .6rem;border:1px solid #9bd;border-radius:.3rem;background:#f3f9ff' },
+    el('strong', { textContent: `Copy channel ${label(src)}` }), ' – its videos and looks – to channel ', to, ', running ',
+    ...shiftInputs(delta, v => { delta = v; }), ' of it ',
+    el('button', { textContent: 'Make the copy', onclick: make }),
+    el('button', { textContent: 'cancel', onclick: () => { S.cloning = null; renderChannels(); } }), msg);
 }
 function removeChannel() {
   const real = S.plan[S.ch].filter(e => e.kind === 'file').length;
@@ -1732,7 +1800,7 @@ function planBody() {
     const st = settingsOf(k);
     settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
                     captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
-                    badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition, meta: st.meta };
+                    badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition, meta: st.meta, shift: st.shift || 0 };
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);

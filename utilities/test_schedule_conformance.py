@@ -6,7 +6,8 @@ scheduling rule as the local player.
 Runs ChannelManager.locate() (Python) and locate() from web/player.js
 (Node) on the same inputs and requires identical (index, µs offset)
 results: random times over decades, times exactly on / around every clip
-boundary, negative and sub-µs time offsets, and the real playlists in a
+boundary, negative and sub-µs time offsets, channels shifted ahead and
+behind, and the real playlists in a
 movies folder if given.
 
     python3 utilities/test_schedule_conformance.py [movies_dir]
@@ -25,7 +26,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from channel_manager import Channel, ChannelManager  # noqa: E402
+from channel_manager import SHIFT_MAX, Channel, ChannelManager  # noqa: E402
 import config  # noqa: E402
 
 
@@ -38,6 +39,9 @@ def synthetic_channels(rng: random.Random) -> dict[int, Channel]:
         for d in durs[:-1]:
             start.append(start[-1] + d)
         chans[ch] = Channel([f"f{i}" for i in range(n)], durs, start, start[-1] + durs[-1])
+        # a time shift on most: none, hours ahead or behind, the most there is
+        chans[ch].shift_us = rng.choice([0, 6 * 3600, -2 * 3600, rng.randint(-SHIFT_MAX, SHIFT_MAX),
+                                         SHIFT_MAX, -SHIFT_MAX]) * 1_000_000
     return chans
 
 
@@ -58,7 +62,7 @@ def main() -> int:
                           + rng.choice([0.0, 0.001, -0.1, rng.uniform(-5, 5)])))
         for ref in refs[:2]:                          # on/around boundaries
             for s in c.start_us + [c.total_us]:
-                base = ref + 1_765_000_000 // (c.total_us or 1) * c.total_us / 1e6 + s / 1e6
+                base = ref + 1_765_000_000 // (c.total_us or 1) * c.total_us / 1e6 + (s - c.shift_us) / 1e6
                 for eps in (0.0, 1e-6, -1e-6, 5e-7, -5e-7, 1e-3, -1e-3):
                     cases.append((ch, base + eps, ref))
 
@@ -69,7 +73,7 @@ def main() -> int:
     if not m:
         print("could not find locate() in web/player.js")
         return 2
-    chans = {str(ch): {"start_us": c.start_us, "total_us": c.total_us}
+    chans = {str(ch): {"start_us": c.start_us, "total_us": c.total_us, "shift_us": c.shift_us}
              for ch, c in mgr.channels.items()}
     script = m.group(0) + """
 const inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));
