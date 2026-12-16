@@ -23,11 +23,18 @@ A whole folder can be added too ("+ folder"): it is linked as a folder and
 plays every video in it, sub-folders included.  Order within a channel is
 natural ("Marker 2" before "Marker 10"), at every folder level.
 
-Per channel the page also sets whether pause cards show "Just played /
-Coming up next", and a card image shown during the pause (stored as
-channel.json plus a card.<ext> link in the channel folder).  The pause
-stays 3 s, so the schedule – and sync – is unchanged.  The static between
+Cards between videos (cards.py): the "Cards" tab makes card templates for
+the whole site – length, fades, background, a sound from movies/sounds and
+words such as {next_person} – and each channel picks which template shows
+between its videos, at the end of a sub-folder, when the person or the
+question changes, or after every Nth video (channel.json "cards"), plus a
+card image (a card.<ext> link in the channel folder).  The static between
 channels in the local player is movies/static_video.mp4.
+
+A cloned channel can keep following its source ("Inherit updated
+settings"): its folder holds only channel.json {"follow": "1", "shift": …}
+and it plays the source's videos and looks, ahead or behind by its shift,
+whatever is changed in the source later.
 
 Captions: a video's .srt (same name, next to it or in a "subs" folder) is
 shown as captions in both players.  "Captions on at start" (site-wide,
@@ -99,6 +106,7 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              normalize_meta, meta_table, video_key)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
+import cards                                        # noqa: E402
 from ordering import (channel_videos, copies, copy_srt, natural_key,  # noqa: E402
                       natural_sorted)
 
@@ -111,6 +119,9 @@ TOKEN_FILE = os.path.join(HERE, ".setup-token")      # --stay: the link stays th
 # out the picture versions (web_player.py is_tester; gone when this stops)
 RUN_FILE = os.path.join(HERE, ".setup-run")
 MAX_FONT = 32 << 20
+MAX_SOUND = 16 << 20
+# a channel another follows: "7" (numbered) or "~haru" (hidden)
+_FOLLOW_RE = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 # what a font file starts with: TrueType, OpenType (CFF), Apple TrueType
 FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
 MAX_CHANNEL = 999
@@ -257,6 +268,39 @@ class Library:
             raise ValueError("no such font in movies/fonts")
         os.remove(fp)
 
+    @property
+    def sounds_dir(self) -> str:
+        return os.path.join(self.movies, cards.CARD_SOUND_DIR)
+
+    def sound_file(self, name: str) -> str:
+        fp = os.path.join(self.sounds_dir, os.path.basename(name or ""))
+        if not (cards.SOUND_RE.search(fp) and os.path.isfile(fp)):
+            raise ValueError("no such sound in movies/sounds")
+        return fp
+
+    def add_sound(self, name: str, data: bytes) -> str:
+        """A sound uploaded in the page → movies/sounds; its file name there."""
+        base, ext = os.path.splitext(os.path.basename(name or ""))
+        base = re.sub(r"[^A-Za-z0-9 ._()+-]+", "_", base).strip(" ._") or "sound"
+        if not cards.SOUND_RE.search(ext) or len(data) < 16:
+            raise ValueError("not a sound file (.mp3 .m4a .ogg .opus .wav .flac)")
+        os.makedirs(self.sounds_dir, exist_ok=True)
+        ext, n, fname = ext.lower(), 2, base[:80] + ext.lower()
+        while True:
+            dest = os.path.join(self.sounds_dir, fname)
+            if not os.path.exists(dest):
+                with open(dest + ".part", "wb") as f:
+                    f.write(data)
+                os.replace(dest + ".part", dest)
+                return fname
+            with open(dest, "rb") as f:
+                if f.read() == data:
+                    return fname
+            fname, n = f"{base[:80]}-{n}{ext}", n + 1
+
+    def remove_sound(self, name: str) -> None:
+        os.remove(self.sound_file(name))
+
     def hidden_dirs(self) -> dict[str, str]:
         d = os.path.join(self.movies, HIDDEN_DIR)
         if not os.path.isdir(d):
@@ -352,8 +396,9 @@ def state(lib: Library) -> dict:
         "roots": [{"id": i, "path": r, "label": lib.labels[i]}
                   for i, r in enumerate(lib.roots)],
         # empty chan_NN folders (bootstrap.sh makes 57) are not channels
+        # (a channel that follows another has no videos of its own)
         "channels": {str(ch): items for ch, d in sorted(lib.chan_dirs().items())
-                     if (items := _items(lib, d))},
+                     if (items := _items(lib, d)) or _follows(d)},
         "hidden": {name: _items(lib, d)
                    for name, d in sorted(lib.hidden_dirs().items())},
         "site": (site := _site(lib)),
@@ -361,6 +406,15 @@ def state(lib: Library) -> dict:
         "renders": renders(lib),          # copies there are, for "best picture"
         "transition_default": TRANSITION_DEFAULT,
         "title_default": TITLE_DEFAULT, "title_pos": TITLE_POS,
+        "card_templates": _card_templates(site),   # the cards between videos
+        "card_builtin": [cards.normalize_template(t, TITLE_POS) for t in cards.BUILTIN],
+        "card_words": cards.CARD_WORDS,
+        "card_text_default": cards.TEXT_DEFAULT, "card_default": cards.TEMPLATE_DEFAULT,
+        "card_rules_default": cards.RULES_DEFAULT,
+        "sounds": cards.sounds(lib.movies),
+        "words_font": {"name": captions.WORDS_FONT_NAME,
+                       "found": bool(captions.words_font(lib.movies)),
+                       "color": captions.WORDS_COLOR, "outline": captions.WORDS_OUTLINE},
         "stay": lib.stay,
         "player_port": int(getattr(config, "WEB_PORT", 8080)),
         "copies_only": sum(1 for r in copies(lib.movies).gone if lib.allowed(r)),
@@ -396,6 +450,31 @@ def renders(lib: Library) -> dict:
             "with_copies": len(cp.entry), "originals_gone": len(cp.gone)}
 
 
+def _follows(d: str) -> str:
+    """The channel folder *d* follows ("" = none)."""
+    try:
+        with open(os.path.join(d, SETTINGS_FILE), encoding="utf-8") as f:
+            v = json.load(f).get("follow")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return str(v) if isinstance(v, (str, int)) and _FOLLOW_RE.match(str(v)) else ""
+
+
+def _card_templates(site: dict) -> list:
+    """Every card template for the page: the ready-made ones (marked
+    "builtin", "changed" when you have your own version), then yours."""
+    mine = {t["name"] for t in (cards.normalize_template(x, TITLE_POS)
+                                for x in site.get("card_templates") or [])
+            if t}
+    return [{**t, "builtin": n in cards.BUILTIN_NAMES,
+             "changed": n in cards.BUILTIN_NAMES and n in mine}
+            for n, t in cards.templates(site, TITLE_POS).items()]
+
+
+def _template_names(lib: Library) -> set:
+    return set(cards.templates(_site(lib), TITLE_POS))
+
+
 def _meta_presets(ps) -> list:
     """Saved metadata blocks (names and phrases) to apply to channels."""
     out = []
@@ -428,6 +507,13 @@ def _site(lib: Library) -> dict:
     st["file_text"] = normalize_file_text(st.get("file_text"))
     st["guide"] = normalize_guide(st.get("guide"))
     st["meta_presets"] = _meta_presets(st.get("meta_presets"))
+    tp = st.get("card_templates")
+    st["card_templates"] = [t for t in (cards.normalize_template(x, TITLE_POS) for x in
+                                        (tp if isinstance(tp, list) else [])[:cards.MAX_TEMPLATES]) if t]
+    for t in st["card_templates"]:                  # font gone from movies/fonts: default
+        for x in t["texts"]:
+            if x["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, x["font"])):
+                x["font"] = None
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -476,7 +562,9 @@ def _stored_preset(lib: Library, s) -> dict:
     title["font"] = font(title["font"])
     card = s.get("card")
     card = card if isinstance(card, str) and CARD_RE.search(card) and os.path.isfile(card) else None
-    return {"up_next": bool(s.get("up_next", True)), "card": card,
+    rules = s.get("cards") if isinstance(s.get("cards"), dict) else \
+        cards.channel_rules({"up_next": s.get("up_next", True)}, True)
+    return {"cards": cards.normalize_rules(rules), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "size": size,
                          "font": font(cap.get("font"))},
             "badge": badge, "title": title,
@@ -502,6 +590,19 @@ def _write_site(lib: Library, new: dict) -> None:
     for k in ("captions_default", "pause_cards"):
         if k in new:
             st[k] = bool(new[k])
+    if isinstance(new.get("card_templates"), list):    # the cards between videos
+        out, seen = [], set()
+        for t in new["card_templates"][:cards.MAX_TEMPLATES]:
+            if not isinstance(t, dict):
+                continue
+            texts = [{**x, "font": _font_choice(lib, x.get("font"))
+                      if isinstance(x.get("font"), dict) else x.get("font")}
+                     for x in (t.get("texts") or []) if isinstance(x, dict)]
+            n = cards.normalize_template({**t, "texts": texts}, TITLE_POS)
+            if n and n["name"] not in seen:
+                seen.add(n["name"])
+                out.append(n)
+        st["card_templates"] = out
     if isinstance(new.get("transition"), dict):        # change-over between channels
         st["transition"] = normalize_transition(new["transition"])
     if isinstance(new.get("screen"), dict):            # shape of the picture
@@ -544,7 +645,7 @@ def _write_site(lib: Library, new: dict) -> None:
             b = s.get("badge") if isinstance(s.get("badge"), dict) else {}
             t = s.get("title") if isinstance(s.get("title"), dict) else {}
             out.append({"name": str(p["name"]).strip()[:40], "settings": _stored_preset(lib, {
-                "up_next": s.get("up_next", True), "card": real,
+                "cards": s.get("cards"), "card": real,
                 "captions": {**cap, "font": _font_choice(lib, cap.get("font"))},
                 "badge": {**b, "font": _font_choice(lib, b.get("font"))},
                 "title": {**t, "font": _font_choice(lib, t.get("font"))},
@@ -602,7 +703,8 @@ def _settings(lib: Library, d: str) -> dict:
         title["font"] = None
     name = st.get("name").strip()[:40] if isinstance(st.get("name"), str) else ""
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
-    return {"up_next": bool(st.get("up_next", True)), "card": card,
+    rules = cards.channel_rules(st, bool(_site(lib)["pause_cards"]), _template_names(lib))
+    return {"cards": rules, "follow": _follows(d), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
             "badge": badge, "title": title, "name": name, "transition": trans,
@@ -662,7 +764,24 @@ def _caption_settings(lib: Library, cap: dict) -> dict:
 def _write_settings(lib: Library, d: str, st: dict) -> None:
     """Write channel.json and the card link for folder *d*.
 
-    st = {"up_next": bool, "card": None | {"keep": name} | {"root", "rel"}}"""
+    st = {"cards": rules, "card": None | {"keep": name} | {"root", "rel"}, …}
+    A channel that follows another ("follow") keeps only that, its shift
+    and its name."""
+    sf = os.path.join(d, SETTINGS_FILE)
+    follow = str(st.get("follow") or "")
+    if follow:
+        if not _FOLLOW_RE.match(follow):
+            raise ValueError(f"can't follow channel {follow!r}")
+        for n in os.listdir(d):                    # its looks are the source's
+            if CARD_RE.search(n) and os.path.islink(os.path.join(d, n)):
+                os.remove(os.path.join(d, n))
+        data = {"follow": follow, "shift": normalize_shift(st.get("shift"))}
+        chname = str(st.get("name") or "").replace("\n", " ").strip()[:40]
+        if chname:
+            data["name"] = chname
+        with open(sf, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        return
     old = _settings(lib, d)
     card = st.get("card")
     name = None
@@ -685,7 +804,12 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
                 raise ValueError(f"{fp} is a real file – move it first")
             os.remove(fp)
         os.symlink(_link_target(lib, real, d), fp)
-    up_next = bool(st.get("up_next", True))
+    names = _template_names(lib)
+    rules = cards.normalize_rules(st["cards"], names) if isinstance(st.get("cards"), dict) \
+        else cards.channel_rules({"up_next": st.get("up_next", True)}, True, names)
+    # the default rules need no "cards" – unless the site has pause cards off
+    if rules == cards.RULES_DEFAULT and _site(lib)["pause_cards"]:
+        rules = None
     cap = _caption_settings(lib, st.get("captions") or {})
     badge = _badge_settings(lib, st.get("badge"))
     title = _title_settings(lib, st.get("title"))
@@ -694,13 +818,14 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     meta = normalize_meta(st.get("meta"))
     meta = {k: v for k, v in meta.items() if v}          # only what it has
     shift = normalize_shift(st.get("shift"))
-    sf = os.path.join(d, SETTINGS_FILE)
-    if (up_next and not name and not cap and not badge and not title and not chname
+    if (not rules and not name and not cap and not badge and not title and not chname
             and not trans and not meta and not shift):
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
-    data = {"up_next": up_next}
+    data = {}
+    if rules:
+        data["cards"] = rules
     if name:
         data["card"] = name
     if cap:
@@ -1037,7 +1162,10 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
             name, n = f"{base} ({n}){ext}", n + 1
         os.symlink(_link_target(lib, real, d), os.path.join(d, name))
 
-    if os.path.isdir(d) and any(True for _ in _videos(d)):
+    if settings is not None and settings.get("follow"):
+        os.makedirs(d, exist_ok=True)               # no videos: plays its source's
+        _write_settings(lib, d, settings)
+    elif os.path.isdir(d) and any(True for _ in _videos(d)):
         if settings is not None:
             _write_settings(lib, d, settings)
     elif os.path.isdir(d):
@@ -1063,7 +1191,8 @@ def apply(lib: Library, plan: dict) -> list[str]:
     """plan = {"channels": {"<n>": entries}, "hidden": {"<name>": entries},
                "renames": {"<old hidden name>": "<new>"},
                "renumber": {"<old n>": <new n>},
-               "settings": {"<n>" | "~<name>": {"up_next": bool,
+               "settings": {"<n>" | "~<name>": {"cards": rules (cards.py),
+                            "follow": "" | "<n>" | "~<name>" (plays that one),
                             "card": None | {"keep": 1} | {"root", "rel"},
                             "shift": seconds ahead (negative: behind), …}}}
     entries = [{"keep": name} | {"root": i, "rel": path[, "name": n]}, …]
@@ -1128,7 +1257,7 @@ def apply(lib: Library, plan: dict) -> list[str]:
         _write_site(lib, plan["site"])
     settings = plan.get("settings", {})
     dirs = {ch: d for ch, d in lib.chan_dirs().items()
-            if ch in want or any(True for _ in _videos(d))}   # skip empty ones
+            if ch in want or any(True for _ in _videos(d)) or _follows(d)}   # skip empty ones
     for ch in sorted(set(dirs) | set(want)):
         _apply_one(lib, f"channel {ch}",
                    dirs.get(ch) or os.path.join(lib.movies, f"chan_{ch:02d}"),
@@ -1349,6 +1478,30 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     with open(fp, "rb") as f:
                         return self._send(200, body=f.read(),
                                           ctype="font/" + fp.rsplit(".", 1)[-1].lower())
+                if u.path == "/api/wordsfont":      # Century Schoolbook, for previews
+                    fp = captions.words_font(lib.movies)
+                    if not fp:
+                        raise ValueError("Century Schoolbook (C059) is not installed")
+                    with open(fp, "rb") as f:
+                        return self._send(200, body=f.read(), ctype="font/otf")
+                if u.path == "/api/image":          # a card image, for the Cards preview
+                    q = urllib.parse.parse_qs(u.query)
+                    real = os.path.realpath(q.get("real", [""])[0] or "/")
+                    if not (lib.allowed(real) and CARD_RE.search(real) and os.path.isfile(real)):
+                        raise ValueError("no such image")
+                    ext = real.rsplit(".", 1)[-1].lower()
+                    with open(real, "rb") as f:
+                        return self._send(200, body=f.read(), ctype="image/" + (
+                            "jpeg" if ext in ("jpg", "jpeg") else ext))
+                if u.path == "/api/soundfile":      # a card's sound, to listen to
+                    q = urllib.parse.parse_qs(u.query)
+                    fp = lib.sound_file(q.get("name", [""])[0])
+                    ext = fp.rsplit(".", 1)[-1].lower()
+                    ctype = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac",
+                             "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/ogg",
+                             "wav": "audio/wav", "flac": "audio/flac"}[ext]
+                    with open(fp, "rb") as f:
+                        return self._send(200, body=f.read(), ctype=ctype)
                 if u.path == "/api/tree":
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, tree(
@@ -1391,6 +1544,28 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     return self._send(200, {"file": fname, "fonts": lib.fonts()})
                 except (ValueError, OSError) as e:
                     self.close_connection = True
+                    return self._send(400, {"error": str(e)})
+            if path == "/api/sound":                 # upload: the file itself
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < n <= MAX_SOUND:
+                        raise ValueError(f"sounds up to {MAX_SOUND >> 20} MB")
+                    data = self.rfile.read(n)
+                    name = urllib.parse.parse_qs(u.query).get("name", [""])[0]
+                    with lock:
+                        fname = lib.add_sound(name, data)
+                    return self._send(200, {"file": fname, "sounds": cards.sounds(lib.movies)})
+                except (ValueError, OSError) as e:
+                    self.close_connection = True
+                    return self._send(400, {"error": str(e)})
+            if path == "/api/sound_remove":
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(min(n, 1 << 16)) or b"{}")
+                    with lock:
+                        lib.remove_sound(str(body.get("file", "")))
+                    return self._send(200, {"sounds": cards.sounds(lib.movies)})
+                except (ValueError, OSError) as e:
                     return self._send(400, {"error": str(e)})
             if path == "/api/font_remove":
                 try:

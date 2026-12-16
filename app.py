@@ -7,7 +7,7 @@ through the same GStreamer sink.  Input is dispatched by events.py.
 """
 from __future__ import annotations
 
-import json, os, random, sys, time
+import json, math, os, random, sys, time
 from typing import Optional
 
 import gi  # silence version warning
@@ -16,11 +16,12 @@ from gi.repository import Gst
 
 import config
 from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOADED_STAMP,
-                             code_changed, code_files)
+                             TITLE_POS, code_changed, code_files)
 from ordering         import playable
 from display          import Display, FrameClock, get_font, text_image
 from overlays         import badge_always, draw_badge, draw_overlay, draw_title, title_showing
 import captions
+import cards
 from renderer         import render_frame
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
@@ -42,16 +43,38 @@ def _probe_len(fp: str) -> float:
         return 0.0
 
 
-def _pause_card_key(ch_mgr: ChannelManager, ch: int, ref_time: float):
-    """Identifies the pause card currently due (changes only between clips)."""
+def _card_now(ch_mgr: ChannelManager, ch: int, ref_time: float, when: float | None = None):
+    """The card due on channel *ch*: (channel, index, seconds into it, its
+    template), or None (no card now)."""
     chan = ch_mgr.channels.get(ch)
     if not chan or not chan.total_us:
+        return None
+    idx, off_us = ch_mgr.locate(ch, time.time() if when is None else when, ref_time)   # the one rule
+    if chan.files[idx] != PAUSE_SENTINEL:
+        return None
+    tpl = ch_mgr.card_templates.get(chan.cards[idx] if idx < len(chan.cards) else "") \
+        or ch_mgr.card_templates[cards.DEFAULT_TEMPLATE]
+    return chan, idx, off_us / 1_000_000, tpl
+
+
+def _card_live(card) -> tuple:
+    """What changes while a card shows: its fade, the clock, the countdown."""
+    chan, idx, t, tpl = card
+    left = chan.durations_us[idx] / 1_000_000 - t
+    return (round(cards.alpha(t, tpl), 2), time.strftime("%H:%M"), math.ceil(left - 1e-6))
+
+
+def _pause_card_key(ch_mgr: ChannelManager, ch: int, ref_time: float):
+    """Identifies the card on screen now: it is drawn again when this changes."""
+    card = _card_now(ch_mgr, ch, ref_time)
+    if card is None:
         return (ch, -1)
-    return (ch, ch_mgr.locate(ch, time.time(), ref_time)[0])   # the one rule (time shift too)
+    return (ch, card[1]) + _card_live(card)
 
 
-def _card_image(fp: str, w: int, h: int):
-    """The card image scaled to fit the screen (aspect kept), as RGBA."""
+def _card_image(fp: str, w: int, h: int, fit: str = "contain"):
+    """The card image scaled to fit the screen (aspect kept; "cover": to
+    fill it, cut to the screen), as RGBA."""
     from PIL import Image
     try:
         img = Image.open(fp)
@@ -59,61 +82,74 @@ def _card_image(fp: str, w: int, h: int):
     except Exception:                              # unreadable: no card
         return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
     img = img.convert("RGBA")
-    s = min(w / img.width, h / img.height)
-    return img.resize((max(1, round(img.width * s)), max(1, round(img.height * s))),
-                      Image.LANCZOS)
+    s = (max if fit == "cover" else min)(w / img.width, h / img.height)
+    img = img.resize((max(1, round(img.width * s)), max(1, round(img.height * s))), Image.LANCZOS)
+    if fit == "cover":
+        x, y = (img.width - w) // 2, (img.height - h) // 2
+        img = img.crop((max(0, x), max(0, y), max(0, x) + min(w, img.width), max(0, y) + min(h, img.height)))
+    return img
+
+
+def _solid(color: str, w: int, h: int):
+    from PIL import Image
+    n = int(color[1:], 16)
+    return Image.new("RGBA", (w, h), (n >> 16 & 255, n >> 8 & 255, n & 255, 255))
+
+
+def _text_font(ch_mgr: ChannelManager, name: str | None) -> str | None:
+    fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, name) if name else None
+    return fp if fp and os.path.isfile(fp) else ch_mgr.words_font
 
 
 def _draw_pause_card(display: Display,
                      ch_mgr: ChannelManager,
                      ch: int,
                      ref_time: float) -> None:
-    """Full-screen black (or the channel's card image) with centred green
-    programme titles (unless the channel turned them off)."""
+    """The card between videos, as its template says (cards.py): its
+    background, the channel's card image and its words, fading in from
+    black and out to it – the browser player draws the same."""
     w, h = display.size
     display.begin()
-
-    chan = ch_mgr.channels.get(ch)
-    if not chan or not chan.total_us:
+    card = _card_now(ch_mgr, ch, ref_time)
+    if card is None:
         return
+    chan, idx, t, tpl = card
+    a, clock, left = _card_live(card)
+    if a <= 0:
+        return
+    key = ("cardbg", tpl["bg"], w, h)
+    display.draw_image(key, lambda: _solid(tpl["bg"], w, h), 0, 0, a)
 
-    if chan.card:
+    if tpl["image"] and chan.card:
         try:
             mtime = os.path.getmtime(chan.card)
         except OSError:
             mtime = None
         if mtime is not None:
-            ckey = ("card", chan.card, mtime, w, h)
-            cw, chh = display.measure(ckey, lambda: _card_image(chan.card, w, h))
-            display.draw_image(ckey, lambda: _card_image(chan.card, w, h),
-                               (w - cw) // 2, (h - chh) // 2)
-    if not chan.up_next:
-        return
+            ckey = ("card", chan.card, mtime, w, h, tpl["fit"])
+            make = lambda: _card_image(chan.card, w, h, tpl["fit"])
+            cw, chh = display.measure(ckey, make)
+            display.draw_image(ckey, make, (w - cw) // 2, (h - chh) // 2, a)
 
-    idx    = ch_mgr.locate(ch, time.time(), ref_time)[0]   # the one rule (time shift too)
-    files  = chan.files
-    n      = len(files)
+    texts = chan.card_texts[idx] if idx < len(chan.card_texts) and chan.card_texts[idx] else []
+    for b, text in zip(tpl["texts"], texts):
+        text = cards.live(text, chan.durations_us[idx] / 1_000_000 - t, clock)
+        if not text.strip():
+            continue
+        px = max(8, int(h * b["size"] / 100))
+        fx, fy, ax, ay = TITLE_POS.get(b["pos"], (0.5, 0.5, 0.5, 0.5))
+        bg = (*captions._rgba(b["box_color"])[:3], int(round(b["box_alpha"] * 255))) if b["box"] else (0, 0, 0, 0)
+        font_fp = _text_font(ch_mgr, b["font"])
+        tkey = ("cardtext", text, font_fp, px, b["color"], b["outline"], b["outline_color"], bg, ax, w)
 
-    # previous real clip
-    prev = (idx - 1) % n
-    while files[prev] == PAUSE_SENTINEL:
-        prev = (prev - 1) % n
-    prev_fn = os.path.basename(os.path.realpath(files[prev]))   # link → own name
-
-    # next real clip
-    nxt = (idx + 1) % n
-    while files[nxt] == PAUSE_SENTINEL:
-        nxt = (nxt + 1) % n
-    next_fn = os.path.basename(os.path.realpath(files[nxt]))
-
-    size  = h // 24
-    lines = ["Just played:", prev_fn, "", "Coming up next:", next_fn]
-    bg    = (0, 0, 0, 170) if chan.card else (0, 0, 0, 0)   # legible on a card
-    key   = ("pause", tuple(lines), size, bg)
-    make  = lambda: text_image(lines, get_font(size), (0, 255, 0),
-                               bg, pad=(size // 2, size // 3), center=True)
-    tw, th = display.measure(key, make)
-    display.draw_image(key, make, (w - tw) // 2, (h - th) // 2)
+        def make(text=text, px=px, font_fp=font_fp, b=b, bg=bg, ax=ax):
+            font = captions.pil_font(font_fp, px)      # long lines wrap at 90 % of the width
+            return captions.text_block(captions._wrap(text, font, int(w * 0.9 - px * 0.6)), font, b["color"], b["outline"],
+                                       b["outline_color"], ax, bg, (int(px * 0.3), int(px * 0.1)))
+        tw, th = display.measure(tkey, make)
+        x = int(max(0, min(w - tw, fx * w - ax * tw)))
+        y = int(max(0, min(h - th, fy * h - ay * th)))
+        display.draw_image(tkey, make, x, y, a)
 
 
 # ── main application ───────────────────────────────────────────────────────
@@ -157,6 +193,7 @@ class TVEmulator:
         self.title_at       = time.time()                     # tuned in: the title shows
         self._overlay_shown = False
         self._pause_key     = None
+        self._sound_len: dict = {}             # cards' sounds: their length
         if not hasattr(config, "SHOW_OVERLAYS"):
             config.SHOW_OVERLAYS = False
 
@@ -257,13 +294,35 @@ class TVEmulator:
         now = time.time()
         path, off = self._path_off(ch, now)
         if path not in (PAUSE_SENTINEL, self.static_fp):
+            self.player.set_volume(1.0)
             self.player.open(path, off, at=now)
+        elif path == PAUSE_SENTINEL:
+            self._card_sound(ch, now)
         else:
             self.player.close()
         self.curr_path = path
         self._dirty = True
         if overlay:
             self.overlay_expire = time.time() + config.OVERLAY_DURATION
+
+    def _card_sound(self, ch: int, now: float) -> None:
+        """A card's sound (its template's, movies/sounds), from the card's
+        place in the schedule – none: silence."""
+        card = _card_now(self.ch_mgr, ch, self.ref_time + self.time_offset, now)
+        fp = None
+        if card and card[3]["sound"]:
+            fp = os.path.join(self.ch_mgr.root_dir, cards.CARD_SOUND_DIR, card[3]["sound"])
+        if not fp or not os.path.isfile(fp):
+            self.player.close()
+            return
+        if fp not in self._sound_len:
+            self._sound_len[fp] = _probe_len(fp)
+        t = card[2]
+        if self._sound_len[fp] and t >= self._sound_len[fp] - 0.05:
+            self.player.close()                 # it is over already
+            return
+        self.player.set_volume(card[3]["volume"])
+        self.player.open(fp, t, at=now)
 
     # ── static-masked transition -----------------------------------------
     def _begin_static(self, dest: int):
@@ -372,9 +431,12 @@ class TVEmulator:
                     if path != self.curr_path:
                         self.curr_path = path
                         if path not in (PAUSE_SENTINEL, self.static_fp):
+                            self.player.set_volume(1.0)
                             self.player.open(path, off, at=now)
+                        elif path == PAUSE_SENTINEL:
+                            self._card_sound(self.curr_ch, now)   # a card: its sound
                         else:
-                            self.player.close()  # static or pause sentinel
+                            self.player.close()  # static
                     else:
                         self.player.seek_to(off, at=now)  # same file → re-lock
                     self._dirty = True

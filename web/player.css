@@ -118,8 +118,14 @@ video.on { visibility: visible; }
   width: max-content; max-width: 94%; text-align: center;
 }
 #toast.on { display: block; }
-.card.img { background-size: contain; background-position: center; background-repeat: no-repeat; }
-.card.img span { background: rgba(0,0,0,.67); padding: .4em .8em; }
+/* a card between videos (player.js showPause): its template's background,
+   the channel's card image and words, fading in and out over black */
+#pause .cardin { position: absolute; inset: 0; }
+#pause .cimg { position: absolute; inset: 0; background-position: center; background-repeat: no-repeat; }
+#pause .ctext {
+  position: absolute; left: 0; top: 0; white-space: pre-wrap; line-height: 1.15; padding: 0.1em 0.3em;
+  max-width: 90%; overflow: hidden; font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+}
 
 #badge {
   position: absolute; top: 10px; right: 10px; display: none; white-space: pre;

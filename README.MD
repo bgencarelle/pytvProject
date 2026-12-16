@@ -26,9 +26,12 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
   lengths are kept in each `playlist.json`), and leaves a playlist that
   comes out the same untouched – so a Save that only changes looks is
   quick.  `playlist_builder.py --fresh` measures every video again.
+* **Cards between videos** – templates made in the setup page (length,
+  fades, sound, words such as who is next), picked per channel: between
+  videos, at the end of a sub-folder, when the person or question changes.
 * **Browser player** – the same channels, in sync, in any browser (`web_player.py`).  
 * **Channel setup page** – `configure.py`: pick videos per channel (one file can
-  be in many channels), hidden link-only channels, pause-card images, captions,
+  be in many channels), hidden link-only channels, cards between videos, captions,
   channel names and badges, the screen shape, the channel-change look, fonts –
   on demand or always on next to the player.  
 * **Captions** – `.srt` files shown in both players, font chosen per channel.  
@@ -68,7 +71,7 @@ brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-lib
 sudo apt install python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   gstreamer1.0-libav
-sudo apt install libgl1 libegl1 libgles2 fonts-dejavu-core
+sudo apt install libgl1 libegl1 libgles2 fonts-dejavu-core fonts-urw-base35
 ```
 
 ### 2. Bootstrap
@@ -161,29 +164,52 @@ to change channels.  It closes itself after 30 idle minutes too.
   only by its link, `/player?ch=<name>` – e.g.
   `https://itow.example.com/player?ch=haru` (the page shows each one's
   link; leaving it goes to the numbered channels).  Rename them in the page.  The local player doesn't show them.
-* **Pause cards between videos** (top of the page, saved in
-  `movies/pytv.json`; `PAUSE_CARDS` in `config.py` is the default) turns the
-  3-second card between videos on or off for every channel.  Off, videos
-  play back to back.  Either way both players follow the same playlists,
-  so they stay in sync – but the schedule itself changes when you switch,
-  so both players pick it up after Save.
-* **Three tabs.** **Channels** is the content: the library, which videos
+* **Four tabs.** **Channels** is the content: the library, which videos
   each channel plays, its number, name and groups.  **Channel looks** is
   how each channel appears – pick a channel (or a group) at the top, then
-  its presets, pause cards, captions, badge and title, names and phrases
-  and channel change, one section each.  **Look & fonts** is for the whole
+  its presets, cards between videos, captions, badge and title, names and
+  phrases and channel change, one section each.  **Cards** makes the
+  templates for the cards between videos.  **Look & fonts** is for the whole
   site.  Every preset has the same control: a row of buttons, one per
   preset (ready-made ones first, then yours with a dashed edge and ✎ to
   rename, ✕ to delete).  One click applies it; the one the channel matches
   now has a ✓; **Undo** in the bar at the bottom of the page takes it back
   (for 10 s).  **+ save this as a preset** asks for a name right there and
   keeps what the channel has now.
-* Per channel: **“Just played / Coming up next”** on pause cards on or off,
-  and a **card image** shown during the pause – a png/jpg/webp found in the
-  library list (browse to it, or type part of its name in **Find**) and
-  set with its **card** or **card for all** button.  Copy new images to
-  the server first, e.g. into `movies/`.  Stored as `channel.json` plus a
-  `card.<ext>` link in the channel folder.
+* **Card templates** (*Cards* tab, kept in `movies/pytv.json` as
+  `"card_templates"`): how a card between videos looks, sounds and how long
+  it shows – its **length** (0.5–60 s), **fade in** from black and **fade
+  out** to it, a background colour, the channel's **card image** (whole, or
+  filling the screen), a **sound** from `movies/sounds/` (upload `.mp3`,
+  `.m4a`, `.ogg`, `.opus`, `.wav` or `.flac` there, up to 16 MB, with its
+  volume; it plays from the start of the card) and up to eight blocks of
+  **words**, each placed like the title (corners, centre, the thirds) with
+  its own font, size, colour, outline and box.  The words can say
+  `{prev}` / `{next}` (the file names), `{prev_person}`, `{next_person}`,
+  `{prev_phrase}`, `{next_phrase}` (from the names and phrases),
+  `{prev_line}`, `{next_line}` (each video's line under the title), `{n}`,
+  `{name}`, `{clock}` (HH:MM) and `{countdown}` (seconds to the next
+  video); a line whose words are all empty is left out.  A live preview
+  plays the card with its fades and sound, with words from a channel's
+  first two videos.  Ready-made: **Classic** (“Just played / Coming up
+  next”, 3 s), **Card only**, **Up next** (who and which question, with
+  fades) and **Black** (1 s); they can be changed (**back to ready-made**
+  undoes it), and **+ new template** starts from the one open.  Both
+  players draw the same card.
+* **Cards between videos** (per channel, Channel looks tab; `"cards"` in
+  its `channel.json`): which template shows **between videos** (or none –
+  back to back), **at the end of a sub-folder** (the next video is in
+  another folder), **when the person changes**, **when the question
+  changes** (the marker number) and **after every Nth video**.  The first
+  that applies wins, in that order.  A card's length is part of the
+  schedule, so both players stay in sync; they pick up a change after
+  Save.  A channel without its own choice has the Classic card (as
+  before; *Pause cards between videos* of older versions, `PAUSE_CARDS` in
+  `config.py`, still decides for those).  The **card image** is a
+  png/jpg/webp found in the library list (browse to it, or type part of
+  its name in **Find**) and set with its **card** or **card for all**
+  button.  Copy new images to the server first, e.g. into `movies/`.
+  Stored as `channel.json` plus a `card.<ext>` link in the channel folder.
 * **Channel name** (per channel): shown in the channel buttons, in the
   player's info (`i`) and wherever its badge says `{name}`.
 * **Time shift** (per channel, on the Channels tab next to its name):
@@ -197,7 +223,15 @@ to change channels.  It closes itself after 30 idle minutes too.
   hidden one – with the same videos (links to the same files, with the
   same names, so the same order and timeline) and the same looks,
   running a given time ahead of or behind the original, e.g. a second
-  channel 6 hours ahead of it.  Press **Save** to make it.  Entries that
+  channel 6 hours ahead of it.  Press **Save** to make it.  With
+  **inherit updated settings** (on by default) the copy keeps following
+  the original: its folder holds only `channel.json`
+  (`{"follow": "1", "shift": 21600}`) and it plays the original's videos
+  with its looks, so whatever is changed there later shows on the copy too
+  – no need to clone again.  It keeps its own time shift and name; its
+  button shows ↪ and the channel it follows.  **Stop following…** gives it
+  its own copy of the videos and looks; removing the original does that
+  for its followers.  Without it, the copy is separate: entries that
   are missing or outside the library are left out (it says how many).
 * **Channel badge** (per channel, with a live preview): the words shown
   when someone tunes in – `CH {n}` by default, `{n}` being the channel
@@ -243,7 +277,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   channel's first video would say.
 * **Channel presets** (*Whole channel*, first on the Channel looks tab):
   **+ save this as a preset** keeps everything a channel has except its videos and its
-  name – “coming up next”, the card image, captions, the badge and the
+  name – its cards between videos, the card image, captions, the badge and the
   title (look and words), the channel change and the metadata block's
   names and phrases (each video's own line stays) – in `movies/pytv.json`.
   Choose one to give a channel all of it at once, or apply it to a whole
@@ -265,7 +299,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   ticking channels in its panel (Channels tab) picks the members.  With a
   group open on the Channel looks tab, apply a whole-channel, badge, title
   or names & phrases preset to all of it, or copy the open channel's
-  everything, badge look, title look, captions, card, “coming up next” or
+  everything, badge look, title look, captions, card, cards between videos or
   channel change to every member.  Your groups
   are kept in `movies/pytv.json` and follow channels you renumber or rename.
 * **Several channels at once:** **select…** (next to *+ hidden*) turns
@@ -293,6 +327,13 @@ to change channels.  It closes itself after 30 idle minutes too.
   files on the **Look & fonts** tab (or put them there and reload the page)
   – so every machine and browser uses the same file (check the font's
   licence before serving it publicly).
+  The words on the video – captions, titles and cards – are **Century
+  Schoolbook** by default (C059, from the `fonts-urw-base35` package that
+  `bootstrap.sh` installs, or `C059-Roman.otf` put in `movies/fonts/`;
+  without it, DejaVu Sans), yellow (`#fbde15`) with a black outline of 6 %.
+  The badge and the guide keep DejaVu.  A site that saved its caption
+  colour before keeps it: **default (yellow, black outline)** on the
+  *Look & fonts* tab puts the new one in.
   The captions' **colour, outline colour and outline thickness** (0–25 %
   of the letters' size; 0 = none) are set once for every channel on the
   **Look & fonts** tab, with a preview, and kept in `movies/pytv.json`.

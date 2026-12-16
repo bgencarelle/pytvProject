@@ -5,6 +5,7 @@ channel_manager.py  – µ-second timeline, pause-aware
 from __future__ import annotations
 
 import bisect
+import dataclasses
 import json
 import os
 import re
@@ -13,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 import av  # PyAV – thin FFmpeg bindings
+import captions
+import cards
 import config
 from ordering import channel_videos, copy_info, stand_in
 
@@ -31,7 +34,7 @@ _CHAN_RE  = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 HIDDEN_DIR = "hidden"
 HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 # per-channel settings: chan folder/channel.json
-#   {"up_next": false}        no "Just played / Coming up next" on pause cards
+#   {"up_next": false}        older: the "Card only" card between videos ("cards" wins)
 #   {"card": "card.png"}      pause cards show this image (file in the folder)
 #   {"captions": {"on": false}}               no .srt captions
 #   {"captions": {"font": "X.ttf", "size": 5}} caption font (in movies/fonts)
@@ -56,6 +59,13 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #   {"shift": 21600}          runs this many seconds ahead of the clock
 #                             (negative: behind) – a copy of a channel
 #                             6 hours ahead of it, say (see normalize_shift)
+#   {"cards": {"every": "Classic", "folder": "Black", ...}}
+#                             which card between videos (cards.py)
+#   {"follow": "1", "shift": 21600}
+#                             plays channel 1's videos with its looks, always
+#                             as they are now ("~name": a hidden channel),
+#                             with its own time shift (and name, if set);
+#                             the folder holds no videos
 SETTINGS_FILE = "channel.json"
 # the channel badge: what both players show on a channel change (and,
 # with "always", the whole time); these defaults are the classic green box
@@ -95,7 +105,8 @@ def normalize_badge(b) -> dict:
 # or the rule-of-thirds lines and points.  Sizes in % of the screen height,
 # the outline in % of the letters' height.
 TITLE_DEFAULT = {"on": False, "text": "{name}", "font": None, "size": 8.0,
-                 "color": "#ffffff", "outline": 6.0, "outline_color": "#000000",
+                 "color": captions.WORDS_COLOR, "outline": captions.WORDS_OUTLINE,
+                 "outline_color": "#000000",
                  "box": False, "box_color": "#000000", "box_alpha": 0.5,
                  "pos": "b3l", "sec": 4.0,
                  # a line under it, from each video's file name (FILE_TEXT_HELP);
@@ -326,7 +337,10 @@ def normalize_max_quality(q) -> str:
     return q if q.isdigit() and 100 <= int(q) <= 4320 else "source"
 
 
-CAPTION_STYLE_DEFAULT = {"color": "#ffffff", "outline_color": "#000000", "outline": 8.0}
+# the words' default look: Century Schoolbook (captions.words_font), yellow,
+# a black outline of 6 % – captions, titles and cards alike
+CAPTION_STYLE_DEFAULT = {"color": captions.WORDS_COLOR, "outline_color": "#000000",
+                         "outline": captions.WORDS_OUTLINE}
 
 
 def normalize_caption_style(c) -> dict:
@@ -446,6 +460,26 @@ LOADED_STAMP  = ".pytv-loaded"         # web_player.py: "I have that Save" (for 
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
 
+def _read_settings(dir_path: str) -> dict:
+    """A channel folder's channel.json ({} if none)."""
+    try:
+        with open(os.path.join(dir_path, SETTINGS_FILE), encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _real_near(files: list, i: int, step: int) -> int:
+    """The video before (step -1) or after (+1) entry *i*, round the loop."""
+    n = len(files)
+    for k in range(1, n + 1):
+        j = (i + step * k) % n
+        if files[j] != PAUSE_SENTINEL:
+            return j
+    return i
+
+
 # ── duration probe ───────────────────────────────────────────────────────
 def _probe_duration_us(fp: str) -> int:
     try:
@@ -485,6 +519,9 @@ class Channel:
     meta:         dict          = field(default_factory=dict)  # its metadata block (normalize_meta)
     transition:   Optional[dict] = None     # its own change-over, else the site's
     shift_us:     int           = 0         # runs this far ahead of the clock (µs)
+    cards:        List[str]     = field(default_factory=list)  # per entry: its card's template ("" video)
+    card_texts:   List[Optional[list]] = field(default_factory=list)  # per card: its words, filled in
+    follow:       Optional[str] = None      # plays this channel's ("1", "~name")
 
     dir:          Optional[str] = None      # the channel folder
 
@@ -517,6 +554,11 @@ class ChannelManager:
             self.settings = {}
         self.file_text = normalize_file_text(self.settings.get("file_text"))
         self.guide = normalize_guide(self.settings.get("guide"))
+        # the cards between videos: their looks, for the whole site
+        self.card_templates = cards.templates(self.settings, TITLE_POS)
+        self.pause_cards = bool(self.settings.get("pause_cards", getattr(config, "PAUSE_CARDS", True)))
+        # words with no font of their own: Century Schoolbook, if it is there
+        self.words_font = captions.words_font(self.root_dir)
         self._discover()
 
         self.min_ch = min(self.channels) if self.channels else None
@@ -553,20 +595,101 @@ class ChannelManager:
     def _discover(self) -> None:
         if not os.path.isdir(self.root_dir):
             return
+        follows: list = []                      # (key, folder, settings) to resolve
         for ent in os.scandir(self.root_dir):
             m = _CHAN_RE.match(ent.name) if ent.is_dir() else None
             if m:
                 ch_num = int(m.group(1))
-                chan   = self._load_channel(ent.path)
+                st = _read_settings(ent.path)
+                if st.get("follow"):
+                    follows.append((ch_num, ent.path, st))
+                    continue
+                chan   = self._load_channel(ent.path, st)
                 if chan.files:
                     self.channels[ch_num] = chan
         hidden_root = os.path.join(self.root_dir, HIDDEN_DIR)
         if os.path.isdir(hidden_root):
             for ent in sorted(os.scandir(hidden_root), key=lambda e: e.name):
                 if ent.is_dir() and HIDDEN_RE.match(ent.name):
-                    chan = self._load_channel(ent.path)
+                    st = _read_settings(ent.path)
+                    if st.get("follow"):
+                        follows.append(("~" + ent.name, ent.path, st))
+                        continue
+                    chan = self._load_channel(ent.path, st)
                     if chan.files:
                         self.hidden[ent.name] = chan
+        self._resolve_follows(follows)
+        for ch, chan in self.channels.items():
+            self._card_words(chan, f"{ch:02d}")
+        for name, chan in self.hidden.items():
+            self._card_words(chan, name)
+
+    def _source(self, key) -> Channel | None:
+        if isinstance(key, int):
+            return self.channels.get(key)
+        key = str(key)
+        if key.startswith("~"):
+            found = self.find_hidden(key[1:])
+            return found[1] if found else None
+        return self.channels.get(int(key)) if key.isdigit() else None
+
+    def _resolve_follows(self, follows: list) -> None:
+        """Channels that follow another: its timeline and looks, their own
+        time shift (and name).  A follower of a follower follows its source;
+        a loop, or a source that is gone, leaves the channel out."""
+        pending = {k: (d, st) for k, d, st in follows}
+        for _ in range(len(pending) + 1):       # sources first, however deep
+            done = []
+            for k, (d, st) in pending.items():
+                src = self._source(str(st["follow"]))
+                if src is None:
+                    continue
+                chan = dataclasses.replace(src, follow=str(st["follow"]),
+                                           shift_us=normalize_shift(st.get("shift")) * TICK_HZ)
+                if isinstance(st.get("name"), str) and st["name"].strip():
+                    chan.name = st["name"].strip()[:40]
+                if isinstance(k, int):
+                    self.channels[k] = chan
+                else:
+                    self.hidden[k[1:]] = chan
+                done.append(k)
+            for k in done:
+                del pending[k]
+            if not done:
+                break
+
+    def _card_words(self, chan: Channel, label: str) -> None:
+        """Each card's words, from the videos either side of it (the
+        players fill in {clock} and {countdown} as it shows)."""
+        files, n = chan.files, len(chan.files)
+        if len(chan.cards) != n:
+            chan.cards = [""] * n
+        table = meta_table(self.file_text, chan.meta)
+        words: dict = {}
+
+        def of(j: int) -> dict:
+            if j not in words:
+                fp = files[j]
+                w = file_words(fp, table["names"])
+                words[j] = {"file": os.path.basename(os.path.realpath(fp)),
+                            "person": table["names"].get(w["who"].lower(), w["who"]),
+                            "phrase": table["markers"].get(w["marker"], ""),
+                            "line": chan.under[j] if j < len(chan.under) else ""}
+            return words[j]
+
+        chan.card_texts = [None] * n
+        for i, fp in enumerate(files):
+            if fp != PAUSE_SENTINEL:
+                continue
+            tpl = self.card_templates.get(chan.cards[i]) or self.card_templates[cards.DEFAULT_TEMPLATE]
+            chan.cards[i] = tpl["name"]
+            p, q = _real_near(files, i, -1), _real_near(files, i, +1)
+            a, b = of(p), of(q)
+            vals = {"prev": a["file"], "next": b["file"], "prev_person": a["person"],
+                    "prev_phrase": a["phrase"], "next_person": b["person"],
+                    "next_phrase": b["phrase"], "prev_line": a["line"], "next_line": b["line"],
+                    "n": label, "name": chan.name or label}
+            chan.card_texts[i] = [cards.fill(t["text"], vals) for t in tpl["texts"]]
 
     def find_hidden(self, name: str) -> tuple[str, Channel] | None:
         """Hidden channel by name, ignoring case."""
@@ -576,15 +699,14 @@ class ChannelManager:
         return None
 
     # ----------------------------------------------------------- load one
-    def _load_channel(self, dir_path: str) -> Channel:
+    def _load_channel(self, dir_path: str, st: dict | None = None) -> Channel:
         chan = self._load_playlist(dir_path)
         chan.dir = dir_path
-        try:
-            with open(os.path.join(dir_path, SETTINGS_FILE), encoding="utf-8") as f:
-                st = json.load(f)
-        except (OSError, ValueError):
-            st = {}
+        st = _read_settings(dir_path) if st is None else st
         chan.up_next = bool(st.get("up_next", True))
+        if len(chan.cards) != len(chan.files):     # a playlist from before templates
+            every = cards.channel_rules(st, True)["every"] or cards.DEFAULT_TEMPLATE
+            chan.cards = [every if fp == PAUSE_SENTINEL else "" for fp in chan.files]
         card = st.get("card")
         if isinstance(card, str) and CARD_RE.search(card):
             fp = os.path.join(dir_path, os.path.basename(card))
@@ -601,6 +723,7 @@ class ChannelManager:
             fp = os.path.join(self.root_dir, "fonts", os.path.basename(font))
             if os.path.isfile(fp):
                 chan.caption_font = fp
+        chan.caption_font = chan.caption_font or self.words_font
         chan.badge = normalize_badge(st.get("badge"))
         if chan.badge["font"]:
             fp = os.path.join(self.root_dir, "fonts", chan.badge["font"])
@@ -609,6 +732,7 @@ class ChannelManager:
         if chan.title["font"]:
             fp = os.path.join(self.root_dir, "fonts", chan.title["font"])
             chan.title_font = fp if os.path.isfile(fp) else None
+        chan.title_font = chan.title_font or self.words_font
         if isinstance(st.get("name"), str) and st["name"].strip():
             chan.name = st["name"].strip()[:40]
         if isinstance(st.get("transition"), dict):
@@ -637,11 +761,14 @@ class ChannelManager:
                      else os.path.join(dir_path, fn))
                     for fn in data["files"]
                 ]
+                cs = data.get("cards")
                 return Channel(
                     files        = files,
                     durations_us = data["durations_us"],
                     start_us     = data["start_us"],
                     total_us     = data["total_us"],
+                    cards        = ([str(c or "") for c in cs]
+                                    if isinstance(cs, list) and len(cs) == len(files) else []),
                 )
             except Exception:
                 pass  # fall through to probe

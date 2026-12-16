@@ -298,8 +298,8 @@ function enforce(t) {
   }
   const [idx, offUs] = locate(chan, t, effRef());
 
-  if (chan.files[idx] === null) {             // pause card
-    showPause(chan, idx);
+  if (chan.files[idx] === null) {             // a card between videos
+    showPause(chan, idx, offUs);
     if (active._state === 'playing') stop(active);
     armNext(chan, idx);
     return;
@@ -498,29 +498,113 @@ function showChInUrl() {
   history.replaceState(history.state, '', location.pathname + '?' + q + location.hash);
 }
 
-// ── pause card, badge, info ─────────────────────────────────────────────
-function showPause(chan, idx) {
+// ── the cards between videos, badge, info ───────────────────────────────
+// A card's look is its template (setup page → Cards; the server sends them
+// all, and each card's words with what played before and comes next filled
+// in).  It fades in from black and out to it, its words placed like the
+// title's; {clock} and {countdown} change as it shows; its sound plays in
+// step with the schedule.  app.py draws the same.
+const CARD_FALLBACK = { name: 'Classic', sec: 3, fade_in: 0, fade_out: 0, bg: '#000000', image: true, fit: 'contain',
+                        sound: null, volume: 0.8, texts: [{ text: '', size: 4.2, color: '#fbde15', outline: 6,
+                        outline_color: '#000000', box: true, box_color: '#000000', box_alpha: 0.67, pos: 'c', font: null }] };
+const cardAudio = new Audio();
+cardAudio.preload = 'auto';
+function cardTpl(chan, idx) {
+  const T = S.sched.card_templates || {};
+  return T[chan.cards && chan.cards[idx]] || T.Classic || CARD_FALLBACK;
+}
+function cardTexts(chan, idx, tpl) {
+  if (chan.card_texts && chan.card_texts[idx]) return chan.card_texts[idx];
+  // a server from before templates: what cards always said
+  return tpl.texts.map(() => chan.up_next === false ? '' :
+    `Just played:\n${chan.names[nextReal(chan, idx, -1)]}\n\nComing up next:\n${chan.names[nextReal(chan, idx, +1)]}`);
+}
+const hhmm2 = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+function cardAlpha(t, len, tpl) {
+  let a = 1;
+  if (tpl.fade_in > 0) a = Math.min(a, t / tpl.fade_in);
+  if (tpl.fade_out > 0) a = Math.min(a, (len - t) / tpl.fade_out);
+  return Math.max(0, Math.min(1, a));
+}
+function showPause(chan, idx, offUs) {
   const el = $('pause');
-  const k = keyOf(S.ch, idx);
+  const k = keyOf(S.ch, idx), tpl = cardTpl(chan, idx);
+  const t = (offUs || 0) / 1e6, len = chan.durations_us[idx] / 1e6;
   if (el.dataset.key !== k) {
     el.dataset.key = k;
-    const prev = chan.names[nextReal(chan, idx, -1)];
-    const next = chan.names[nextReal(chan, idx, +1)];
-    // per channel: a card image, and/or the "coming up next" titles
-    el.style.backgroundImage = chan.card ? `url("${chan.card}")` : '';
-    el.classList.toggle('img', !!chan.card);
-    el.replaceChildren();
-    if (chan.up_next !== false) {
-      const t = document.createElement('span');
-      t.textContent = `Just played:\n${prev}\n\nComing up next:\n${next}`;
-      el.append(t);
+    const inner = document.createElement('div');
+    inner.className = 'cardin';
+    inner.style.background = tpl.bg || '#000';
+    if (tpl.image && chan.card) {
+      const im = document.createElement('div');
+      im.className = 'cimg';
+      im.style.backgroundImage = `url("${chan.card}")`;
+      im.style.backgroundSize = tpl.fit === 'cover' ? 'cover' : 'contain';
+      inner.append(im);
+    }
+    const texts = cardTexts(chan, idx, tpl);
+    el._blocks = tpl.texts.map((b, i) => {
+      const d = document.createElement('div');
+      const [, , ax] = (S.sched.title_pos || {})[b.pos] || [0.5, 0.5, 0.5, 0.5];
+      const fam = capFont(b.font);
+      d.className = 'ctext';
+      d.style.cssText = `font-size:calc(var(--h)*${b.size});color:${b.color};text-shadow:${outline(b.outline, b.outline_color)};` +
+        `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
+        `background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
+        (fam ? `font-family:"${fam}","DejaVu Sans",Arial,sans-serif;` : '');
+      d._tpl = texts[i] || '';
+      d._pos = b.pos;
+      inner.append(d);
+      return d;
+    });
+    el.replaceChildren(inner);
+    el._live = null;
+    cardSound(tpl, t, true);
+  }
+  // live words: the clock, the seconds left
+  const live = hhmm2(new Date(wallNow() * 1000)) + '|' + Math.max(0, Math.ceil(len - t - 1e-6));
+  if (el._live !== live) {
+    el._live = live;
+    const [clock, cd] = live.split('|');
+    for (const d of el._blocks) {
+      const text = d._tpl.split('{clock}').join(clock).split('{countdown}').join(cd);
+      if (d.textContent !== text) d.textContent = text;
+      d.style.display = text ? '' : 'none';
     }
   }
+  // placed as the title is: its anchor on the spot, kept inside the screen
+  const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
+  for (const d of el._blocks) {
+    if (d.style.display === 'none') continue;
+    const [fx, fy, ax, ay] = (S.sched.title_pos || {})[d._pos] || [0.5, 0.5, 0.5, 0.5];
+    const w = d.offsetWidth, h = d.offsetHeight;
+    const l = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px', tp = Math.max(0, Math.min(H - h, fy * H - ay * h)) + 'px';
+    if (d.style.left !== l) d.style.left = l;
+    if (d.style.top !== tp) d.style.top = tp;
+  }
+  const a = cardAlpha(t, len, tpl).toFixed(3);
+  if (el.firstChild && el.firstChild.style.opacity !== a) el.firstChild.style.opacity = a;
+  cardSound(tpl, t, false);
   el.classList.add('on');
+}
+// the card's sound, at the card's place in the schedule (re-cued when off)
+function cardSound(tpl, t, fresh) {
+  if (!tpl.sound) { if (!cardAudio.paused) cardAudio.pause(); return; }
+  const url = new URL(tpl.sound, location.href).href;
+  if (cardAudio.src !== url) cardAudio.src = url;
+  cardAudio.volume = Math.max(0, Math.min(1, tpl.volume ?? 0.8));
+  cardAudio.muted = S.muted;
+  const dur = cardAudio.duration;
+  if (Number.isFinite(dur) && t >= dur) { if (!cardAudio.paused) cardAudio.pause(); return; }
+  if (fresh || cardAudio.paused || Math.abs(cardAudio.currentTime - t) > 0.25) {
+    try { cardAudio.currentTime = t; } catch (_) { /* not loaded yet */ }
+    if (cardAudio.paused) cardAudio.play().catch(() => {});
+  }
 }
 function hidePause() {
   $('pause').classList.remove('on');
   $('pause').dataset.key = '';
+  if (!cardAudio.paused) cardAudio.pause();
 }
 
 const fmtHMS = (s) => {
@@ -639,9 +723,10 @@ function drawOverlays(t) {
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '') +          // the viewer's connection
                  `  load ${S.loadLag.toFixed(2)} s`];                             // cue → ready, learned
   if (chan) {
-    const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? 'PAUSE' : chan.names[idx];
+    const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
-    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}` + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : ''),
+    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}` + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : '') +
+                 (chan.follow ? `  follows ${/^\d+$/.test(chan.follow) ? 'channel ' + chan.follow : chan.follow.slice(1)}` : ''),
       `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
       `Next       ${chan.names[nextReal(chan, idx, +1)]}`);
   }

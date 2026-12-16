@@ -107,8 +107,9 @@ OVERLAY_DURATION      = 4.0   # seconds to show overlay after channel change
 # Captions (.srt) shown when a player starts; viewers switch them with "c".
 # movies/pytv.json {"captions_default": …} (set in configure.py) wins.
 CAPTIONS_DEFAULT      = True
-# 3-second pause cards between videos (movies/pytv.json "pause_cards" wins;
-# the setup page sets it).  Off: videos play back to back.
+# Cards between videos for channels that don't choose their own (their
+# channel.json "cards", set on the setup page, wins; so does movies/pytv.json
+# "pause_cards" from older versions).  Off: videos play back to back.
 PAUSE_CARDS           = True
 INFO_OVERLAY_DURATION = 8.0   # seconds to show overlay on “i”
 

@@ -183,8 +183,31 @@ def scan_fonts(dirs: list[str]) -> list[dict]:
     return out
 
 
+# ── the words' default font: Century Schoolbook ───────────────────────────
+# Words on the video (captions, a channel's title and its second line, the
+# words on cards) use it when nothing else is chosen: URW's C059, a free
+# Century Schoolbook (Debian/Ubuntu: fonts-urw-base35).  A copy in
+# movies/fonts wins; without either, DejaVu Sans as before.
+WORDS_FONT = "C059-Roman.otf"
+WORDS_FONT_NAME = "Century Schoolbook"
+WORDS_COLOR = "#fbde15"                 # yellow, 251 222 21
+WORDS_OUTLINE = 6.0                     # black outline, % of the letters' size
+_WORDS_FONT_DIRS = ("/usr/share/fonts/opentype/urw-base35", "/usr/share/fonts/urw-base35",
+                    "/usr/local/share/fonts", os.path.expanduser("~/.local/share/fonts"),
+                    os.path.expanduser("~/Library/Fonts"), "/Library/Fonts", "/opt/homebrew/share/fonts")
+
+
+def words_font(movies: str) -> str | None:
+    """The file of the words' default font (None: not installed)."""
+    for d in (os.path.join(movies, FONT_DIR),) + _WORDS_FONT_DIRS:
+        fp = os.path.join(d, WORDS_FONT)
+        if os.path.isfile(fp):
+            return fp
+    return None
+
+
 # ── drawing (local player) ────────────────────────────────────────────────
-_DEFAULT_FONTS = ("DejaVuSans.ttf", "Arial.ttf", "Helvetica.ttc", "LiberationSans-Regular.ttf")
+_DEFAULT_FONTS =("DejaVuSans.ttf", "Arial.ttf", "Helvetica.ttc", "LiberationSans-Regular.ttf")
 
 
 @functools.lru_cache(maxsize=16)
@@ -255,7 +278,7 @@ def caption_image(text: str, font_path: str | None, size_pct: float, w: int, h: 
                   style: dict | None = None):
     """Captions: centred, wrapped to 90 % of the width, in the site's
     colour and outline (movies/pytv.json "caption_style")."""
-    style = style or {"color": "#ffffff", "outline_color": "#000000", "outline": 8.0}
+    style = style or {"color": WORDS_COLOR, "outline_color": "#000000", "outline": WORDS_OUTLINE}
     px = max(10, round(h * size_pct / 100))
     font = pil_font(font_path, px)
     lines = _wrap(text, font, int(w * 0.9))

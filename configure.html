@@ -65,6 +65,15 @@
   #lchan > h2 { font-size: 1.05rem; margin: .4rem 0 .2rem; display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
   .lsec { border-top: 1px solid var(--line); padding: .7rem 0 .6rem; display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
   .lsec > h3 { flex-basis: 100%; margin: 0; font-size: .95rem; }
+  #cardsTab { display: none; flex: 1; overflow: auto; padding: 0 1rem 2rem; }
+  #cardsTab h2 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
+  .cgrid { display: flex; gap: 1.2rem; align-items: flex-start; flex-wrap: wrap; }
+  .cedit { flex: 1 1 30rem; display: flex; flex-direction: column; gap: .45rem; min-width: 0; }
+  .cside { position: sticky; top: .5rem; display: flex; flex-direction: column; gap: .4rem; flex: 0 1 480px; }
+  .cside .tprev { width: 480px; }
+  .ctextbox { border: 1px solid var(--line); border-radius: .4rem; padding: .45rem .6rem; display: flex; flex-direction: column; gap: .35rem; }
+  .ctextbox .crow { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+  .rules { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .7rem; align-items: center; flex-basis: 100%; max-width: 46rem; }
   #look { display: none; flex: 1; overflow: auto; padding: 0 1rem 2rem; }
   #look h2 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
   .tgrid { display: grid; grid-template-columns: max-content 1fr 4.5em; gap: .25rem .6rem; align-items: center; max-width: 34rem; }
@@ -87,9 +96,8 @@
 <body>
 <header>
   <h1>PyTV setup</h1>
-  <span class="tabs"><button id="tabch" class="sel" title="Which videos each channel plays, its number and name, groups">Channels</button> <button id="tabchlook" title="How each channel looks: presets, pause cards, captions, badge, title, names and phrases, channel change">Channel looks</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button></span>
+  <span class="tabs"><button id="tabch" class="sel" title="Which videos each channel plays, its number and name, groups">Channels</button> <button id="tabchlook" title="How each channel looks: presets, cards between videos, captions, badge, title, names and phrases, channel change">Channel looks</button> <button id="tabcards" title="The cards between videos: templates with their length, fades, sound and words">Cards</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button></span>
   <label title="Whether players start with captions shown – viewers switch them with the “c” key"><input type="checkbox" id="ccdefault"> Captions on at start</label>
-  <label title="A 3-second card between videos, on every channel. Off: videos play back to back (the schedule changes when saved – both players follow it)"><input type="checkbox" id="pausecards"> Pause cards between videos</label>
   <span id="dirty" class="muted"></span>
   <button id="save">Save</button>
   <button id="finish" class="primary">Finish &amp; close</button>
@@ -142,6 +150,7 @@
   <div class="bar chips" id="lchans"></div>
   <div id="lchan"></div>
 </div>
+<div id="cardsTab"></div>
 <div id="look">
   <h2>Screen shape</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The shape of the TV in the browser player – the picture, static, cards, captions and badge all stay inside it, with black around it. The local player uses the whole screen.</p>
@@ -159,7 +168,7 @@
   <p class="hint" style="margin:.2rem 0 .4rem">A channel of its own that shows what is on and coming up: laid out like a cable programme guide, with a row for every public channel – and for the hidden ones each viewer has opened – and a cell per video, as long as it plays, with words from its file name (the names and phrases above). The rows share the screen; when there are too many the grid rolls up slowly. Silent; the local player doesn't show it.</p>
   <div id="guideset"></div>
   <h2>Captions – every channel</h2>
-  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channel looks tab).</p>
+  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channel looks tab); the default font is Century Schoolbook.</p>
   <div id="capstyle"></div>
   <h2>Fonts</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">Fonts in movies/fonts can be used for badges and captions, in both players. Add .ttf or .otf files here (up to 32 MB each).</p>
@@ -224,7 +233,16 @@ function loadState(st) {
   S.roots = st.roots;
   S.copiesOnly = st.copies_only || 0;     // deleted originals kept as copies
   $('ccdefault').checked = st.site ? st.site.captions_default !== false : true;
-  $('pausecards').checked = st.site ? st.site.pause_cards !== false : true;
+  S.cardBuiltin = st.card_builtin || [];       // the ready-made card templates, as they come
+  S.cardWords = st.card_words || {};
+  S.cardTextDef = st.card_text_default || {};
+  S.cardDef = st.card_default || {};
+  S.rulesDef = st.card_rules_default || { every: 'Classic', folder: null, person: null, phrase: null, nth: 0, nth_card: null };
+  S.sounds = st.sounds || [];
+  S.wordsFont = st.words_font || { name: 'Century Schoolbook', found: false };
+  if (S.wordsFont.found) loadWordsFont();
+  S.cardTpls = (st.card_templates || []).map(t => ({ ...t, texts: t.texts.map(x => ({ ...x, font: x.font ? { folder: x.font } : null })) }));
+  if (!S.cardTpls.some(t => t.name === S.cardSel)) S.cardSel = S.cardTpls.length ? S.cardTpls[0].name : null;
   S.groups = ((st.site && st.site.groups) || []).map(g => ({ name: g.name, members: [...g.members] }));
   S.tdef = st.transition_default;
   S.siteLook = { ...(st.site && st.site.transition || st.transition_default) };
@@ -256,7 +274,7 @@ function loadState(st) {
   S.plan = {}; S.orig = {};
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
-    up_next: cs.up_next, card: cs.card && { ...cs.card, keep: true },
+    cards: clone(cs.cards || S.rulesDef), follow: cs.follow || '', card: cs.card && { ...cs.card, keep: true },
     captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null },
     badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
     title: { ...(cs.title || TITLE_DEFAULT), font: cs.title && cs.title.font ? { folder: cs.title.font } : null },
@@ -279,7 +297,7 @@ const st_settings = st => st.settings || {};
 // the classic green "CH 01" box; players draw whatever a channel's badge says
 const BADGE_DEFAULT = { text: 'CH {n}', font: null, size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', always: false, show: true };
 // the channel's title on tuning in (channel_manager.py TITLE_DEFAULT / TITLE_POS, sent by the server)
-let TITLE_DEFAULT = { on: false, text: '{name}', font: null, size: 8, color: '#ffffff', outline: 6, outline_color: '#000000',
+let TITLE_DEFAULT = { on: false, text: '{name}', font: null, size: 8, color: '#fbde15', outline: 6, outline_color: '#000000',
                       box: false, box_color: '#000000', box_alpha: 0.5, pos: 'b3l', sec: 4 };
 let TITLE_POS = { c: [0.5, 0.5, 0.5, 0.5] };
 const TITLE_PLACES = [
@@ -289,7 +307,18 @@ const TITLE_PLACES = [
                                      ['b3l', 'lower third, left'], ['b3', 'lower third, middle'], ['b3r', 'lower third, right']]],
   ['Rule of thirds – on the points', [['p1', 'upper left point'], ['p2', 'upper right point'], ['p3', 'lower left point'], ['p4', 'lower right point']]],
 ];
-const CAP_STYLE_DEFAULT = { color: '#ffffff', outline_color: '#000000', outline: 8 };
+// the words on the video – captions, titles, cards – are Century Schoolbook, yellow, a black outline (captions.py)
+const CAP_STYLE_DEFAULT = { color: '#fbde15', outline_color: '#000000', outline: 6 };
+const WORDS_FAM = 'pv-words';
+function loadWordsFont() {
+  if (loadWordsFont.done) return;
+  loadWordsFont.done = true;
+  new FontFace(WORDS_FAM, `url("api/wordsfont?t=${encodeURIComponent(TOKEN)}")`).load()
+    .then(ff => { document.fonts.add(ff); redrawPreviews(); }).catch(() => {});
+}
+// the font the players use for words when none is picked
+const wordsCss = () => (S.wordsFont && S.wordsFont.found ? `"${WORDS_FAM}",` : '') + '"DejaVu Sans",Arial,sans-serif';
+function redrawPreviews() { drawPreview(); if (S.tab === 'cards') drawCard(); if (S.tab === 'look') renderCapStyle(); }
 // an outline of pct % of the font size, as the players draw it
 function outlineCss(pct, color) {
   if (!(pct > 0)) return 'none';
@@ -313,7 +342,7 @@ const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringif
 //   desc(p), inUse(p): it is what is set now })
 // Every preset is a button: press it to apply it (with an Undo); yours have
 // rename and delete beside them; "+ save" keeps what is set now.
-const rerender = () => S.tab === 'look' ? renderLook() : render();
+const rerender = () => S.tab === 'look' ? renderLook() : S.tab === 'cards' ? renderCards() : render();
 function snapshot() {             // all a preset can change, to undo it
   return JSON.stringify({ settings: S.settings, siteLook: S.siteLook, guide: S.guide });
 }
@@ -369,13 +398,13 @@ function presetPicker(o) {
 }
 
 // A channel preset: everything a channel has but its videos and its name
-// (pause cards, card image, captions, badge, title and their words, tuning look).
-const CH_PARTS = ['up_next', 'card', 'captions', 'badge', 'title', 'transition', 'meta'];
+// (cards between videos, card image, captions, badge, title and their words, tuning look).
+const CH_PARTS = ['cards', 'card', 'captions', 'badge', 'title', 'transition', 'meta'];
 const clone = v => v == null ? null : JSON.parse(JSON.stringify(v));
 function presetOf(st) {
   const out = {};
   for (const k of CH_PARTS) out[k] = clone(st[k]);
-  out.up_next = st.up_next !== false;
+  out.cards = clone(st.cards || S.rulesDef);
   out.card = st.card && st.card.src ? { name: st.card.name, real: st.card.real, src: { ...st.card.src } } : null;
   out.meta = { names: { ...(st.meta && st.meta.names || {}) }, markers: { ...(st.meta && st.meta.markers || {}) } };
   return out;
@@ -385,7 +414,7 @@ function putParts(st, set) {
   const videos = st.meta && st.meta.videos || {};     // each video's own line stays with the channel
   for (const part of CH_PARTS) st[part] = clone(set[part]);
   st.meta = { names: { ...(set.meta && set.meta.names || {}) }, markers: { ...(set.meta && set.meta.markers || {}) }, videos };
-  st.up_next = set.up_next !== false;
+  if (!st.cards) st.cards = clone(S.rulesDef);
   if (!st.badge) st.badge = { ...BADGE_DEFAULT };
   if (!st.title) st.title = { ...TITLE_DEFAULT };
 }
@@ -393,13 +422,14 @@ function chPresetRow(st) {
   return el('div', { className: 'presets', style: 'flex-basis:100%' },
     presetPicker({ label: 'Whole channel', list: 'chPresets',
       hint: 'Give this channel everything in a preset – its videos and its name stay',
-      saveHint: 'Keeps “coming up next”, card image, captions, badge, title (with their words), the channel change and the metadata names and phrases – not the videos, their own lines or the name',
+      saveHint: 'Keeps which cards show between videos, the card image, captions, badge, title (with their words), the channel change and the metadata names and phrases – not the videos, their own lines or the name',
       apply: p => { applyChPreset(S.ch, p); markDirty(); render(); status(`Channel preset “${p.name}” applied to channel ${label(S.ch)}.`); },
       save: () => ({ settings: presetOf(st) }) }),
     st.card && !st.card.src ? el('span', { className: 'muted', textContent: '(its card image is outside the library, so a preset leaves it out)' }) : null);
 }
 const settingsOf = k => {
-  const st = S.settings[k] || (S.settings[k] = { up_next: true, card: null, captions: { on: true, size: 4.5, font: null } });
+  const st = S.settings[k] || (S.settings[k] = { cards: clone(S.rulesDef), follow: '', card: null, captions: { on: true, size: 4.5, font: null } });
+  if (!st.cards) st.cards = clone(S.rulesDef);
   if (!st.badge) st.badge = { ...BADGE_DEFAULT };
   if (!st.title) st.title = { ...TITLE_DEFAULT };
   if (!st.meta) st.meta = { names: {}, markers: {}, videos: {} };
@@ -412,9 +442,12 @@ function fontFromValue(v) {
   if (v.startsWith('p:')) return { path: v.slice(2) };
   return null;
 }
-function fontSelect(cap, after) {
+// words: the default is the words' font (Century Schoolbook) – captions, titles, cards
+function fontSelect(cap, after, words) {
   const sel = el('select', { title: 'Font', onchange: e => { cap.font = fontFromValue(e.target.value); markDirty(); if (after) after(); } });
-  sel.append(el('option', { value: '', textContent: 'Default font (DejaVu Sans / Arial)' }));
+  const W = S.wordsFont || {};
+  sel.append(el('option', { value: '', textContent: words ? `Default font (${W.name || 'Century Schoolbook'}${W.found ? '' : ' – not installed, DejaVu Sans for now'})` : 'Default font (DejaVu Sans / Arial)',
+                            title: words && !W.found ? 'Install the fonts-urw-base35 package (bootstrap.sh does), or put C059-Roman.otf in movies/fonts' : '' }));
   if (FONTS) {
     const g1 = el('optgroup', { label: 'movies/fonts' }), g2 = el('optgroup', { label: 'Other fonts (copied into movies/fonts when saved)' });
     for (const f of FONTS.folder) g1.append(el('option', { value: 'f:' + f.file, textContent: `${f.name} (${f.file})` }));
@@ -438,7 +471,7 @@ function previewFont(f) {                 // a FontFace for a chosen font, by it
     PREVIEW_FONTS.set(v, fam);
     const q = f.folder ? 'folder=' + encodeURIComponent(f.folder) : 'path=' + encodeURIComponent(f.path);
     new FontFace(fam, `url("api/fontfile?${q}&t=${encodeURIComponent(TOKEN)}")`).load()
-      .then(ff => { document.fonts.add(ff); drawPreview(); }).catch(() => status('⚠ could not load that font for the preview'));
+      .then(ff => { document.fonts.add(ff); redrawPreviews(); }).catch(() => status('⚠ could not load that font for the preview'));
   }
   return PREVIEW_FONTS.get(v);
 }
@@ -474,7 +507,7 @@ function drawPreview() {
   tt.style.cssText = `position:absolute;left:0;top:0;white-space:pre;line-height:1.15;` +
     `color:${ti.color};text-shadow:${outlineCss(ti.outline, ti.outline_color)};` +
     `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
-    `font-family:${tfam ? `"${tfam}",` : ''}"DejaVu Sans",Arial,sans-serif;`;
+    `font-family:${tfam ? `"${tfam}",` : ''}${wordsCss()};`;
   const w = tt.offsetWidth, th = tt.offsetHeight;
   tt.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
   tt.style.top = Math.max(0, Math.min(h - th, fy * h - ay * th)) + 'px';
@@ -516,7 +549,7 @@ function badgeEditor(st) {
 // title looks: everything but its own words and on/off (ready-made ones, then yours)
 const titleLook = t => { const { text, on, under, ...s } = t; return JSON.parse(JSON.stringify(s)); };
 const TITLE_PRESETS = () => [
-  { name: 'Lower third, left', style: { pos: 'b3l', size: 8, under_size: 5, box: false, outline: 6, color: '#ffffff', outline_color: '#000000' } },
+  { name: 'Lower third, left', style: { pos: 'b3l', size: 8, under_size: 5, box: false, outline: 6 } },
   { name: 'Lower third, in a box', style: { pos: 'b3l', size: 7, under_size: 4.5, box: true, box_color: '#000000', box_alpha: 0.6, outline: 0 } },
   { name: 'Title card (big, centre)', style: { pos: 'c', size: 11, under_size: 6, box: false, outline: 6 } },
   { name: 'Bottom strip', style: { pos: 'bc', size: 6, under_size: 4.5, box: true, box_color: '#000000', box_alpha: 0.7, outline: 0 } },
@@ -548,7 +581,7 @@ function titleEditor(st) {
     el('div', {}, titlePicker(p => { st.title = withLook(t, p); markDirty(); render(); status(`Title look “${p.name}” applied.`); },
                               () => ({ style: titleLook(t) }), t)),
     el('label', {}, 'Place ', pos, ' for ', num('sec', 1, 30, 0.5, '4em'), ' s (fades in and out)'),
-    el('label', {}, 'Font ', fontSelect(t, drawPreview), ' size ', num('size', 1, 30, 0.5, '4.5em'), ' % of screen height'),
+    el('label', {}, 'Font ', fontSelect(t, drawPreview, true), ' size ', num('size', 1, 30, 0.5, '4.5em'), ' % of screen height'),
     el('label', {}, 'Colour ', el('input', { type: 'color', value: t.color, oninput: e => { t.color = e.target.value; ch(); } }),
       ' outline ', el('input', { type: 'color', value: t.outline_color, oninput: e => { t.outline_color = e.target.value; ch(); } }),
       ' thickness ', el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: t.outline, oninput: e => { t.outline = Number(e.target.value); ch(); } })),
@@ -881,7 +914,7 @@ function renderGuide() {
 // the same colours, under each channel's captions (they are for every channel)
 function capColours() {
   const c = S.capStyle, sample = el('span', { textContent: ' Sample ' });
-  const paint = () => { sample.style.cssText = `font:600 1.1rem "DejaVu Sans",Arial,sans-serif;padding:.1em .4em;background:#567;color:${c.color};text-shadow:${outlineCss(c.outline, c.outline_color)};`; };
+  const paint = () => { sample.style.cssText = `font:600 1.1rem ${wordsCss()};padding:.1em .4em;background:#567;color:${c.color};text-shadow:${outlineCss(c.outline, c.outline_color)};`; };
   const ch = () => { markDirty(); paint(); };
   paint();
   return el('div', { style: 'flex-basis:100%;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap' },
@@ -896,7 +929,7 @@ function capColours() {
 // ── captions: colour and outline for every channel (Look & fonts tab) ───
 function renderCapStyle() {
   const c = S.capStyle, sample = el('div', { textContent: 'This is how the captions look.\nA second line, for good measure.' });
-  const paint = () => { sample.style.cssText = `font:600 1.6rem "DejaVu Sans",Arial,sans-serif;white-space:pre;text-align:center;color:${c.color};text-shadow:${outlineCss(c.outline, c.outline_color)};`; };
+  const paint = () => { sample.style.cssText = `font:600 1.6rem ${wordsCss()};white-space:pre;text-align:center;color:${c.color};text-shadow:${outlineCss(c.outline, c.outline_color)};`; };
   const ch = () => { markDirty(); paint(); val.textContent = c.outline ? c.outline + ' %' : 'none'; };
   const val = el('span', { className: 'muted' });
   paint(); val.textContent = c.outline ? c.outline + ' %' : 'none';
@@ -907,7 +940,7 @@ function renderCapStyle() {
       el('label', {}, 'Outline colour ', el('input', { type: 'color', value: c.outline_color, oninput: e => { c.outline_color = e.target.value; ch(); } })),
       el('label', { title: 'How heavy the outline is, in % of the letters\' size (0: none)' }, 'Outline thickness ',
         el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: c.outline, oninput: e => { c.outline = Number(e.target.value); ch(); } }), ' ', val),
-      el('button', { textContent: 'classic (white, black outline)', onclick: () => { Object.assign(c, CAP_STYLE_DEFAULT); markDirty(); renderCapStyle(); } }))));
+      el('button', { textContent: 'default (yellow, black outline)', onclick: () => { Object.assign(c, CAP_STYLE_DEFAULT); markDirty(); renderCapStyle(); } }))));
 }
 
 // ── the best picture the browser player sends (movies/pytv.json max_quality)
@@ -1134,12 +1167,16 @@ async function removeFont(file, users) {
 }
 function showTab(t) {               // 'ch': channels' videos · 'chlook': their looks · 'look': the site's
   S.tab = t;
-  $('tabch').classList.toggle('sel', t === 'ch'); $('tabchlook').classList.toggle('sel', t === 'chlook'); $('tablook').classList.toggle('sel', t === 'look');
+  $('tabch').classList.toggle('sel', t === 'ch'); $('tabchlook').classList.toggle('sel', t === 'chlook');
+  $('tabcards').classList.toggle('sel', t === 'cards'); $('tablook').classList.toggle('sel', t === 'look');
   $('app').style.display = t === 'ch' ? '' : 'none';
   $('chlooks').style.display = t === 'chlook' ? 'block' : 'none';
+  $('cardsTab').style.display = t === 'cards' ? 'block' : 'none';
   $('look').style.display = t === 'look' ? 'block' : 'none';
-  if (t === 'look') renderLook(); else render();
+  if (t !== 'cards') stopCard();
+  rerender();
 }
+$('tabcards').onclick = () => showTab('cards');
 $('tabch').onclick = () => showTab('ch');
 $('tabchlook').onclick = () => showTab('chlook');
 $('tablook').onclick = () => showTab('look');
@@ -1380,7 +1417,7 @@ function renderGroups() {
       copy('title look', (d, s) => { d.title = { ...s.title, text: d.title.text }; }),
       copy('captions', (d, s) => { d.captions = { ...s.captions }; }),
       copy('card', (d, s) => { d.card = !s.card ? null : s.card.src ? { ...s.card, keep: false } : d.card; }),
-      copy('“coming up next”', (d, s) => { d.up_next = s.up_next; }),
+      copy('cards between videos', (d, s) => { d.cards = clone(s.cards); }),
       copy('channel change', (d, s) => { d.transition = s.transition ? JSON.parse(JSON.stringify(s.transition)) : null; })));
 }
 function renderChanChips() {
@@ -1391,8 +1428,10 @@ function renderChanChips() {
                    textContent: (S.picked.has(k) ? '☑ ' : '☐ ') + label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + ` (${S.plan[k].length})`,
                    onclick: () => { S.picked.has(k) ? S.picked.delete(k) : S.picked.add(k); renderChanChips(); } }) :
     el('button', { className: (k === S.ch ? 'sel ' : '') + (isHidden(k) ? 'hidden' : ''),
-                   textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + (settingsOf(k).shift ? ' ⏱' + shiftText(settingsOf(k).shift) : '') + ` (${S.plan[k].length})`,
-                   title: isHidden(k) ? 'Hidden: not in channel up/down; open with /player?ch=' + hname(k) : '',
+                   textContent: label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') + (follows(k) ? ' ↪' + label(follows(k)) : '') +
+                     (settingsOf(k).shift ? ' ⏱' + shiftText(settingsOf(k).shift) : '') + ` (${(S.plan[rootOf(k) || k] || []).length})`,
+                   title: (isHidden(k) ? 'Hidden: not in channel up/down; open with /player?ch=' + hname(k) : '') +
+                     (follows(k) ? (isHidden(k) ? ' – ' : '') + `Follows channel ${label(follows(k))}: its videos and looks` : ''),
                    onclick: () => { S.ch = k; render(); } })));
 }
 function renderChannels() {
@@ -1414,11 +1453,12 @@ function renderChannels() {
     el('input', { value: st.name || '', maxLength: 40, placeholder: isHidden(S.ch) ? hname(S.ch) : 'e.g. Questions', style: 'width:10em',
                   oninput: e => { st.name = e.target.value; markDirty(); drawPreview(); renderChanChips(); } })));
   bar.push(shiftEditor(st));
+  if (follows(S.ch)) return renderFollower(bar);
   fill($('chbar'), ...bar,
     el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
     el('button', { textContent: 'Clone…', title: 'A new channel with the same videos and looks, running ahead of or behind this one', onclick: () => { S.cloning = S.cloning === S.ch ? null : S.ch; renderChannels(); } }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
-    el('button', { textContent: 'its looks →', title: 'Presets, pause cards, captions, badge, title, names and phrases, channel change', onclick: () => showTab('chlook') }),
+    el('button', { textContent: 'its looks →', title: 'Presets, cards between videos, captions, badge, title, names and phrases, channel change', onclick: () => showTab('chlook') }),
     S.cloning === S.ch ? cloneForm(S.ch) : null);
   $('entries').replaceChildren(...(items.length ? items.map(e => el('div', { className: 'row' },
     el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }),
@@ -1445,27 +1485,31 @@ function renderChLooks() {
   }
   const st = settingsOf(S.ch);
   const sec = (title, ...kids) => el('div', { className: 'lsec' }, el('h3', { textContent: title }), ...kids);
+  if (follows(S.ch)) {
+    const src = rootOf(S.ch);
+    return $('lchan').replaceChildren(
+      el('h2', {}, isHidden(S.ch) ? `Hidden channel ${hname(S.ch)}` : `Channel ${S.ch}`, st.name ? el('span', { textContent: '· ' + st.name }) : null),
+      el('p', {}, `It follows channel ${label(follows(S.ch))}: it has its looks, and whatever is changed there shows here too. `,
+        src ? el('button', { textContent: `channel ${label(src)}'s looks →`, onclick: () => { S.ch = src; renderChLooks(); } }) : null),
+      el('p', { className: 'muted' }, 'Its own time shift and name are on the Channels tab, where it can also stop following and get looks of its own.'));
+  }
   $('lchan').replaceChildren(
     el('h2', {}, isHidden(S.ch) ? `Hidden channel ${hname(S.ch)}` : `Channel ${S.ch}`,
       st.name ? el('span', { textContent: '· ' + st.name }) : null,
-      el('span', { className: 'muted', textContent: `${S.plan[S.ch].length} entries – videos and name on the Channels tab` })),
+      el('span', { className: 'muted', textContent: `${S.plan[S.ch].length} entries – videos and name on the Channels tab` }),
+      followers(S.ch).length ? el('span', { className: 'tag on', textContent: 'followed by ' + followers(S.ch).map(label).join(', '), title: 'They show these looks too' }) : null),
     sec('Presets', chPresetRow(st)),
-    sec('Pause cards',
-      ...($('pausecards').checked ? [
-      el('label', {}, el('input', { type: 'checkbox', checked: st.up_next,
-                                    onchange: e => { st.up_next = e.target.checked; markDirty(); } }),
-         ' “Just played / Coming up next” on pause cards'),
-      el('span', {}, 'Card: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none (black)' }),
+    sec('Cards between videos', ...cardRules(st),
+      el('span', {}, 'Card image: ', st.card ? el('strong', { textContent: st.card.name }) : el('span', { className: 'muted', textContent: 'none' }),
          st.card ? el('button', { textContent: '✕', title: 'No card image', onclick: () => { st.card = null; markDirty(); render(); } }) : null),
       el('div', { className: 'muted', style: 'flex-basis:100%;font-size:.85em' },
-         'Card image: on the Channels tab, find a .png, .jpg or .webp in the library (or type part of its name in Find) and press “card” on it. ',
-         'Copy new images to the server first, e.g. into movies/.')]
-      : [el('span', { className: 'muted', textContent: 'Pause cards are off for every channel (top of the page) – videos play back to back.' })])),
+         'Card image – shown by templates with “the channel\'s card image” on: on the Channels tab, find a .png, .jpg or .webp in the library (or type part of its name in Find) and press “card” on it. ',
+         'Copy new images to the server first, e.g. into movies/.')),
     sec('Captions',
       el('label', {}, el('input', { type: 'checkbox', checked: st.captions.on,
                                     onchange: e => { st.captions.on = e.target.checked; markDirty(); } }),
          ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
-      fontSelect(st.captions),
+      fontSelect(st.captions, null, true),
       el('span', { className: 'muted', style: 'font-size:.85em', title: 'The list is read when this page loads' },
          'More fonts: add them on the Look & fonts tab.'),
       el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
@@ -1511,6 +1555,7 @@ async function browse(root, path) {
   } catch (e) { status('⚠ ' + e.message); }
 }
 function addFile(f) {
+  if (S.ch !== null && follows(S.ch)) { status(`⚠ Channel ${label(S.ch)} follows channel ${label(follows(S.ch))} – add videos there, or stop following first`); return 0; }
   if (S.ch === null || S.plan[S.ch].some(e => e.real === f.real)) return 0;
   S.plan[S.ch].push({ ...f, kind: 'link', keep: false });
   markDirty(); render(); return 1;
@@ -1523,6 +1568,307 @@ async function addFolder(rel) {
     status(`Added ${n} video(s) from ${rel} to channel ${label(S.ch)}` + (L.dirs.length ? ' (sub-folders not included)' : ''));
   } catch (e) { status('⚠ ' + e.message); }
 }
+// ── channels that follow another (a clone that inherits updated settings) ──
+// It has no videos or looks of its own: it plays its source's, with its own
+// time shift (and name).  channel.json {"follow": "1", "shift": …}
+const follows = k => (S.settings[k] && S.settings[k].follow) || '';
+function rootOf(k) {                        // what it really plays (null: its source is gone)
+  const seen = new Set();
+  while (follows(k)) {
+    if (seen.has(k)) return null;
+    seen.add(k); k = follows(k);
+  }
+  return k in S.plan ? k : null;
+}
+const followers = k => keys().filter(x => x !== k && follows(x) && rootOf(x) === k);
+const copyEntry = e => ({ ...e, src: { ...e.src }, kind: e.kind === 'copies' ? 'copies' : 'link', keep: false, rename: true });
+// make channel k a copy of channel src (its videos and looks); stop: k
+// stops following (keeping its shift and name).  The entries left out.
+function copyFrom(k, src, stop) {
+  const own = S.settings[k] || {};
+  if (!src || !(src in S.plan)) { if (stop) own.follow = ''; return 0; }
+  const can = S.plan[src].filter(e => e.src && e.kind !== 'broken');
+  S.plan[k] = can.map(copyEntry);
+  const s0 = settingsOf(src), st = clone(s0);
+  st.card = s0.card && s0.card.src ? { ...clone(s0.card), keep: false } : null;
+  st.follow = '';
+  if (stop) { st.shift = own.shift || 0; st.name = own.name || s0.name || ''; }
+  S.settings[k] = st;
+  return S.plan[src].length - can.length;
+}
+function renderFollower(bar) {
+  const k = S.ch, src = rootOf(k);
+  fill($('chbar'), ...bar,
+    el('span', { className: 'tag on', textContent: `follows channel ${label(follows(k))}`, title: 'Plays its videos with its looks – changes there show here too' }),
+    src ? el('button', { textContent: `go to channel ${label(src)}`, onclick: () => { S.ch = src; render(); } }) : null,
+    el('button', { textContent: 'Stop following…', title: 'Give it its own copy of the videos and looks, to change on their own', onclick: () => {
+      if (!confirm(`Channel ${label(k)} gets its own copy of channel ${label(src || follows(k))}'s videos and looks, and no longer changes with it. Go on?`)) return;
+      const left = copyFrom(k, src, true); markDirty(); render();
+      status(`Channel ${label(k)} has its own videos and looks now` + (left ? ` (${left} missing entr${left > 1 ? 'ies' : 'y'} left out)` : '') + ' – press Save.'); } }),
+    el('button', { textContent: 'Clone…', onclick: () => { S.cloning = S.cloning === k ? null : k; renderChannels(); } }),
+    el('button', { textContent: 'Remove channel', onclick: removeChannel }),
+    S.cloning === k ? cloneForm(k) : null);
+  const items = src ? [...S.plan[src]].sort(byName) : [];
+  $('entries').replaceChildren(
+    el('div', { className: 'row muted', textContent: src ? `Channel ${label(src)}'s videos, as it plays them (change them there):` : `⚠ Channel ${label(follows(k))} is gone – this channel plays nothing until it stops following.` }),
+    ...items.map(e => el('div', { className: 'row', style: 'opacity:.7' }, el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }))));
+}
+
+// ── cards between videos: which template when (channel.json "cards") ───
+const RULE_OFF = '\u0001off';
+function tplSelect(value, none, put, off) {
+  const sel = el('select', { onchange: e => { put(e.target.value === RULE_OFF ? null : e.target.value); } },
+    ...(off ? [el('option', { value: RULE_OFF, textContent: off })] : []),
+    el('option', { value: '', textContent: none }),
+    ...S.cardTpls.map(t => el('option', { value: t.name, textContent: `${t.name} (${t.sec} s)` })));
+  sel.value = value === null || value === undefined ? (off ? RULE_OFF : '') : value;
+  if (value && !S.cardTpls.some(t => t.name === value)) sel.value = 'Classic';
+  return sel;
+}
+function cardRules(st) {
+  const r = st.cards, ch = () => { markDirty(); renderChLooks(); };
+  const nth = el('input', { type: 'number', min: 0, max: 999, value: r.nth || '', placeholder: 'off', style: 'width:5em',
+    onchange: e => { r.nth = Math.max(0, Math.min(999, parseInt(e.target.value, 10) || 0)); if (r.nth && !r.nth_card) r.nth_card = 'Black'; if (!r.nth) r.nth_card = null; ch(); } });
+  const same = '— as between videos —';
+  return [
+    el('div', { className: 'rules' },
+      el('span', {}, 'Between videos'), el('span', {}, tplSelect(r.every, 'no card – videos back to back', v => { r.every = v || ''; ch(); })),
+      el('span', {}, 'At the end of a sub-folder'), el('span', {}, tplSelect(r.folder, 'no card', v => { r.folder = v; ch(); }, same),
+        el('span', { className: 'muted', textContent: ' when the next video is in another folder (e.g. a new question)' })),
+      el('span', {}, 'When the person changes'), el('span', {}, tplSelect(r.person, 'no card', v => { r.person = v; ch(); }, same),
+        el('span', { className: 'muted', textContent: ' from the names in the file names' })),
+      el('span', {}, 'When the question changes'), el('span', {}, tplSelect(r.phrase, 'no card', v => { r.phrase = v; ch(); }, same),
+        el('span', { className: 'muted', textContent: ' the marker number in the file names' })),
+      el('span', {}, 'After every'), el('span', {}, nth, ' th video ', r.nth ? tplSelect(r.nth_card, 'no card', v => { r.nth_card = v || null; if (!v) r.nth = 0; ch(); }) : null)),
+    el('div', { className: 'muted', style: 'flex-basis:100%;font-size:.85em' },
+      'The first that applies wins, in this order: end of sub-folder, person, question, every Nth, between videos. A card adds its length to the schedule – both players follow it. ',
+      el('a', { textContent: 'Make or change templates on the Cards tab', style: 'cursor:pointer;text-decoration:underline', onclick: () => showTab('cards') }), '.'),
+    el('div', { style: 'flex-basis:100%' }, el('button', { textContent: 'same cards on all channels', onclick: () => {
+      for (const k of keys()) if (k !== S.ch) settingsOf(k).cards = clone(r);
+      markDirty(); status('Every channel shows the same cards between videos (press Save).'); } })),
+  ];
+}
+
+// ── the Cards tab: templates for the cards between videos ───────────────
+const RULE_KEYS = ['every', 'folder', 'person', 'phrase', 'nth_card'];
+const tplOf = n => S.cardTpls.find(t => t.name === n);
+const RULE_WORDS = { every: 'between videos', folder: 'end of sub-folder', person: 'person changes', phrase: 'question changes', nth_card: 'every Nth' };
+function tplUsers(name) {
+  const out = [];
+  for (const k of keys()) {
+    if (follows(k)) continue;
+    const r = settingsOf(k).cards, on = RULE_KEYS.filter(x => r[x] === name && (x !== 'nth_card' || r.nth));
+    if (on.length) out.push(`channel ${label(k)} (${on.map(x => x === 'nth_card' ? `every ${r.nth}th` : RULE_WORDS[x]).join(', ')})`);
+  }
+  return out;
+}
+function tplRefs(old, nu) {                 // a template renamed or deleted: what uses it follows
+  const fix = r => { if (!r) return; for (const x of RULE_KEYS) if (r[x] === old) r[x] = nu; };
+  for (const s of Object.values(S.settings)) fix(s && s.cards);
+  for (const p of S.chPresets || []) fix(p.settings && p.settings.cards);
+}
+const uniqueName = base => { let n = base, i = 2; while (tplOf(n)) n = `${base} ${i++}`; return n.slice(0, 40); };
+const CARD = { t: 0, playing: false, raf: 0, audio: null, sample: null };
+function stopCard() {
+  CARD.playing = false; cancelAnimationFrame(CARD.raf);
+  if (CARD.audio) { CARD.audio.pause(); CARD.audio = null; }
+}
+const LIVE_WORDS = ['clock', 'countdown'];
+function fillCard(text, vals) {             // cards.py fill(): lines whose words are all missing go
+  const re = new RegExp('\\{(' + Object.keys(S.cardWords).join('|') + ')\\}', 'g'), out = [];
+  for (const line of text.split('\n')) {
+    const ks = [...line.matchAll(re)].map(m => m[1]).filter(k => !LIVE_WORDS.includes(k));
+    if (ks.length && !ks.some(k => vals[k])) continue;
+    out.push(line.replace(re, (m, k) => LIVE_WORDS.includes(k) ? m : String(vals[k] ?? '')).trimEnd());
+  }
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  while (out.length && !out[0].trim()) out.shift();
+  return out.join('\n');
+}
+function cardSampleVals(k) {                // the words, from channel k's first two videos
+  const fake = { prev: '01_haru_Marker 1.mov', next: '02_ursula_Marker 1.mov', prev_person: 'Haru Tanaka', prev_phrase: 'What does home mean to you?',
+                 next_person: 'Ursula Klein', next_phrase: 'Who taught you to speak?', prev_line: '', next_line: '', n: '01', name: 'Questions' };
+  if (k === null || !(k in S.plan)) return fake;
+  const v = chanVideos(k), T = chanTable(k), lbl = isHidden(k) ? hname(k) : String(k).padStart(2, '0');
+  const one = w => ({ file: w.file, person: T.names[(w.who || '').toLowerCase()] || w.who || '', phrase: T.markers[w.marker] || '', line: underFor(k, w) });
+  if (!v.length) return { ...fake, n: lbl, name: settingsOf(k).name || lbl };
+  const a = one(v[0]), b = one(v[1] || v[0]);
+  return { prev: a.file, next: b.file, prev_person: a.person, prev_phrase: a.phrase, next_person: b.person, next_phrase: b.phrase,
+           prev_line: a.line, next_line: b.line, n: lbl, name: settingsOf(k).name || lbl };
+}
+// the card t s in, as both players draw it
+function drawCard() {
+  const box = $('cprev'), t = tplOf(S.cardSel);
+  if (!box || !t) return;
+  const time = Math.max(0, Math.min(t.sec, CARD.t));
+  const k = CARD.sample, vals = cardSampleVals(k), st = k !== null && k in S.plan ? settingsOf(k) : null;
+  const H = box.clientHeight || 270, W = box.clientWidth || 480;
+  const a = Math.max(0, Math.min(1, Math.min(t.fade_in > 0 ? time / t.fade_in : 1, t.fade_out > 0 ? (t.sec - time) / t.fade_out : 1)));
+  const inner = el('div', { style: `position:absolute;inset:0;background:${t.bg};opacity:${a.toFixed(3)}` });
+  if (t.image) {
+    inner.append(st && st.card ? el('div', { style: `position:absolute;inset:0;background:center/${t.fit} no-repeat url("api/image?real=${encodeURIComponent(st.card.real)}&t=${encodeURIComponent(TOKEN)}")` })
+      : el('div', { className: 'muted', textContent: k !== null ? '(this channel has no card image)' : '(the channel\'s card image)', style: 'position:absolute;left:.4rem;top:.3rem;color:#fff8;font-size:.75rem' }));
+  }
+  const d = new Date(), clock = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const blocks = [];
+  for (const x of t.texts) {
+    const text = fillCard(x.text, vals).split('{clock}').join(clock).split('{countdown}').join(String(Math.max(0, Math.ceil(t.sec - time - 1e-6))));
+    if (!text) continue;
+    const [, , ax] = TITLE_POS[x.pos] || [0.5, 0.5, 0.5, 0.5], fam = previewFont(x.font);
+    const b = el('div', { textContent: text, style: `position:absolute;left:0;top:0;white-space:pre-wrap;line-height:1.15;padding:.1em .3em;max-width:90%;overflow:hidden;` +
+      `font-size:${x.size * H / 100}px;color:${x.color};text-shadow:${outlineCss(x.outline, x.outline_color)};text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
+      `background:${x.box ? hexA(x.box_color, x.box_alpha) : 'transparent'};font-family:${fam ? `"${fam}",` : ''}${wordsCss()}` });
+    b._pos = x.pos; inner.append(b); blocks.push(b);
+  }
+  box.replaceChildren(inner);
+  for (const b of blocks) {                  // its anchor on the spot, kept inside
+    const [fx, fy, ax, ay] = TITLE_POS[b._pos] || [0.5, 0.5, 0.5, 0.5], w = b.offsetWidth, h = b.offsetHeight;
+    b.style.left = Math.max(0, Math.min(W - w, fx * W - ax * w)) + 'px';
+    b.style.top = Math.max(0, Math.min(H - h, fy * H - ay * h)) + 'px';
+  }
+  const sl = $('ctime');
+  if (sl) { sl.max = t.sec; sl.value = time; $('ctimev').textContent = time.toFixed(1) + ' s'; }
+}
+function playCard() {
+  const t = tplOf(S.cardSel); if (!t) return;
+  stopCard();
+  CARD.playing = true;
+  if (t.sound && S.sounds.includes(t.sound)) {
+    CARD.audio = new Audio(`api/soundfile?name=${encodeURIComponent(t.sound)}&t=${encodeURIComponent(TOKEN)}`);
+    CARD.audio.volume = t.volume; CARD.audio.play().catch(() => {});
+  }
+  const t0 = performance.now();
+  const step = () => {
+    if (!CARD.playing) return;
+    CARD.t = (performance.now() - t0) / 1000;
+    if (CARD.t >= t.sec) { CARD.t = t.sec; stopCard(); drawCard(); return; }
+    drawCard(); CARD.raf = requestAnimationFrame(step);
+  };
+  step();
+}
+async function uploadSound(f) {
+  status(`Adding ${f.name}…`);
+  try {
+    const r = await fetch('api/sound?name=' + encodeURIComponent(f.name), { method: 'POST', body: f,
+      headers: { 'X-Token': TOKEN, 'Content-Type': 'application/octet-stream' } });
+    const j = await r.json().catch(() => ({ error: r.status === 413 ? 'too big for the web server' : r.statusText }));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    S.sounds = j.sounds;
+    const t = tplOf(S.cardSel); if (t) { t.sound = j.file; tplChanged(t); }
+    status(`Sound ${j.file} added to movies/sounds.`);
+  } catch (e) { status(`⚠ ${f.name}: ${e.message}`); }
+  renderCards();
+}
+async function removeSound(file) {
+  const users = S.cardTpls.filter(t => t.sound === file).map(t => t.name);
+  if (!confirm(`Delete ${file} from movies/sounds?` + (users.length ? `\nUsed by: ${users.join(', ')} – they become silent.` : ''))) return;
+  try {
+    S.sounds = (await api('api/sound_remove', { file })).sounds;
+    for (const t of S.cardTpls) if (t.sound === file) { t.sound = ''; tplChanged(t); }
+    status(`${file} deleted.` + (users.length ? ' Press Save to keep it so.' : ''));
+  } catch (e) { status('⚠ ' + e.message); }
+  renderCards();
+}
+const tplChanged = t => { if (t.builtin) t.changed = true; markDirty(); };
+function renderCards() {
+  if (S.cardSel === null || !tplOf(S.cardSel)) S.cardSel = S.cardTpls.length ? S.cardTpls[0].name : null;
+  if (CARD.sample === null || !(CARD.sample in S.plan) || follows(CARD.sample)) CARD.sample = keys().find(k => !follows(k) && chanVideos(k).length > 1) ?? keys().find(k => !follows(k)) ?? null;
+  const t = tplOf(S.cardSel);
+  const head = [
+    el('h2', {}, 'Cards between videos'),
+    el('p', { className: 'hint', style: 'margin:.2rem 0 .5rem' },
+      'A template is how a card looks, sounds and how long it shows; both players draw it the same. Each channel picks which template shows between its videos, at the end of a sub-folder, when the person or the question changes or after every Nth video (Channel looks → that channel → Cards between videos). ',
+      'The ready-made ones can be changed (and put back); a new one starts from the one open. Changing a length changes the schedule when saved – both players follow it.'),
+    el('div', { className: 'bar chips', style: 'padding-left:0;border:0' },
+      ...S.cardTpls.map(x => el('button', { className: x.name === S.cardSel ? 'sel' : '', title: (x.builtin ? (x.changed ? 'ready-made, changed' : 'ready-made') : 'yours') + ' – used by: ' + (tplUsers(x.name).join('; ') || 'no channel'),
+        textContent: x.name + (x.builtin ? (x.changed ? ' ✎' : '') : ' ★') + ` · ${x.sec} s`, onclick: () => { stopCard(); CARD.t = 0; S.cardSel = x.name; renderCards(); } })),
+      el('button', { textContent: '+ new template', title: 'A copy of the one open, to change', onclick: () => {
+        const base = t || { ...S.cardDef, texts: [] }, n = uniqueName(t ? t.name + ' copy' : 'My card');
+        S.cardTpls.push({ ...clone(base), name: n, builtin: false, changed: false }); S.cardSel = n; markDirty(); renderCards(); } })),
+  ];
+  if (!t) return $('cardsTab').replaceChildren(...head);
+  const ch = (redraw = true) => { tplChanged(t); if (redraw) drawCard(); };
+  const num = (o, k, min, max, step, w, after) => el('input', { type: 'number', min, max, step, value: o[k], style: `width:${w}`,
+    onchange: e => { let v = Number(e.target.value); if (!Number.isFinite(v)) v = min; o[k] = Math.max(min, Math.min(max, v)); e.target.value = o[k]; if (after) after(); ch(); } });
+  const users = tplUsers(t.name);
+  const pos = x => { const p = el('select', { onchange: e => { x.pos = e.target.value; ch(); } },
+    ...TITLE_PLACES.map(([g, opts]) => el('optgroup', { label: g }, ...opts.map(([v, l]) => el('option', { value: v, textContent: l }))))); p.value = x.pos; return p; };
+  const words = Object.entries(S.cardWords);
+  const textBox = (x, i) => {
+    const ta = el('textarea', { value: x.text, rows: Math.min(6, Math.max(2, x.text.split('\n').length)), maxLength: 1200, spellcheck: false,
+      style: 'width:100%;font-family:monospace', placeholder: 'e.g. Coming up: {next_person}', oninput: e => { x.text = e.target.value; ch(); } });
+    const put = w => { const a = ta.selectionStart ?? ta.value.length, b = ta.selectionEnd ?? a;
+      ta.value = ta.value.slice(0, a) + `{${w}}` + ta.value.slice(b); ta.focus(); ta.selectionStart = ta.selectionEnd = a + w.length + 2; x.text = ta.value; ch(); };
+    const move = d => { const j = i + d; if (j < 0 || j >= t.texts.length) return; [t.texts[i], t.texts[j]] = [t.texts[j], t.texts[i]]; ch(false); renderCards(); };
+    return el('div', { className: 'ctextbox' },
+      el('div', { className: 'crow' }, el('strong', { textContent: `Words ${i + 1}` }),
+        el('button', { textContent: '↑', title: 'Earlier (drawn below the next ones)', disabled: i === 0, onclick: () => move(-1) }),
+        el('button', { textContent: '↓', disabled: i === t.texts.length - 1, onclick: () => move(1) }),
+        el('button', { textContent: '✕', title: 'Remove these words', onclick: () => { t.texts.splice(i, 1); ch(false); renderCards(); } })),
+      ta,
+      el('div', { className: 'presets' }, el('span', { className: 'muted', textContent: 'Put in:' }),
+        ...words.map(([w, tip]) => el('button', { type: 'button', textContent: `{${w}}`, title: tip, style: 'font-size:.8em;padding:.05rem .4rem;font-family:monospace', onclick: () => put(w) }))),
+      el('div', { className: 'crow' }, 'Place ', pos(x), ' font ', fontSelect(x, () => ch(), true), ' size ', num(x, 'size', 1, 30, 0.5, '4.5em'), ' %'),
+      el('div', { className: 'crow' }, 'Colour ', el('input', { type: 'color', value: x.color, oninput: e => { x.color = e.target.value; ch(); } }),
+        ' outline ', el('input', { type: 'color', value: x.outline_color, oninput: e => { x.outline_color = e.target.value; ch(); } }),
+        ' ', el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: x.outline, title: 'Thickness, % of the letters\' size', oninput: e => { x.outline = Number(e.target.value); ch(); } }),
+        el('label', {}, el('input', { type: 'checkbox', checked: x.box, onchange: e => { x.box = e.target.checked; ch(); } }), ' box '),
+        el('input', { type: 'color', value: x.box_color, oninput: e => { x.box_color = e.target.value; ch(); } }),
+        el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: x.box_alpha, title: 'Box opacity', oninput: e => { x.box_alpha = Number(e.target.value); ch(); } })));
+  };
+  const snd = el('select', { onchange: e => { t.sound = e.target.value; ch(false); renderCards(); } },
+    el('option', { value: '', textContent: 'none – silent' }), ...S.sounds.map(n => el('option', { value: n, textContent: n })));
+  snd.value = S.sounds.includes(t.sound) ? t.sound : '';
+  const sndFile = el('input', { type: 'file', accept: 'audio/*,.mp3,.m4a,.ogg,.opus,.wav,.flac', style: 'max-width:14em', onchange: e => { if (e.target.files[0]) uploadSound(e.target.files[0]); e.target.value = ''; } });
+  const nameIn = el('input', { value: t.name, maxLength: 40, disabled: t.builtin, style: 'width:14em', title: t.builtin ? 'Ready-made templates keep their names – “+ new template” for one of your own' : 'Rename: channels using it follow',
+    onchange: e => { const n = e.target.value.replace(/\s+/g, ' ').trim().slice(0, 40);
+      if (!n || n === t.name) { e.target.value = t.name; return; }
+      if (tplOf(n)) { e.target.value = t.name; return status(`⚠ There is already a template “${n}”`); }
+      tplRefs(t.name, n); t.name = n; S.cardSel = n; markDirty(); renderCards(); } });
+  const sample = el('select', { onchange: e => { CARD.sample = e.target.value; drawCard(); } },
+    ...keys().filter(k => !follows(k)).map(k => el('option', { value: k, textContent: 'channel ' + label(k) + (settingsOf(k).name ? ' · ' + settingsOf(k).name : '') })));
+  if (CARD.sample !== null) sample.value = CARD.sample;
+  const edit = el('div', { className: 'cedit' },
+    el('div', { className: 'crow', style: 'display:flex;gap:.5rem;align-items:center;flex-wrap:wrap' }, 'Name ', nameIn,
+      t.builtin ? el('span', { className: 'tag', textContent: t.changed ? 'ready-made, changed' : 'ready-made' }) : el('span', { className: 'tag on', textContent: 'yours' }),
+      t.builtin && t.changed ? el('button', { textContent: 'back to ready-made', onclick: () => {
+        const orig = S.cardBuiltin.find(b => b.name === t.name); if (!orig) return;
+        Object.assign(t, clone(orig), { builtin: true, changed: false }); markDirty(); renderCards(); } }) : null,
+      !t.builtin ? el('button', { textContent: 'Delete…', onclick: () => {
+        if (!confirm(`Delete the template “${t.name}”?` + (users.length ? `\nUsed by ${users.join('; ')} – they get “Classic” instead.` : ''))) return;
+        tplRefs(t.name, 'Classic'); S.cardTpls = S.cardTpls.filter(x => x !== t); S.cardSel = null; markDirty(); renderCards(); } }) : null),
+    el('div', { className: 'muted' }, 'Used by: ' + (users.join('; ') || 'no channel yet – pick it on Channel looks → Cards between videos')),
+    el('div', { className: 'rules', style: 'max-width:40rem' },
+      el('span', {}, 'Length'), el('span', {}, num(t, 'sec', 0.5, 60, 0.5, '5em', () => { t.fade_in = Math.min(t.fade_in, t.sec / 2); t.fade_out = Math.min(t.fade_out, t.sec / 2); }), ' s'),
+      el('span', {}, 'Fade in'), el('span', {}, num(t, 'fade_in', 0, Math.min(10, t.sec / 2), 0.1, '5em'), ' s from black'),
+      el('span', {}, 'Fade out'), el('span', {}, num(t, 'fade_out', 0, Math.min(10, t.sec / 2), 0.1, '5em'), ' s to black'),
+      el('span', {}, 'Background'), el('span', {}, el('input', { type: 'color', value: t.bg, oninput: e => { t.bg = e.target.value; ch(); } })),
+      el('span', {}, 'Picture'), el('span', {}, el('label', {}, el('input', { type: 'checkbox', checked: t.image, onchange: e => { t.image = e.target.checked; ch(); } }), ' the channel\'s card image '),
+        (() => { const f = el('select', { onchange: e => { t.fit = e.target.value; ch(); } }, el('option', { value: 'contain', textContent: 'whole' }), el('option', { value: 'cover', textContent: 'fill the screen' })); f.value = t.fit; return f; })()),
+      el('span', {}, 'Sound'), el('span', { style: 'display:flex;gap:.3rem;flex-wrap:wrap;align-items:center' }, snd,
+        t.sound ? el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: t.volume, title: 'Volume', oninput: e => { t.volume = Number(e.target.value); ch(false); } }) : null,
+        t.sound ? el('button', { textContent: '✕', title: `Delete ${t.sound} from movies/sounds`, onclick: () => removeSound(t.sound) }) : null),
+      el('span', {}, ''), el('span', { className: 'hint' }, 'Add a sound to movies/sounds: ', sndFile, ' – it plays from the start of the card (up to 16 MB).')),
+    ...t.texts.map(textBox),
+    t.texts.length < 8 ? el('div', {}, el('button', { textContent: '+ words', onclick: () => { t.texts.push({ ...clone(S.cardTextDef), text: '{next_person}' }); ch(false); renderCards(); } })) : null,
+    el('details', {}, el('summary', { textContent: 'What the words can say' }),
+      el('div', { className: 'hint', style: 'white-space:pre-wrap;font-family:monospace;margin:.3rem 0' },
+        words.map(([w, tip]) => `{${w}}`.padEnd(15) + tip).join('\n') +
+        '\n\nA line whose words are all empty (e.g. no real name known) is left out.')));
+  const side = el('div', { className: 'cside' },
+    el('div', { id: 'cprev', className: 'tprev', style: `aspect-ratio:${shapeCss()}` }),
+    el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' },
+      el('button', { textContent: '▶ play', title: 'Play the card, with its fades and sound', onclick: playCard }),
+      el('button', { textContent: '■', title: 'Stop', onclick: () => { stopCard(); drawCard(); } }),
+      el('input', { id: 'ctime', type: 'range', min: 0, max: t.sec, step: 0.05, value: Math.min(CARD.t, t.sec), style: 'flex:1', title: 'Seconds into the card',
+                    oninput: e => { stopCard(); CARD.t = Number(e.target.value); drawCard(); } }),
+      el('span', { id: 'ctimev', className: 'muted' })),
+    el('label', { className: 'muted' }, 'Words from ', sample, ' (its first two videos)'));
+  $('cardsTab').replaceChildren(...head, el('div', { className: 'cgrid' }, edit, side));
+  if (CARD.t === 0 && t.fade_in) CARD.t = Math.min(t.sec, t.fade_in + 0.01);   // not a black frame
+  drawCard();
+}
+
 // ── a channel's time shift, and copies of a channel running ahead/behind ──
 const SHIFT_MAX = 30 * 86400;           // channel_manager.py SHIFT_MAX
 function shiftText(sec) {
@@ -1558,6 +1904,8 @@ function cloneForm(src) {
   const to = el('input', { value: String(nums.length ? Math.max(...nums) + 1 : 1), style: 'width:7em', title: 'A number, or a name for a hidden channel' });
   let delta = 6 * 3600;
   const msg = el('span', { className: 'muted' });
+  const base = rootOf(src) || src;                 // a follower's copy: of what it follows
+  const keep = el('input', { type: 'checkbox', checked: true });
   const make = () => {
     const v = to.value.trim();
     let key;
@@ -1571,26 +1919,33 @@ function cloneForm(src) {
       if (hiddenTaken(v)) return void (msg.textContent = `⚠ there is already a hidden channel “${v}”`);
       key = '~' + v;
     }
-    const can = S.plan[src].filter(e => e.src && e.kind !== 'broken');
-    S.plan[key] = can.map(e => ({ ...e, src: { ...e.src }, kind: e.kind === 'copies' ? 'copies' : 'link', keep: false, rename: true }));
-    const s0 = settingsOf(src), st = clone(s0);
-    st.card = s0.card && s0.card.src ? { ...clone(s0.card), keep: false } : null;
-    st.shift = Math.max(-SHIFT_MAX, Math.min(SHIFT_MAX, (s0.shift || 0) + delta));
-    S.settings[key] = st;
-    const left = S.plan[src].length - can.length;
+    const shift = Math.max(-SHIFT_MAX, Math.min(SHIFT_MAX, (settingsOf(src).shift || 0) + delta));
+    const ahead = delta ? `, ${shiftText(delta).replace('+', '').replace('−', '')} ${delta > 0 ? 'ahead' : 'behind'}` : '';
+    if (keep.checked) {                            // follows it: nothing of its own but the time
+      S.plan[key] = [];
+      S.settings[key] = { ...settingsOf(key), follow: base, shift, name: '' };
+      S.cloning = null; S.ch = key; markDirty(); render();
+      return status(`Channel ${label(key)} follows channel ${label(base)}${ahead} – changes to channel ${label(base)} show on it too. Press Save to make it.`);
+    }
+    const left = copyFrom(key, base);
+    settingsOf(key).shift = shift;
     S.cloning = null; S.ch = key; markDirty(); render();
-    status(`Channel ${label(key)} is a copy of channel ${label(src)}` + (delta ? `, ${shiftText(delta).replace('+', '').replace('−', '')} ${delta > 0 ? 'ahead' : 'behind'}` : '') +
+    status(`Channel ${label(key)} is a copy of channel ${label(base)}${ahead}` +
       (left ? ` – ${left} entr${left > 1 ? 'ies' : 'y'} left out (missing, or outside the library)` : '') + '. Press Save to make it.');
   };
-  return el('div', { className: 'clone', style: 'flex-basis:100%;display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-top:.4rem;padding:.4rem .6rem;border:1px solid #9bd;border-radius:.3rem;background:#f3f9ff' },
+  return el('div', { className: 'clone', style: 'flex-basis:100%;display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin-top:.4rem;padding:.4rem .6rem;border:1px solid var(--accent);border-radius:.3rem;background:color-mix(in srgb, var(--accent) 10%, transparent)' },
     el('strong', { textContent: `Copy channel ${label(src)}` }), ' – its videos and looks – to channel ', to, ', running ',
     ...shiftInputs(delta, v => { delta = v; }), ' of it ',
+    el('label', { title: 'On: the copy has no videos or looks of its own – it plays this channel\'s, so editing this channel changes it too (its own time shift and name stay). Off: a separate copy to change on its own.' },
+      keep, ' inherit updated settings (keep following it)'),
     el('button', { textContent: 'Make the copy', onclick: make }),
     el('button', { textContent: 'cancel', onclick: () => { S.cloning = null; renderChannels(); } }), msg);
 }
 function removeChannel() {
-  const real = S.plan[S.ch].filter(e => e.kind === 'file').length;
-  if (!confirm(`Remove channel ${label(S.ch)}?` + (real ? `\n${real} real file(s) stored in its folder stay where they are.` : ''))) return;
+  const real = S.plan[S.ch].filter(e => e.kind === 'file').length, fs = followers(S.ch);
+  if (!confirm(`Remove channel ${label(S.ch)}?` + (real ? `\n${real} real file(s) stored in its folder stay where they are.` : '') +
+               (fs.length ? `\nChannel(s) ${fs.map(label).join(', ')} follow it: they become copies of it of their own.` : ''))) return;
+  for (const k of fs) copyFrom(k, S.ch, true);
   S.plan[S.ch] = S.plan[S.ch].filter(e => e.kind === 'file');
   if (!S.plan[S.ch].length) delete S.plan[S.ch];
   S.ch = keys()[0] ?? null; markDirty(); render();
@@ -1602,6 +1957,7 @@ function moveKey(old, k) {
   if (old in S.settings) { S.settings[k] = S.settings[old]; delete S.settings[old]; }
   if (old in S.orig) { S.orig[k] = S.orig[old]; delete S.orig[old]; }
   for (const g of S.groups || []) g.members = g.members.map(m => m === old ? k : m);
+  for (const s of Object.values(S.settings)) if (s && s.follow === old) s.follow = k;   // its followers follow it on
   if (S.ch === old) S.ch = k;
 }
 // the words a pattern can use: {n} number, {i} 1, 2, 3 …, {name} the channel's
@@ -1629,8 +1985,11 @@ function renderSelBar() {
     el('span', { className: 'muted', textContent: ' – ' }),
     el('button', { textContent: 'Remove…', disabled: !picked.length, onclick: () => {
       const real = picked.reduce((n, k) => n + S.plan[k].filter(e => e.kind === 'file').length, 0);
+      const fs = [...new Set(picked.flatMap(followers))].filter(k => !picked.includes(k));
       if (!confirm(`Remove ${picked.length} channel(s): ${picked.map(label).join(', ')}?` +
-                   (real ? `\n${real} real file(s) stored in their folders stay where they are.` : ''))) return;
+                   (real ? `\n${real} real file(s) stored in their folders stay where they are.` : '') +
+                   (fs.length ? `\nChannel(s) ${fs.map(label).join(', ')} follow one of them: they become copies of their own.` : ''))) return;
+      for (const k of fs) copyFrom(k, rootOf(k), true);
       for (const k of picked) {
         S.plan[k] = S.plan[k].filter(e => e.kind === 'file');
         if (!S.plan[k].length) { delete S.plan[k]; delete S.orig[k]; }
@@ -1798,7 +2157,7 @@ function planBody() {
     : e.rename ? { root: e.src.root, rel: e.src.rel, name: e.name } : { root: e.src.root, rel: e.src.rel };
   for (const k of keys()) {
     const st = settingsOf(k);
-    settings[k] = { up_next: st.up_next, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
+    settings[k] = st.follow ? { follow: st.follow, shift: st.shift || 0, name: (st.name || '').trim() } : { cards: st.cards, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
                     captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
                     badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition, meta: st.meta, shift: st.shift || 0 };
     if (isHidden(k)) {
@@ -1809,7 +2168,8 @@ function planBody() {
       if (S.orig[k] && S.orig[k] !== k) renumber[S.orig[k]] = Number(k);
     }
   }
-  return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked, pause_cards: $('pausecards').checked,
+  return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked,
+                                                  card_templates: S.cardTpls.filter(t => !t.builtin || t.changed).map(({ builtin, changed, ...t }) => t),
                                                   transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, meta_presets: S.metaPresets,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })),
@@ -1831,13 +2191,12 @@ async function save(finish) {
       status('Done.');
       return;
     }
-    loadState(r.state); if (S.tab === 'look') renderLook(); else render();
+    loadState(r.state); rerender();
     status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : ''));
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
 }
 $('ccdefault').onchange = () => markDirty();
-$('pausecards').onchange = () => { markDirty(); render(); };
 $('save').onclick = () => save(false);
 $('finish').onclick = () => save(true);
 addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
@@ -1845,7 +2204,7 @@ addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
 (async () => {
   try {
     loadState(await api('api/state'));
-    api('api/fonts').then(f => { FONTS = f; if (S.tab === 'look') renderLook(); else renderChannels(); }).catch(() => {});
+    api('api/fonts').then(f => { FONTS = f; if (S.tab === 'look' || S.tab === 'cards') rerender(); else renderChannels(); }).catch(() => {});
     await browse(0, '');
   } catch (e) {
     status('⚠ ' + e.message);

@@ -18,6 +18,8 @@ Routes
                           (?device=<name>: also the ones sent to that screen)
   /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
+  /fonts/<file>           fonts of badges, titles, captions and cards
+  /sounds/<file>          the cards' sounds (movies/sounds)
 
 Standalone (no local display / GStreamer needed – e.g. a VPS or the web version):
     python3 web_player.py [--port 8080] [--host ADDR] [--movies DIR] [--remote]
@@ -49,6 +51,7 @@ import time
 import urllib.parse
 
 import captions
+import cards
 import chrony_status
 import config
 from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
@@ -66,6 +69,9 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("image/webp", ".webp")
 mimetypes.add_type("font/ttf", ".ttf")
 mimetypes.add_type("font/otf", ".otf")
+for _ext, _type in ((".m4a", "audio/mp4"), (".aac", "audio/aac"), (".ogg", "audio/ogg"), (".oga", "audio/ogg"),
+                    (".opus", "audio/ogg"), (".mp3", "audio/mpeg"), (".wav", "audio/wav"), (".flac", "audio/flac")):
+    mimetypes.add_type(_type, _ext)
 
 
 # ── schedule export ───────────────────────────────────────────────────────
@@ -225,8 +231,7 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "shift_us": chan.shift_us,        # runs this far ahead of the clock
         "up_next": chan.up_next,
         "subs": subs,                     # cue URL per file (None: no captions)
-        "caption_font": (f"/fonts/{urllib.parse.quote(os.path.basename(chan.caption_font))}"
-                         if chan.caption_font else None),
+        "caption_font": _font_url(chan.caption_font),
         "caption_size": chan.caption_size,
         # the channel badge: words ({n} = channel), look, position
         "badge": {**chan.badge, "font": (
@@ -240,7 +245,30 @@ def _chan_json(chan, media_prefix: str) -> dict:
                  if chan.card else None),
         "name": chan.name,                # its own name ({name} in the badge)
         "transition": chan.transition,    # tuning to it; None: the site's
+        # each card's template (None: a video) and its words, filled in
+        "cards": [c or None for c in chan.cards] if len(chan.cards) == len(files) else None,
+        "card_texts": chan.card_texts if len(chan.card_texts) == len(files) else None,
+        "follow": chan.follow,            # plays that channel's (its videos, looks)
     }
+
+
+def _font_url(fp: str | None) -> str | None:
+    return f"/fonts/{urllib.parse.quote(os.path.basename(fp))}" if fp else None
+
+
+def templates_json(ch_mgr: ChannelManager) -> dict:
+    """The card templates, with their fonts and sounds as URLs."""
+    out = {}
+    fonts = os.path.join(ch_mgr.root_dir, captions.FONT_DIR)
+    sounds = os.path.join(ch_mgr.root_dir, cards.CARD_SOUND_DIR)
+    for name, t in ch_mgr.card_templates.items():
+        snd = t["sound"] if t["sound"] and os.path.isfile(os.path.join(sounds, t["sound"])) else ""
+        out[name] = {**t, "sound": f"/sounds/{urllib.parse.quote(snd)}" if snd else None,
+                     "texts": [{**x, "font": _font_url(os.path.join(fonts, x["font"])
+                                                        if x["font"] and os.path.isfile(os.path.join(fonts, x["font"]))
+                                                        else ch_mgr.words_font)}
+                               for x in t["texts"]]}
+    return out
 
 
 def guide_number(ch_mgr: ChannelManager) -> int | None:
@@ -269,7 +297,7 @@ def _guide_json(ch_mgr: ChannelManager) -> dict:
                                            if first.badge_font else None)}
                   if first else {"text": "CH {n}", "show": True}),
         "title": {**TITLE_DEFAULT, "on": False, "under": "", "font": None},
-        "card": None, "name": g["name"], "transition": None,
+        "card": None, "name": g["name"], "transition": None, "cards": None, "card_texts": None,
         "span_min": g["span"],
         # its look: words at the top, font, size and colours
         "look": {"title": g["title"] or g["name"], "size": g["size"], "spotlight": g["spotlight"],
@@ -328,6 +356,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "captions_default": ch_mgr.captions_default,
         "caption_style": ch_mgr.caption_style,    # colour and outline, every channel
         "title_pos": TITLE_POS, "title_fade": TITLE_FADE,
+        "card_templates": templates_json(ch_mgr),  # the cards between videos
         # lighter copies the browser can ask for (?q=720 on a clip's URL)
         # (no better than the setup page's "best picture", max_quality)
         "qualities": offered(web_copies(ch_mgr.root_dir)["rungs"], ch_mgr.max_quality),
@@ -448,7 +477,16 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
     if path.startswith("/fonts/"):                # caption fonts: movies/fonts
         name = os.path.basename(urllib.parse.unquote(path[7:]))
         fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, name)
+        if not os.path.isfile(fp) and ch_mgr.words_font and name == os.path.basename(ch_mgr.words_font):
+            fp = ch_mgr.words_font                # the words' default (Century Schoolbook)
         if captions.FONT_RE.search(name) and os.path.isfile(fp):
+            return _file(h, fp, head, cache=True)
+        h.send_error(404, "Not found")
+        return True
+    if path.startswith("/sounds/"):               # the cards' sounds: movies/sounds
+        name = os.path.basename(urllib.parse.unquote(path[8:]))
+        fp = os.path.join(ch_mgr.root_dir, cards.CARD_SOUND_DIR, name)
+        if cards.SOUND_RE.search(name) and os.path.isfile(fp):
             return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True

@@ -93,8 +93,8 @@ case "$(uname -s)" in
      echo "Installing GStreamer dependencies..."
      sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 
-     echo "Installing display (OpenGL) libraries and a monospace font..."
-     sudo apt-get install -y libgl1 libegl1 libgles2 fonts-dejavu-core
+     echo "Installing display (OpenGL) libraries, a monospace font and Century Schoolbook (C059)..."
+     sudo apt-get install -y libgl1 libegl1 libgles2 fonts-dejavu-core fonts-urw-base35
 
      echo "Installing Python venv and pip..."
      sudo apt-get install -y python3-venv python3-pip
