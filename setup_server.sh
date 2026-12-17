@@ -10,7 +10,11 @@
 #     (sub)domain when both share a server;
 #   * its own port, 8180 (videoInterleaving uses 8080, 1978, 1980, 2323,
 #     2324, 2423, 2424, 8888, 8890);
-#   * its own systemd unit (pytv-web) and logrotate file.
+#   * its own systemd unit (pytv-web) and logrotate file;
+#   * pytv-copies.path: after each Save in the setup page, the lighter
+#     browser copies of new videos are made by themselves
+#     (utilities/web_copies.py --auto, at the lowest priority; log
+#     pytv-copies.log).  --no-auto-copies leaves them to be made by hand.
 #
 # Run bootstrap.sh first (as your normal user), then:
 #
@@ -20,6 +24,7 @@
 #   bash setup_server.sh --add-domain tv2.example.org      # one more name
 #   bash setup_server.sh --add-domain tv2.example.org --certbot   # …and its certificate
 #   bash setup_server.sh --setup-always                    # setup page always on too
+#   bash setup_server.sh --no-auto-copies                  # no lighter copies after Save
 #   bash setup_server.sh --no-nginx                        # service only
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
 #   bash setup_server.sh --no-ufw-enable                   # add ufw rules, leave it off
@@ -81,6 +86,7 @@ UFW_SETUP=true
 UFW_ENABLE=true
 DRY_RUN=false
 SETUP_ALWAYS=false
+AUTO_COPIES=true
 SETUP_SERVICE="pytv-setup"
 RUN_USER="${SUDO_USER:-}"
 
@@ -106,6 +112,7 @@ while [ "$#" -gt 0 ]; do
         --no-ufw-enable) UFW_ENABLE=false; shift ;;
         --dry-run)   DRY_RUN=true; shift ;;
         --setup-always) SETUP_ALWAYS=true; shift ;;
+        --no-auto-copies) AUTO_COPIES=false; shift ;;
         -h|--help)   usage 0 ;;
         *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
     esac
@@ -313,6 +320,76 @@ EOF
     fi
 elif [ -f "/etc/systemd/system/$SETUP_SERVICE.service" ]; then
     log_info "$SETUP_SERVICE (always-on setup page) is installed and left as it is."
+fi
+
+# --------------------------------------------------------------------------
+# 1c. lighter copies of new videos, made after each Save (web_copies.py --auto)
+# --------------------------------------------------------------------------
+# A Save in the setup page touches movies/.pytv-changed; the path unit then
+# starts one run, which makes every size the setup page's best picture
+# allows for the videos that have none.  A run only touches the stamp when
+# it made something, so the run that follows it finds nothing and ends.
+COPIES_SERVICE="pytv-copies"
+if [ "$AUTO_COPIES" = true ]; then
+    log_step "🎞️  Lighter copies after each Save ($COPIES_SERVICE)"
+    COPIES_LOG="$PROJECT_DIR/$COPIES_SERVICE.log"
+    put_file "/etc/systemd/system/$COPIES_SERVICE.service" <<EOF
+# Written by pytvProject/setup_server.sh – re-run it to change
+# (--no-auto-copies removes it).  Started by $COPIES_SERVICE.path.
+[Unit]
+Description=PyTV lighter browser copies of new videos (web_copies.py --auto)
+After=$SERVICE.service
+
+[Service]
+Type=oneshot
+User=$RUN_USER
+WorkingDirectory=$PROJECT_DIR
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VENV_PY utilities/web_copies.py --auto --movies $MOVIES_DIR
+# encoding takes long and must not get in the player's way
+TimeoutStartSec=infinity
+Nice=19
+CPUSchedulingPolicy=batch
+IOSchedulingClass=idle
+# 1: some copies failed, 3: the disk is nearly full – said in the log
+SuccessExitStatus=1 3
+StandardOutput=append:$COPIES_LOG
+StandardError=append:$COPIES_LOG
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+EOF
+    put_file "/etc/systemd/system/$COPIES_SERVICE.path" <<EOF
+# Written by pytvProject/setup_server.sh – re-run it to change.
+# A Save in the setup page (it touches this file) → $COPIES_SERVICE.service.
+[Unit]
+Description=PyTV: make lighter copies after each Save
+
+[Path]
+PathChanged=$MOVIES_DIR/.pytv-changed
+Unit=$COPIES_SERVICE.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    if [ "$HAVE_SYSTEMD" = true ]; then
+        run systemctl daemon-reload
+        run systemctl enable --now --quiet "$COPIES_SERVICE.path"
+        log_success "$COPIES_SERVICE.path is on: copies are made after each Save (log: $COPIES_LOG)"
+    fi
+elif [ -f "/etc/systemd/system/$COPIES_SERVICE.path" ]; then
+    log_step "🎞️  Lighter copies after each Save: off (--no-auto-copies)"
+    if [ "$HAVE_SYSTEMD" = true ]; then
+        run systemctl disable --now --quiet "$COPIES_SERVICE.path" || true
+    fi
+    run rm -f "/etc/systemd/system/$COPIES_SERVICE.path" "/etc/systemd/system/$COPIES_SERVICE.service"
+    if [ "$HAVE_SYSTEMD" = true ]; then run systemctl daemon-reload; fi
+    log_success "removed; make copies by hand: $VENV_PY utilities/web_copies.py --auto"
 fi
 
 # --------------------------------------------------------------------------

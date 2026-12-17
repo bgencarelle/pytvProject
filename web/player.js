@@ -217,10 +217,22 @@ const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy
 const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => { if (S.debug) console.log(...a); };
+// A clip's MP4 index (its "moov", at the front of the file) must arrive
+// whole before any picture: about 800 bytes per second of clip, in every
+// copy size – 60 KB for a minute, 1.3 MB for half an hour.  On a slow line
+// a long clip's load is mostly that, and a lighter copy doesn't shorten it.
+const INDEX_BPS = 800;
+// its fetch time on this line (as measured, else 1 Mbit/s), with a margin
+const lineBps = () => (S.mbps ? S.mbps * 1e6 : 1e6);
+const indexSecs = (durS) => (durS || 0) * INDEX_BPS * 8 / lineBps() * 1.5;
+const clipSecs = (ch, idx) => (chanOf(ch)?.durations_us[idx] || 0) / 1e6;
 // how far ahead to cue a mid-clip start: the learned load time and a margin
 const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2, S.playLead + 0.2));
 // one more load time measured (cue → ready): rises fast, falls slowly
-function learnLag(sec) {
+function learnLag(sec, durS = 0) {
+  // what the clip's length adds (its index) is not the line's usual load
+  // time: left out, or one long clip would slow every start after it
+  sec = Math.max(0.05, sec - indexSecs(durS) / 1.5);
   const k = sec > S.loadLag ? 0.5 : 0.2;
   S.loadLag = Math.min(12, Math.max(0.05, (1 - k) * S.loadLag + k * sec));
   localStorage.setItem('pytv.loadLag', S.loadLag.toFixed(3));
@@ -248,7 +260,15 @@ function arm(v, ch, idx, pos, retry = 0) {
     stop(v);
     v.dataset.url = '';                  // the next load sets src again: a new request
   };
-  v._stuckT = setTimeout(() => stuck('no answer'), Math.max(STUCK, S.loadLag * 3) * 1000);
+  // "no answer" is no data for STUCK s – a long clip's index still
+  // arriving on a slow line is an answer, and is waited for
+  v._prog = 0;
+  const noAnswer = () => {
+    if (v._armId !== id || v._state !== 'cueing') return;
+    if (performance.now() - v._prog < STUCK * 1000) { v._stuckT = setTimeout(noAnswer, 1000); return; }
+    stuck('no answer');
+  };
+  v._stuckT = setTimeout(noAnswer, Math.max(STUCK, S.loadLag * 3) * 1000);
   v.onerror = () => setTimeout(() => stuck('load failed'), 1000);
   // on screen, still loading after 3 s: the line can't carry this size –
   // a lighter one now (enforce cues it), not after the load gives up
@@ -258,7 +278,7 @@ function arm(v, ch, idx, pos, retry = 0) {
       if (v._armId !== id || v._state !== 'cueing' || v !== active || S.q !== q) return;
       slowLine('slow to load', false);
       if (S.q !== q) stop(v);
-    }, (S.loads ? SLOW_LOAD : SLOW_FIRST) * 1000);
+    }, ((S.loads ? SLOW_LOAD : SLOW_FIRST) + indexSecs(clipSecs(ch, idx))) * 1000);   // + its index
   }
 
   const fire = () => {
@@ -266,7 +286,7 @@ function arm(v, ch, idx, pos, retry = 0) {
     if (v.readyState < 3) { v.addEventListener('canplay', fire, { once: true }); return; }
     const chan = chanOf(ch);
     const now = wallNow();
-    learnLag(now - t0);
+    learnLag(now - t0, clipSecs(ch, idx));
     const [i, o] = locate(chan, now, effRef());
     // wall time when the channel timeline reaches (entry idx, pos)
     const T = chan.total_us;
@@ -395,7 +415,9 @@ function enforce(t) {
     }
   }
   const left = (chan.durations_us[idx] - offUs) / 1e6;
-  if (left < Math.max(6, cueAhead() + 2)) armNext(chan, idx);
+  // the next clip cued in time for its index too (a long one: earlier)
+  const j = nextReal(chan, idx, +1);
+  if (left < Math.max(6, cueAhead() + 2 + indexSecs(chan.durations_us[j] / 1e6))) armNext(chan, idx);
   else upgrade(chan, idx, offUs, left);
 }
 
@@ -1844,6 +1866,7 @@ async function main() {
     v.preservesPitch = false;          // tiny rate trims: resample, don't stretch
     v._state = 'idle';
     v.addEventListener('waiting', () => stalled(v));
+    v.addEventListener('progress', () => { v._prog = performance.now(); });   // data arriving (arm: not stuck)
     watch(v);
   });
 

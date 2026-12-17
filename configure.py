@@ -1378,8 +1378,15 @@ def _web_copy_note(lib: Library) -> list[str]:
         return []
     if not missing:
         return []
+    if os.path.exists(AUTO_COPIES):         # setup_server.sh: pytv-copies.path is on
+        return [f"{len(missing)} video(s) have no lighter browser copies yet – they are "
+                "being made now (pytv-copies.log); until then they play from the original."]
     return [f"{len(missing)} video(s) have no lighter browser copies yet – run on "
-            "the server:  .venv/bin/python utilities/web_copies.py"]
+            "the server:  .venv/bin/python utilities/web_copies.py --auto"]
+
+
+# enabled by setup_server.sh: a Save starts web_copies.py --auto
+AUTO_COPIES = "/etc/systemd/system/multi-user.target.wants/pytv-copies.path"
 
 
 # ── server ────────────────────────────────────────────────────────────────

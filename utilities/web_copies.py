@@ -22,6 +22,12 @@ the original's is heavy) – and each copy is checked against its original
     python3 utilities/web_copies.py --preset medium   # slower, a little smaller
     python3 utilities/web_copies.py --rungs 720,480 --deletable   # originals you may delete
     python3 utilities/web_copies.py --copies-dir /mnt/big/pytv-copies   # keep them there
+    python3 utilities/web_copies.py --auto       # the sizes the setup page allows
+
+--auto makes every size from the setup page's "best picture" down to the
+smallest (720 → 720, 480, 360, 180; the originals → all).  It is what
+runs by itself after each Save in the setup page, when setup_server.sh
+installed pytv-copies.path; a run already going is left to carry on.
 
 Each copy is named after its original, in the same folders, so you can
 see what it is a copy of:
@@ -681,13 +687,39 @@ def rename_copies(movies: str, out_dir: str, index: dict) -> int:
     return n
 
 
-def take_lock(movies: str):
-    """One run at a time (two would overwrite each other's index)."""
+def best_picture(movies: str) -> str:
+    """The setup page's "best picture" (movies/pytv.json max_quality):
+    "source" or a copy's height."""
+    from channel_manager import GLOBAL_SETTINGS, normalize_max_quality
+    try:
+        with open(os.path.join(movies, GLOBAL_SETTINGS), encoding="utf-8") as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    return normalize_max_quality(st.get("max_quality") if isinstance(st, dict) else None)
+
+
+def auto_rungs(movies: str) -> list[str]:
+    """The sizes --auto makes: from the best picture down to the smallest
+    (the originals: all of them; below every size: the smallest)."""
+    best = best_picture(movies)
+    sizes = sorted(RUNGS, key=int, reverse=True)
+    if best == "source":
+        return sizes
+    return [r for r in sizes if int(r) <= int(best)] or sizes[-1:]
+
+
+def take_lock(movies: str, quiet: bool = False):
+    """One run at a time (two would overwrite each other's index).
+    *quiet*: None instead of an exit when another run has it."""
     import fcntl
     f = open(os.path.join(movies, WEB_DIR + ".lock"), "a+")
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
+        if quiet:
+            f.close()
+            return None
         f.seek(0)
         pid = f.read().strip()
         sys.exit(f"web_copies.py is already running here{f' (pid {pid})' if pid else ''}"
@@ -712,8 +744,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--movies", default=config.MOVIES_PATH)
-    ap.add_argument("--rungs", default=",".join(RUNGS),
+    ap.add_argument("--rungs", default=None,
                     help="sizes to make, from " + ", ".join(RUNGS) + " (default: all)")
+    ap.add_argument("--auto", action="store_true",
+                    help="the sizes the setup page's best picture allows, from it down to "
+                         "the smallest; quietly done if a run is already going (what runs "
+                         "after a Save)")
     ap.add_argument("--jobs", type=int, default=1,
                     help="copies made at once (default 1: gentle on a server)")
     ap.add_argument("--crf", type=int, default=DEFAULT_CRF,
@@ -741,7 +777,12 @@ def main() -> int:
     sys.stdout.reconfigure(line_buffering=True)   # each line shows up at once, also in a log
     movies = a.movies if os.path.isabs(a.movies) else os.path.join(ROOT, a.movies)
     movies = os.path.realpath(movies)
-    rungs = [r.strip() for r in a.rungs.split(",") if r.strip()]
+    if a.auto and a.rungs:
+        sys.exit("--auto chooses the sizes itself (setup page: best picture) – leave out --rungs")
+    rungs = (auto_rungs(movies) if a.auto else
+             [r.strip() for r in (a.rungs or ",".join(RUNGS)).split(",") if r.strip()])
+    if a.auto:
+        print(f"auto: best picture {best_picture(movies)} → {', '.join(r + 'p' for r in rungs)}")
     bad = [r for r in rungs if r not in RUNGS]
     if bad:
         sys.exit(f"unknown size(s): {', '.join(bad)} – choose from {', '.join(RUNGS)}")
@@ -756,7 +797,10 @@ def main() -> int:
         print(f"copies in {out_dir}" + (f"  ({_gb(free_bytes(out_dir))} free)"
                                         if os.path.isdir(out_dir) else "  (none yet)"))
     else:
-        held = take_lock(movies)                # noqa: F841 – held until exit
+        held = take_lock(movies, quiet=a.auto)  # noqa: F841 – held until exit
+        if held is None:                        # --auto: one is running, it carries on
+            print("auto: a run is already going – it picks up what was added")
+            return 0
         if a.copies_dir:
             out_dir = place_copies(movies, os.path.expanduser(a.copies_dir), min_free)
         elif os.path.islink(link) and not os.path.isdir(link):
@@ -885,7 +929,7 @@ def main() -> int:
         return 3
 
     lock = threading.Lock()
-    failed = 0
+    failed = made = 0
     room = threading.Lock()
     pending: dict[str, int] = {}              # video → room its copies may still take
     full = threading.Event()                  # no room for another video: start no more
@@ -996,6 +1040,7 @@ def main() -> int:
                         print(f"{tag} {rung}p {name}: NOT made – {got}")
                     else:
                         ent["rungs"][rung] = got
+                        made += 1
                         if rung in ent.get("skip", []):     # left out by older versions
                             ent["skip"].remove(rung)
                         note = "" if got["audio"] == "copied" else "  (audio re-encoded)"
@@ -1017,7 +1062,11 @@ def main() -> int:
         return 130
     done.set()
     ex.shutdown()
-    _touch_changed(movies)
+    # the players told only when there is something new: a run that made
+    # nothing (all failed, no room) must not set off the next --auto run
+    # (pytv-copies.path watches the same stamp), or it would go round
+    if made:
+        _touch_changed(movies)
     if full.is_set():
         print(f"\nSTOPPED: the copies' disk is getting full ({_gb(free_bytes(out_dir))} free "
               f"in {out_dir}; {_gb(min_free)} is kept free, --min-free).  "
