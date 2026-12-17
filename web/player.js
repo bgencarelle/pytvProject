@@ -183,15 +183,68 @@ let standby = vids[1];
 const keyOf = (ch, idx) => `${ch}:${idx}`;
 
 function load(v, ch, idx) {
+  const base = chanOf(ch).files[idx];
+  v.dataset.key = keyOf(ch, idx);
+  // piece by piece (?mse=1, web/feed.js): the size can change mid-clip
+  if (feedable(base)) {
+    const url = 'feed:' + base;
+    if (v.dataset.url !== url) {
+      dropFeed(v);
+      v.dataset.url = url;
+      v._feed = window.PyFeed.create(v, base, feedOpts(v, base));
+      v._warm = false;
+    }
+    return;
+  }
   // a lighter copy when one is chosen (the server sends the original if
   // this clip has none); takes effect from the next clip
-  const url = chanOf(ch).files[idx] + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
-  v.dataset.key = keyOf(ch, idx);
+  const url = base + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
   if (v.dataset.url !== url) {
+    dropFeed(v);
     v.dataset.url = url;
     v.src = url;
     v._warm = false;          // new file = new media pipeline = cold start
   }
+}
+
+// ── piece by piece (web/feed.js) – for now only with ?mse=1 in the link ──
+// The copies are fragmented MP4: the player fetches a few seconds at a
+// time and the size changes between pieces – lighter at once (no stall
+// waiting for the next clip), heavier mid-clip where the sound is the same
+// (720p ↔ 480p), else at the next clip.  The line's speed comes from those
+// fetches, not from speed tests.  The originals, and anything the feed
+// can't play, load whole as before.
+const FEED = new URLSearchParams(location.search).get('mse') === '1' && !!window.PyFeed?.supported;
+S.noFeed = new Set();                  // clips the feed handed back: whole files
+S.feedMbps = 0;                        // the line, from the feed's fetches
+S.feedAt = 0;
+const feedRungs = () => (S.sched.qualities || []).map((q) => q.name).filter((n) => /^\d+$/.test(n));
+const feedable = (base) => FEED && /^\d+$/.test(S.q || '') && !S.noFeed.has(base);
+const kbpsOf = (r) => ((S.sched.qualities || []).find((q) => q.name === r) || {}).kbps || 0;
+function dropFeed(v) {
+  if (v._feed) { v._feed.destroy(); v._feed = null; }
+}
+function feedOpts(v, base) {
+  return {
+    want: () => S.q,
+    rungs: feedRungs,
+    idle: () => v._state === 'idle',
+    onScreen: () => v === active && v._state === 'playing',
+    rate: (mbps) => {
+      S.feedMbps = S.feedMbps ? 0.7 * S.feedMbps + 0.3 * mbps : mbps;
+      S.feedAt = wallNow();
+    },
+    slower: (r) => !!S.feedMbps && S.feedMbps * 1000 < kbpsOf(r) * 1.3,
+    low: () => slowLine('pieces arriving too slowly', false),
+    progress: () => { v._prog = performance.now(); },
+    fail: (why, lasting) => {
+      if (lasting) S.noFeed.add(base);
+      v._feed = null;
+      v.dataset.url = '';                // loaded again: whole, or a fresh feed
+      if (v._state !== 'idle') stop(v);  // enforce / armNext cue it again
+    },
+    log: LOG,
+  };
 }
 
 function stop(v) {
@@ -324,6 +377,13 @@ function arm(v, ch, idx, pos, retry = 0) {
 
   const cue = () => {
     if (v._armId !== id) return;
+    // piece by piece: to the place first, so the warm-up below plays from
+    // there (else the pieces at the clip's start are fetched for nothing)
+    if (!v._warm && v._feed && Math.abs(v.currentTime - pos) > 0.25) {
+      v.addEventListener('seeked', cue, { once: true });
+      v.currentTime = pos;
+      return;
+    }
     if (!v._warm) {
       // An element's first play() is much slower (audio renderer set-up),
       // so warm it up once, muted and hidden, before the real cue.
@@ -426,6 +486,8 @@ function enforce(t) {
  * plays it takes over (the picture changes, nothing stops).  Only for a
  * step up (a slow line waits for the next clip), with time enough left. */
 function upgrade(chan, idx, offUs, left) {
+  // piece by piece: the feed changes size by itself (or at the next clip)
+  if (active._feed) { S.upNow = null; return; }
   const url = chan.files[idx] + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
   if (!S.upNow || S.upNow !== S.q || active._state !== 'playing' || active.dataset.url === url) {
     if (active.dataset.url === url) S.upNow = null;     // done (or it was this already)
@@ -890,7 +952,8 @@ function drawOverlays(t) {
                  `quality ${qualityText()}` +
                  (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '') +          // the viewer's connection
-                 `  load ${S.loadLag.toFixed(2)} s`];                             // cue → ready, learned
+                 `  load ${S.loadLag.toFixed(2)} s` +                             // cue → ready, learned
+                 (active._feed ? `  pieces ${active._feed.rung}p, ${active._feed.ahead().toFixed(0)} s ahead` : '')];
   if (chan) {
     const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
@@ -1632,6 +1695,8 @@ const START_H = 360;                   // the picture's height at the start (aut
 // the time counted is the data's own: from each answer's start on,
 // so a long way to the server (a slow first byte) isn't taken for a slow line
 async function measureSpeed() {        // up to 4 MB in at most 2.5 s
+  // piece by piece: the fetches are the test (lately: within 30 s)
+  if (FEED && S.feedAt && wallNow() - S.feedAt < 30) return S.feedMbps;
   const t0 = performance.now();
   let bytes = 0, busy = 0;
   try {
@@ -1785,7 +1850,11 @@ async function newSettings(v) {
     }
     if (!chanOf(S.ch)) S.ch = chanList()[0];         // its channel is gone
     if (JSON.stringify(chanOf(S.ch) || null) !== before || S.q !== qBefore) {
-      vids.forEach((x) => { stop(x); x.dataset.key = ''; });   // load the new clip now
+      vids.forEach((x) => {                          // load the new clip now
+        stop(x);
+        x.dataset.key = '';
+        if (x._feed) { dropFeed(x); x.dataset.url = ''; }   // its sizes may differ now
+      });
     }
     clipRates.clear();
     await loadGuideHidden();
