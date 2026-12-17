@@ -19,7 +19,14 @@
   const MS = window.ManagedMediaSource || window.MediaSource;
   const AHEAD = 30;         // s of picture kept ready ahead
   const BEHIND = 20;        // s kept behind (going back a little); older is let go
-  const CHUNK = 4;          // s per request (the first after a seek: one piece)
+  const CHUNK = 4;          // s per request at least (the first after a seek: one piece, then doubling)
+  const REFILL = 15;        // s ahead when a full buffer is topped up again – in one go, not
+                            // 4 s every 4 s: a small fetch after an idle moment never reaches
+                            // the line's speed (TCP starts slow again), so a small size made
+                            // the line look as slow as its own bitrate and it never stepped up
+  const CHUNK_BYTES = 1 << 20;   // bytes per request aimed at (up to the room left)
+  const RATE_MIN = 1 << 18;      // a fetch this big at least counts for the line's speed
+  const FETCH_S = 2;             // …and no more than the line (as measured) brings in this long
   const UP_KEEP = 3;        // s of the smaller size kept on a step up (the rest fetched again)
   const HEAD_GUESS = 65536; // the header and piece table: 44 KB for half an hour
   const MOOV_MAX = 262144;  // a bigger header: an ordinary MP4 (an original), not pieces
@@ -133,10 +140,24 @@
       };
       for (const [k, f] of Object.entries(this.on)) v.addEventListener(k, f);
       this.timer = setInterval(() => this.pump(), 500);
-      this.ms.addEventListener('sourceopen', () => this.open().catch((e) => this.fail(String(e), false)),
-                               { once: true });
-      if (MS === window.ManagedMediaSource) v.disableRemotePlayback = true;   // iOS: required
-      v.src = this.url;
+      this.stage = 'opening';                          // how far it got (the info panel)
+      this.ms.addEventListener('sourceopen', () => this.open().catch((e) => {
+        this.stage = `failed: ${e}`;
+        this.fail(String(e), false);
+      }), { once: true });
+      if (MS === window.ManagedMediaSource) {
+        // iOS: remote playback off (required), and the source attached
+        // directly – through an object URL an iPhone's never opened
+        v.disableRemotePlayback = true;
+        try { v.srcObject = this.ms; } catch (_) { v.srcObject = null; v.src = this.url; }
+      } else {
+        v.src = this.url;
+      }
+      // a Media Source that never opens (seen on an iPhone): whole files
+      // instead, until the next tap ('visit': player.js)
+      this.openT = setTimeout(() => {
+        if (this.stage === 'opening') this.fail('never opened (3 s)', 'visit');
+      }, 3000);
     }
 
     src(r) { return `${this.base}?q=${r}`; }
@@ -189,9 +210,12 @@
     }
 
     async open() {
+      clearTimeout(this.openT);
       const r = this.o.want();
+      this.stage = `header ${r}p`;
       const h = await this.head(r);
       if (this.dead) return;
+      this.stage = h.bad ? `header ${r}p: ${h.bad}` : `start ${r}p`;
       if (h.bad) return this.fail(h.bad, true);
       if (!MS.isTypeSupported(h.mime)) return this.fail(`this browser lacks ${h.mime}`, true);
       this.sb = this.ms.addSourceBuffer(h.mime);
@@ -200,6 +224,7 @@
       await this.append(h.init);
       if (this.dead) return;
       try { this.ms.duration = h.dur; } catch (_) { /* fine: the pieces set it */ }
+      this.stage = 'pieces';
       this.o.progress();
       // the player seeks to where it starts (cue) just after this: fetched
       // from there, not first from the start
@@ -294,7 +319,10 @@
         return;
       }
       const end = this.bufEnd(t);
-      if (end !== null && end - t > AHEAD) return;
+      const ahead = end === null ? 0 : end - t;
+      if (ahead > AHEAD) this.full = true;
+      if (this.full && ahead > REFILL && this.pick() === this.rung) return;   // a size change: at once
+      this.full = false;
       this.busy = true;
       const gen = this.gen;
       let more = false;                                // got some: straight on to the next
@@ -322,11 +350,18 @@
           this.rung = r;
           this.mime = h.mime;
         }
+        // how much: one piece first after a seek, then doubling (a quick
+        // start); after that about CHUNK_BYTES, at least CHUNK s, and no
+        // further than the buffer's room (AHEAD + CHUNK)
         const k = Feed.at(h, this.nextT);
-        let j = k;
-        const span = this.pieces > 1 ? CHUNK : 0;
-        while (j + 1 < h.t0.length && h.t0[j + 1] - h.t0[k] < span) j++;
-        this.pieces = Math.min(CHUNK, this.pieces * 2);
+        let j = k, bytes = h.size[k];
+        const room = Math.max(CHUNK, t + AHEAD + CHUNK - h.t0[k]);
+        const most = Math.min(this.pieces, room);
+        const mbps = this.o.mbps ? this.o.mbps() : 0;
+        const aim = mbps ? Math.min(CHUNK_BYTES, mbps * 1e6 / 8 * FETCH_S) : CHUNK_BYTES;
+        const next = () => h.t0[j + 1] - h.t0[k];
+        while (j + 1 < h.t0.length && next() < most && (bytes < aim || next() < CHUNK)) bytes += h.size[++j];
+        this.pieces = Math.min(AHEAD, this.pieces * 2);
         this.ac = new AbortController();
         const t0 = performance.now();
         const res = await fetch(this.src(r), {
@@ -338,20 +373,25 @@
         }
         if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
         const t1 = performance.now();
-        const data = await res.arrayBuffer();
+        // read as it comes: a fetch that won't be done before the picture
+        // runs out (the line just got worse) is let go, and a smaller size
+        // asked for at once – not found out only at its end
+        const data = await this.body(res, bytes, r, t0);
         const t2 = performance.now();
         if (gen !== this.gen || this.dead) return;     // sought elsewhere meanwhile
+        if (!data) { this.pieces = 1; more = true; return; }   // given up: smaller, now
         // the line's speed: the whole fetch less the quickest answer seen
         // (the way there and back) – not the body alone: a reply held
         // back and then handed over at once (a proxy, Chrome's throttling)
         // would look endlessly fast
         firstByte = Math.min(firstByte, (t1 - t0) / 1000);
         const busy = Math.max((t2 - t1) / 1000, (t2 - t0) / 1000 - firstByte);
-        if (data.byteLength >= 32768 && busy > 0.005) this.o.rate(data.byteLength * 8 / 1e6 / busy);
+        if (data.byteLength >= RATE_MIN && busy > 0.005) this.o.rate(data.byteLength * 8 / 1e6 / busy);
         // the fetch took longer than the picture it brought: this size is
         // more than the line carries
         const got = (j + 1 < h.t0.length ? h.t0[j + 1] : h.dur) - h.t0[k];
         const behind = (t2 - t0) / 1000 > got * 0.8;
+        const left = this.ahead();                     // before this fetch is added
         try {
           await this.append(data);
         } catch (e) {
@@ -372,7 +412,7 @@
         if (b.length && b.start(0) < now - BEHIND - 5) await this.remove(0, now - BEHIND);
         // in use (on screen or cued), short of data, and the line slower
         // than this size
-        if (this.o.onScreen() && this.ahead() < 15 && behind) this.o.low(r);
+        if (this.o.onScreen() && left < REFILL && behind) this.o.low(r);
       } catch (e) {
         if (e && e.name === 'AbortError') return;
         if (++this.errors >= 5) return this.fail(`pieces: ${e}`, false);
@@ -385,14 +425,56 @@
       }
     }
 
+    /** a reply's body, or null when given up as too slow (see pump) */
+    async body(res, total, r, t0) {
+      const rd = res.body && res.body.getReader ? res.body.getReader() : null;
+      if (!rd) return res.arrayBuffer();
+      const parts = [];
+      let got = 0, gaveUp = false;
+      const watch = setInterval(() => {
+        const s = (performance.now() - t0) / 1000, left = this.ahead();
+        if (s < 1 || !this.o.onScreen() || left > REFILL) return;
+        const eta = (total - got) * s / Math.max(got, 1);   // at the speed so far
+        if (eta < left - 2) return;
+        if (got >= 32768) this.o.rate(got * 8 / 1e6 / s);   // what the line does now
+        this.o.low(r);
+        if (this.o.want() === r) return;                 // no smaller size: wait it out
+        gaveUp = true;
+        this.o.log(`feed: ${r}p too slow (${(got / 1024).toFixed(0)} of ${(total / 1024).toFixed(0)} KB in ${s.toFixed(1)} s) – smaller`);
+        rd.cancel().catch(() => {});
+      }, 250);
+      try {
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          parts.push(value);
+          got += value.byteLength;
+        }
+      } catch (e) {
+        if (!gaveUp) throw e;
+      } finally {
+        clearInterval(watch);
+      }
+      if (gaveUp || got < total) {
+        if (gaveUp) return null;
+        throw new Error(`cut short (${got} of ${total} bytes)`);
+      }
+      const out = new Uint8Array(got);
+      let at = 0;
+      for (const p of parts) { out.set(p, at); at += p.byteLength; }
+      return out.buffer;
+    }
+
     destroy() {
       if (this.dead) return;
       this.dead = true;
       if (this.ac) this.ac.abort();
       clearInterval(this.timer);
+      clearTimeout(this.openT);
       for (const [k, f] of Object.entries(this.on)) this.v.removeEventListener(k, f);
       try { if (this.ms.readyState === 'open') this.ms.endOfStream(); } catch (_) { /* gone anyway */ }
       URL.revokeObjectURL(this.url);
+      if (this.v.srcObject === this.ms) this.v.srcObject = null;   // the next src takes effect
       this.waiters.forEach((w) => w.ok());              // let a cue waiting on it go on (and find it gone)
       this.waiters = [];
     }

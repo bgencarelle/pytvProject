@@ -47,7 +47,7 @@ const S = {
   staticEnd: 0,
   nextCh: null,
   overlayUntil: 0,
-  info: false,
+  info: new URLSearchParams(location.search).has('info'),   // the info panel (i); ?info: open from the start (a phone: no key)
   started: false,
   frameDur: 1 / 30,
   errEma: null,
@@ -202,6 +202,7 @@ function load(v, ch, idx) {
   if (v.dataset.url !== url) {
     dropFeed(v);
     v.dataset.url = url;
+    if (v.srcObject) v.srcObject = null;   // a feed's (iOS): else it would still play
     v.src = url;
     v._warm = false;          // new file = new media pipeline = cold start
   }
@@ -218,7 +219,7 @@ S.noFeed = new Set();                  // clips the feed handed back: whole file
 S.feedMbps = 0;                        // the line, from the feed's fetches
 S.feedAt = 0;
 const feedRungs = () => (S.sched.qualities || []).map((q) => q.name).filter((n) => /^\d+$/.test(n));
-const feedable = (base) => FEED && /^\d+$/.test(S.q || '') && !S.noFeed.has(base);
+const feedable = (base) => FEED && !S.feedOff && /^\d+$/.test(S.q || '') && !S.noFeed.has(base);
 function dropFeed(v) {
   if (v._feed) { v._feed.destroy(); v._feed = null; }
 }
@@ -236,10 +237,15 @@ function feedOpts(v, base) {
       S.feedMbps = (1 - k) * S.feedMbps + k * mbps;
       S.feedAt = wallNow();
     },
+    mbps: () => S.feedMbps,
     low: (r) => slowLine('pieces arriving too slowly', false, 4, r),
     progress: () => { v._prog = performance.now(); },
+    // lasting: this clip whole from now on; 'visit': every clip until the
+    // next tap or command (a Media Source that won't open – an iPhone may
+    // open it only after a tap)
     fail: (why, lasting) => {
-      if (lasting) S.noFeed.add(base);
+      if (lasting === 'visit') S.feedOff = why;
+      else if (lasting) S.noFeed.add(base);
       v._feed = null;
       v.dataset.url = '';                // loaded again: whole, or a fresh feed
       if (v._state !== 'idle') stop(v);  // enforce / armNext cue it again
@@ -856,6 +862,8 @@ function hidePause() {
 function feedText() {
   const f = active._feed, n = standby._feed;
   let t = '';
+  if (S.feedOff && !f) return `  pieces off: ${S.feedOff}`;
+  if (f && !f.rung) return `  pieces: ${f.stage}, source ${f.ms.readyState}`;
   if (f) {
     const now = f.playing();
     t += `  picture ${now}p` + (f.rung !== now ? `, fetching ${f.rung}p` : '') + `, ${f.ahead().toFixed(0)} s ahead`;
@@ -1012,6 +1020,7 @@ function drawOverlays(t) {
 
 // ── actions (keyboard, remote via /api/events) ──────────────────────────
 function act(a) {
+  S.feedOff = null;                    // a tap or a command: pieces tried again (an iPhone may open them only now)
   switch (a.type) {
     case 'switch_channel': {
       // during the static too: on from the channel it is tuning to (a slow
@@ -1921,6 +1930,7 @@ async function start() {
 const GESTURES = ['pointerup', 'touchend', 'click', 'keydown'];
 function soundOn() {
   GESTURES.forEach((g) => removeEventListener(g, soundOn, true));
+  S.feedOff = null;                    // the first tap: pieces tried again (see act)
   initAudio();
   if (actx.state !== 'running') actx.resume().catch(() => {});
   S.muted = false;
@@ -1935,6 +1945,14 @@ function startMuted() {
   $('sound').classList.add('on');
   GESTURES.forEach((g) => addEventListener(g, soundOn, true));
   start();
+}
+// An iPhone (its own Media Source only, ManagedMediaSource) opens pieces
+// only after a tap on the page: the start screen first, so the first clip
+// plays piece by piece – with sound, as the tap allows it
+const IOS_PIECES = !!window.ManagedMediaSource && !window.MediaSource;
+function tapToStart() {
+  $('start').classList.add('on');
+  GESTURES.forEach((g) => addEventListener(g, soundOn, true));
 }
 // the browser refused to play at all: back to the start screen
 function needTap() {
@@ -1992,6 +2010,7 @@ async function main() {
   // the first tap.
   initAudio();
   if (actx.state === 'running') start();
+  else if (FEED && IOS_PIECES) tapToStart();   // an iPhone opens pieces only after a tap
   else startMuted();
   requestAnimationFrame(tick);
 }
