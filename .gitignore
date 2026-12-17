@@ -8,3 +8,5 @@ bench_results.jsonl
 /.setup-token
 /.setup-run
 /pytv-backups/
+/*.log
+/deletable.txt

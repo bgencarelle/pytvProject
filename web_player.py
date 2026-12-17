@@ -599,7 +599,10 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             sent = alt or playable(fp, ch_mgr.root_dir)
             extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}
                      if is_tester(h) else None)
-            return _file(h, sent, head, cache=True, extra=extra)
+            # no-cache: kept, but asked about each time (a 304, no data, when
+            # it is the same) – one address can mean another file: a new
+            # best picture, a copy made again
+            return _file(h, sent, head, cache=False, extra=extra)
         h.send_error(404, "Not found")
         return True
     return False
