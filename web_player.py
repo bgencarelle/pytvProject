@@ -20,6 +20,7 @@ Routes
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
   /hls/<ch>/<name>?q=     the same copy as an HLS playlist (iPhones; hls.py)
   /hls-test/<size>.m3u8   the timecode test clip (movies/.web-test, web/hlstest.html)
+  /api/log?s=&l=          a ?debug player's log lines → client-debug.log
   /fonts/<file>           fonts of badges, titles, captions and cards
   /sounds/<file>          the cards' sounds (movies/sounds)
 
@@ -164,6 +165,11 @@ def capped(have: dict, q: str, cap: str) -> str | None:
 # reaches the player too (same site), and such a browser may try out the
 # picture versions (q in the player).  Viewers get no controls.
 SETUP_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".setup-run")
+# a ?debug player's own log (what it did, what it showed), sent here so the
+# players on other devices can be read: anyone's ?debug, so kept small
+CLIENT_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "client-debug.log")
+CLIENT_LOG_MAX = 20 << 20           # bytes: no more written past this
+_CLIENT_LOCK = threading.Lock()
 
 
 def is_tester(h) -> bool:
@@ -555,6 +561,12 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         if "sync" in urllib.parse.urlparse(h.path).query:
             return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()}, head)
         return _json(h, {"t": time.time()}, head)
+    if path == "/api/log":                        # ?debug players' logs
+        _client_log(h)
+        h.send_response(204)
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+        return True
     if path == "/api/events":
         return _events(h, ch_mgr)
     if path.startswith("/fonts/"):                # caption fonts: movies/fonts
@@ -677,6 +689,26 @@ def _json(h, obj, head: bool = False) -> bool:
     if not head:                          # HEAD: the headers only
         h.wfile.write(b)
     return True
+
+
+def _client_log(h) -> None:
+    """Append a ?debug player's lines (?s=session&l=lines) to CLIENT_LOG."""
+    q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+    sess = "".join(c for c in q.get("s", ["?"])[0] if c.isalnum())[:12] or "?"
+    lines = q.get("l", [""])[0].splitlines()[:200]
+    if not lines:
+        return
+    stamp = time.strftime("%H:%M:%S")
+    tester = "T" if is_tester(h) else "-"
+    out = "".join(f"{stamp} {sess} {tester} {ln[:2000]}\n" for ln in lines if ln.strip())
+    with _CLIENT_LOCK:
+        try:
+            if os.path.getsize(CLIENT_LOG) > CLIENT_LOG_MAX:
+                return
+        except OSError:
+            pass
+        with open(CLIENT_LOG, "a", encoding="utf-8", errors="replace") as f:
+            f.write(out)
 
 
 def _playlist(h, fp: str, uri: str, head: bool) -> bool:

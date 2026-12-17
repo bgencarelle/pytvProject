@@ -198,7 +198,7 @@ function load(v, ch, idx) {
   }
   // a lighter copy when one is chosen (the server sends the original if
   // this clip has none); takes effect from the next clip
-  const url = base + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
+  const url = clipUrl(base);
   if (v.dataset.url !== url) {
     dropFeed(v);
     v.dataset.url = url;
@@ -208,13 +208,41 @@ function load(v, ch, idx) {
   }
 }
 
-// ── piece by piece (web/feed.js) – for now only with ?mse=1 in the link ──
+// ── HLS: Apple's browsers (Safari, and every iPhone browser – they are all
+// Safari inside) ───────────────────────────────────────────────────────────
+// Their own player reads a fragmented MP4 (the copies) from end to end
+// before it plays: 40–50 MB before the first picture.  The same copy as an
+// HLS playlist (web_player /hls, hls.py: byte ranges into it) plays from
+// the first piece, on schedule (web/hlstest.html: within a frame).  The
+// originals ('source', or a clip without copies) have no playlist: whole,
+// as before (a failed playlist: that clip whole from then on).
+// ?hls=0 off, ?hls=1 on in any browser that plays HLS (tests).
+const UA = navigator.userAgent;
+const APPLE = /AppleWebKit/.test(UA) && !/Chrome\/|Chromium|Edg\/|OPR\/|Android/.test(UA);
+const HLS_ARG = new URLSearchParams(location.search).get('hls');
+const HLS = HLS_ARG !== '0' && (APPLE || HLS_ARG === '1')
+  && !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
+S.noHls = new Set();                   // clips whose playlist failed: whole
+function clipUrl(base) {
+  const q = S.q && S.q !== 'source' ? S.q : '';
+  if (HLS && /^\d+$/.test(q) && base.startsWith('/media/') && !S.noHls.has(base)) {
+    return '/hls/' + base.slice(7) + '?q=' + q;
+  }
+  return base + (q ? '?q=' + q : '');
+}
+
+// ── piece by piece (web/feed.js): Firefox, and any browser with ?mse=1 ──
 // The copies are fragmented MP4: the player fetches a few seconds at a
 // time and the size changes between pieces, up or down, mid-clip (no
 // stall waiting for the next clip).  The line's speed comes from those
 // fetches, not from speed tests.  The originals, and anything the feed
 // can't play, load whole as before.
-const FEED = new URLSearchParams(location.search).get('mse') === '1' && !!window.PyFeed?.supported;
+// Firefox by default: playing a copy whole, it ignores the piece table and
+// reads every piece before the place it is sent to (a seek 23 min into a
+// long clip: over 40 s at 1.5 Mbit/s; pieces: 0.5 s).  ?mse=0 off.
+const MSE_ARG = new URLSearchParams(location.search).get('mse');
+const GECKO = /Firefox\//.test(navigator.userAgent);   // not Firefox on iOS (FxiOS: Safari inside)
+const FEED = (MSE_ARG === '1' || (MSE_ARG !== '0' && GECKO)) && !!window.PyFeed?.supported;
 S.noFeed = new Set();                  // clips the feed handed back: whole files
 S.feedMbps = 0;                        // the line, from the feed's fetches
 S.feedAt = 0;
@@ -276,7 +304,52 @@ const STUCK = 10;         // s: a load with no answer by then is dropped and mad
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
-const LOG = (...a) => { if (S.debug) console.log(...a); };
+const LOG = (...a) => {
+  if (!S.debug) return;
+  console.log(...a);
+  shipLog(a.join(' '));
+};
+// ?debug: the log also goes to the server (web_player /api/log →
+// client-debug.log), so a player on another device can be read; sent every
+// few seconds, the schedule's time first on each line
+const LOG_ID = Math.random().toString(36).slice(2, 8);
+const logBuf = [];
+function shipLog(line) {
+  const t = wallNow();
+  const d = new Date(t * 1000);
+  logBuf.push(`${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')} ${line}`);
+  if (logBuf.length > 400) logBuf.splice(0, logBuf.length - 400);   // offline: the latest
+}
+function sendLog() {
+  while (logBuf.length) {
+    let n = 0, len = 0;                  // up to ~3 KB a request (fits a URL)
+    while (n < logBuf.length && len + logBuf[n].length < 3000) len += logBuf[n++].length + 1;
+    const part = logBuf.splice(0, Math.max(1, n));
+    fetch(`/api/log?s=${LOG_ID}&l=${encodeURIComponent(part.join('\n').slice(0, 6000))}`,
+          { cache: 'no-store', keepalive: true }).catch(() => {});
+  }
+}
+if (new URLSearchParams(location.search).has('debug')) {
+  setInterval(sendLog, 3000);
+  addEventListener('pagehide', sendLog);
+  shipLog(`start ${navigator.userAgent} screen ${screen.width}x${screen.height}@${devicePixelRatio} ` +
+          `cores ${navigator.hardwareConcurrency || '?'} memory ${navigator.deviceMemory || '?'} GB ${location.search}`);
+}
+// ?debug: a line whenever what is on screen changes – each player's clip,
+// state, place and whether it shows, against the schedule's clip and place
+let showSig = '';
+function traceShow(t) {
+  const chan = chanOf(S.ch);
+  if (!chan || !chan.total_us || chan.guide) return;
+  const [i, o] = locate(chan, t, effRef());
+  const one = (v) => `${v.id}${v === active ? '*' : ''} ${(v.dataset.key || '-').split(':')[1] ?? '-'} ${v._state}` +
+    `${v.classList.contains('on') ? ' SHOWN' : ''}${v.seeking ? ' seeking' : ''}${v.paused ? '' : ' running'}`;
+  const sig = `${one(vids[0])} | ${one(vids[1])} | sched ${S.ch}:${i}`;
+  if (sig === showSig) return;
+  showSig = sig;
+  const at = (v) => v.currentTime.toFixed(2);
+  LOG(`show: ${sig}@${(o / 1e6).toFixed(2)}  (vA @${at(vids[0])}, vB @${at(vids[1])})`);
+}
 // A clip's MP4 index (its "moov", at the front of the file) must arrive
 // whole before any picture: about 800 bytes per second of clip, in every
 // copy size – 60 KB for a minute, 1.3 MB for half an hour.  On a slow line
@@ -329,7 +402,14 @@ function arm(v, ch, idx, pos, retry = 0) {
     stuck('no answer');
   };
   v._stuckT = setTimeout(noAnswer, Math.max(STUCK, S.loadLag * 3) * 1000);
-  v.onerror = () => setTimeout(() => stuck('load failed'), 1000);
+  v.onerror = () => {
+    const url = v.dataset.url || '';
+    if (url.startsWith('/hls/')) {       // no playlist (an original): this clip whole from now on
+      S.noHls.add(chanOf(ch).files[idx]);
+      LOG(`${v.id} no HLS for this clip → whole file`);
+    }
+    setTimeout(() => stuck('load failed'), 1000);
+  };
   // on screen, still loading after 3 s: the line can't carry this size –
   // a lighter one now (enforce cues it), not after the load gives up
   if (S.qAuto && v === active) {
@@ -515,7 +595,7 @@ function enforce(t) {
 function upgrade(chan, idx, offUs, left) {
   // piece by piece: the feed changes size by itself (or at the next clip)
   if (active._feed) { S.upNow = null; return; }
-  const url = chan.files[idx] + (S.q && S.q !== 'source' ? '?q=' + S.q : '');
+  const url = clipUrl(chan.files[idx]);
   if (!S.upNow || S.upNow !== S.q || active._state !== 'playing' || active.dataset.url === url) {
     if (active.dataset.url === url) S.upNow = null;     // done (or it was this already)
     return;
@@ -862,7 +942,8 @@ function hidePause() {
 function feedText() {
   const f = active._feed, n = standby._feed;
   let t = '';
-  if (S.feedOff && !f) return `  pieces off: ${S.feedOff}`;
+  if (!f && (active.dataset.url || '').startsWith('/hls/')) t += '  HLS';
+  if (S.feedOff && !f) return t + `  pieces off: ${S.feedOff}`;
   if (f && !f.rung) return `  pieces: ${f.stage}, source ${f.ms.readyState}`;
   if (f) {
     const now = f.playing();
@@ -1708,6 +1789,7 @@ function slowLine(why, hard, gap = 15, from = null) {
 // ── main loop & start-up ────────────────────────────────────────────────
 function tick() {
   const t = wallNow();
+  if (S.debug && S.phase === 'normal') traceShow(t);
   if (S.phase === 'static') {
     drawStatic();
     // Like the local player, keep the static up until the destination is
@@ -1994,6 +2076,10 @@ async function main() {
     v._state = 'idle';
     v.addEventListener('waiting', () => stalled(v));
     v.addEventListener('progress', () => { v._prog = performance.now(); });   // data arriving (arm: not stuck)
+    if (S.debug) {                     // jumps and ends, for the log
+      v.addEventListener('seeking', () => LOG(`${v.id}${v === active ? '*' : ''} seeking → ${v.currentTime.toFixed(2)}`));
+      v.addEventListener('ended', () => LOG(`${v.id}${v === active ? '*' : ''} ended @${v.currentTime.toFixed(2)}`));
+    }
     watch(v);
   });
 

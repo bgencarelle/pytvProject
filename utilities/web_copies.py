@@ -91,6 +91,7 @@ sys.path.insert(0, ROOT)
 import config                                   # noqa: E402
 from ordering import channel_videos             # noqa: E402
 import captions                                 # noqa: E402
+from copy_length import set_length              # noqa: E402
 try:                                            # the playlist builder's own measure
     from playlist_builder import _probe_duration_us   # noqa: E402
 except Exception:                               # noqa: BLE001 – no PyAV: ffprobe's
@@ -339,6 +340,7 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
     out: dict = {}
     for r, tmp in tmps.items():
         try:
+            set_length(tmp)              # the header's length (Firefox: copy_length.py)
             got = probe(tmp)
             check(src, got)
         except Exception as e:           # noqa: BLE001 – this size only
@@ -372,6 +374,7 @@ def remux_frag(fp: str) -> None:
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if p.returncode:
             raise RuntimeError(_ff_error(p.stderr) or "ffmpeg failed")
+        set_length(tmp)
         check(probe(fp), probe(tmp))
         os.replace(tmp, fp)              # players that have the old file open keep it
     finally:

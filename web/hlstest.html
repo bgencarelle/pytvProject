@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyTV timecode test</title>
+<style>
+  body { margin: 0; background: #000; color: #eee; font: 15px/1.35 system-ui, sans-serif; }
+  video { display: block; width: 100%; max-height: 62vh; background: #111; }
+  #should { font: 600 9vw/1 ui-monospace, Menlo, monospace; color: #6cf; text-align: center; padding: 6px 0; }
+  #out { font: 13px/1.4 ui-monospace, Menlo, monospace; white-space: pre-wrap; padding: 4px 10px; }
+  #bar { padding: 6px 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+  a, button { color: #fff; background: #333; border: 0; border-radius: 6px; padding: 8px 12px; font: inherit; text-decoration: none; }
+  a.on { background: #26a; }
+  #start { position: fixed; inset: 0; background: rgba(0,0,0,.85); display: flex; align-items: center;
+           justify-content: center; font-size: 26px; }
+</style>
+</head>
+<body>
+<video id="v" playsinline webkit-playsinline preload="auto"></video>
+<div id="should">--:--:--.---</div>
+<div id="bar"></div>
+<div id="out">starting…</div>
+<div id="start">tap to start</div>
+<script>
+/* The timecode clip (movies/.web-test: 60 s, each frame its time burned in,
+ * a yellow bar at frame 0–24 of each second, a flash and a beep on each
+ * whole second) plays as if scheduled: position = server time mod 60.
+ *   "should show": what the picture must show now – compare with the
+ *   burned-in time (screenshots).
+ *   picture − schedule: read from the yellow bar where the browser lets a
+ *   page read the picture (the median of the last 3 s).
+ *   picture − its clock: the same, against the element's own currentTime –
+ *   an edit list ignored would show up here (the player trusts that clock).
+ * ?mode=hls|file  ?q=720|480|360|180 */
+const P = new URLSearchParams(location.search);
+const MODE = P.get('mode') || (document.createElement('video').canPlayType('application/vnd.apple.mpegurl') ? 'hls' : 'file');
+const Q = P.get('q') || '720';
+const LEN = 60, FPS = 25;
+const v = document.getElementById('v');
+const $ = (id) => document.getElementById(id);
+let off = 0;                                  // server − local, s
+const now = () => Date.now() / 1000 + off;
+const want = () => ((now() % LEN) + LEN) % LEN;
+const fmt = (t) => { const s = Math.floor(t), ms = Math.round((t - s) * 1000);
+  return `00:00:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`.replace('.1000', '.999'); };
+
+$('bar').innerHTML = ['hls', 'file'].map((m) => `<a class="${m === MODE ? 'on' : ''}" href="?mode=${m}&q=${Q}">${m === 'hls' ? 'HLS' : 'whole file'}</a>`).join('')
+  + ['720', '480', '360', '180'].map((q) => `<a class="${q === Q ? 'on' : ''}" href="?mode=${MODE}&q=${q}">${q}p</a>`).join('');
+
+async function sync() {                       // the quickest of 6 answers
+  let best = 9;
+  for (let i = 0; i < 6; i++) {
+    const t0 = Date.now() / 1000;
+    const r = await (await fetch('/api/time', { cache: 'no-store' })).json();
+    const t1 = Date.now() / 1000;
+    if (t1 - t0 < best) { best = t1 - t0; off = r.t - (t0 + t1) / 2; }
+  }
+  return best;
+}
+
+const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+cv.width = 250; cv.height = 1;
+let readable = null;
+/** frame 0–24 within the second, from the yellow bar (y 640–700 of 720) */
+function barFrame() {
+  if (!v.videoWidth) return null;
+  try {
+    cx.drawImage(v, 0, v.videoHeight * 670 / 720, v.videoWidth, 1, 0, 0, 250, 1);
+    const d = cx.getImageData(0, 0, 250, 1).data;
+    let a = -1, b = -1;
+    for (let x = 0; x < 250; x++) {
+      const r = d[4 * x], g = d[4 * x + 1], bl = d[4 * x + 2];
+      if (r > 180 && g > 140 && bl < 90) { if (a < 0) a = x; b = x; }
+    }
+    readable = true;
+    return a < 0 ? null : Math.floor(((a + b) / 2) / 10);
+  } catch (e) { readable = false; return null; }
+}
+const wrap = (f) => ((f % FPS) + FPS + FPS / 2) % FPS - FPS / 2;   // frames, −12.5…12.5
+const vsSched = [], vsClock = [];
+// the mean of the middle 80 %: frames are whole, the times between them
+// are not – averaged, it reads finer than a frame
+const med = (a) => { if (a.length < 5) return null; const s = [...a].sort((x, y) => x - y);
+  const m = s.slice(Math.floor(s.length * 0.1), Math.ceil(s.length * 0.9)); return m.reduce((x, y) => x + y, 0) / m.length; };
+
+/* frame f is right while the time is within [f, f+1) frames: f + ½ − time
+ * averages 0 when on time.  shownAt: when this frame reaches the screen
+ * (the frame callback says; else now) */
+function sample(mediaTime, shownAt) {
+  const f = barFrame();
+  if (f === null) return;
+  const t = performance.now();
+  const w = want() + ((shownAt ?? t) - t) / 1000;
+  vsSched.push({ t, d: wrap(f + 0.5 - w * FPS) * 1000 / FPS });
+  // the frame's own time (exact) – or the clock now, anywhere in the frame
+  vsClock.push({ t, d: (mediaTime != null ? wrap(f - mediaTime * FPS) : wrap(f + 0.5 - v.currentTime * FPS)) * 1000 / FPS });
+  for (const a of [vsSched, vsClock]) while (a.length && a[0].t < t - 3000) a.shift();
+}
+function onFrame(_n, meta) { sample(meta.mediaTime, meta.expectedDisplayTime); v.requestVideoFrameCallback(onFrame); }
+
+let seeks = 0, stalls = 0, startedAt = 0, firstAt = 0;
+function steer() {                            // keep the element on the schedule
+  if (v.paused || v.seeking || v.readyState < 3) return;
+  const d = v.currentTime - want();
+  if (Math.abs(d) > 0.5 && seeks < 20) { seeks++; v.currentTime = want() + 0.3; return; }
+  v.playbackRate = Math.abs(d) < 0.01 ? 1 : 1 - Math.max(-0.05, Math.min(0.05, d * 0.5));
+}
+
+function draw() {
+  $('should').textContent = fmt(want());
+  if (!('requestVideoFrameCallback' in v) && !v.paused) sample(null, null);
+  const m1 = med(vsSched.map((x) => x.d)), m2 = med(vsClock.map((x) => x.d));
+  const read = readable === false ? 'this browser does not let the page read the picture: use screenshots'
+    : m1 === null ? 'reading the picture…'
+      : `picture − schedule   ${m1 >= 0 ? '+' : ''}${m1.toFixed(0)} ms (late if +)\npicture − its clock  ${m2 >= 0 ? '+' : ''}${m2.toFixed(0)} ms`;
+  $('out').textContent = `${MODE === 'hls' ? 'HLS' : 'whole file'} ${Q}p   picture ${v.videoHeight || '–'}p   ${v.paused ? 'paused' : 'playing'}\n`
+    + `clock − schedule     ${((v.currentTime - want()) * 1000).toFixed(0)} ms (rate ${v.playbackRate.toFixed(3)})\n`
+    + `${read}\n`
+    + `first picture after ${firstAt ? ((firstAt - startedAt) / 1000).toFixed(1) + ' s' : '…'}   seeks ${seeks}   stalls ${stalls}\n`
+    + (v.error ? `error ${v.error.code} ${v.error.message || ''}\n` : '')
+    + navigator.userAgent;
+  requestAnimationFrame(draw);
+}
+
+async function start() {
+  $('start').remove();
+  startedAt = performance.now();
+  v.src = MODE === 'hls' ? `/hls-test/${Q}.m3u8` : `/hls-test/${Q}.mp4`;
+  v.play().catch(() => {});                   // inside the tap: sound allowed
+  const rtt = await sync();
+  $('out').dataset.rtt = rtt;
+  await new Promise((ok) => (v.readyState >= 1 ? ok() : v.addEventListener('loadedmetadata', ok, { once: true })));
+  v.currentTime = want() + 0.3;
+  v.addEventListener('playing', () => { if (!firstAt) firstAt = performance.now(); }, { once: false });
+  v.addEventListener('waiting', () => { if (firstAt) stalls++; });
+  v.loop = true;
+  v.play().catch(() => {});
+  if ('requestVideoFrameCallback' in v) v.requestVideoFrameCallback(onFrame);
+  setInterval(steer, 250);
+}
+$('start').addEventListener('click', start, { once: true });
+if (P.has('auto')) start();                   // the tests here: no tap
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
