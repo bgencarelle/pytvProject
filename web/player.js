@@ -209,9 +209,8 @@ function load(v, ch, idx) {
 
 // ── piece by piece (web/feed.js) – for now only with ?mse=1 in the link ──
 // The copies are fragmented MP4: the player fetches a few seconds at a
-// time and the size changes between pieces – lighter at once (no stall
-// waiting for the next clip), heavier mid-clip where the sound is the same
-// (720p ↔ 480p), else at the next clip.  The line's speed comes from those
+// time and the size changes between pieces, up or down, mid-clip (no
+// stall waiting for the next clip).  The line's speed comes from those
 // fetches, not from speed tests.  The originals, and anything the feed
 // can't play, load whole as before.
 const FEED = new URLSearchParams(location.search).get('mse') === '1' && !!window.PyFeed?.supported;
@@ -395,7 +394,7 @@ function arm(v, ch, idx, pos, retry = 0) {
     if (v._armId !== id) return;
     // piece by piece: the pieces at *pos* fetched before the seek (Firefox
     // seeks only into data it has: feed.js goTo)
-    if (v._feed && v._feed.sb && v._feed.bufEnd(pos) === null) {
+    if (v._feed && v._feed.sb && !v._feed.has(pos)) {
       v._feed.goTo(pos).then(() => { if (v._armId === id) cue(); });
       return;
     }
@@ -852,6 +851,18 @@ function hidePause() {
   if (!cardAudio.paused) cardAudio.pause();
 }
 
+// piece by piece (?mse=1): the size playing now and the one fetched (they
+// differ for up to 30 s after a change), and the next clip's, loading
+function feedText() {
+  const f = active._feed, n = standby._feed;
+  let t = '';
+  if (f) {
+    const now = f.playing();
+    t += `  picture ${now}p` + (f.rung !== now ? `, fetching ${f.rung}p` : '') + `, ${f.ahead().toFixed(0)} s ahead`;
+  }
+  if (n && standby._state !== 'idle') t += `\nnext clip ${n.rung}p, ${n.ahead().toFixed(0)} s loaded (${standby._state})`;
+  return t;
+}
 const fmtHMS = (s) => {
   s = Math.max(0, Math.floor(s));
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
@@ -972,11 +983,11 @@ function drawOverlays(t) {
   const rate = chan ? clipRate(chan, idx) : null;
   // short lines: the panel is narrow on a phone (longer ones wrap, CSS)
   const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`,
-                 `quality ${qualityText()}` +
+                 `${active._feed ? 'wanted' : 'quality'} ${qualityText()}` +
                  (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : ''),           // the viewer's connection
                  `load ${S.loadLag.toFixed(2)} s` +                               // cue → ready, learned
-                 (active._feed ? `  pieces ${active._feed.rung}p, ${active._feed.ahead().toFixed(0)} s ahead` : '')];
+                 feedText()];
   if (chan) {
     const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
@@ -1837,6 +1848,8 @@ async function climbOnce() {
   S.qUpAt = wallNow();                  // a stall soon after: back down (stalled)
   LOG(`line proven → ${S.q}`);
 }
+// the size wanted (auto: what the line carries) – with pieces, the picture
+// follows within the 30 s already loaded (feedText)
 const qualityText = () => (S.q === 'source' ? 'original' : S.q + 'p') + (S.qAuto ? ' (auto)' : S.sched.tester ? ' (chosen)' : ' (link)');
 // the setup page's "best picture": the originals, or no better than a copy
 const maxIsSource = () => (S.sched.max_quality || 'source') === 'source';

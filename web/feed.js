@@ -6,11 +6,9 @@
  * (ftyp, moov) and a table of their one-second pieces (sidx), the pieces'
  * keyframes on the same seconds in every size.  This fetches the header,
  * then a few seconds of pieces at a time (byte ranges of the same files the
- * player otherwise loads whole), from whichever size the player wants now:
- *   • a lighter size: from the next piece on;
- *   • a heavier one: from the next piece only where its sound is the same
- *     (720p and 480p carry the original's; 360p and 180p their own) – a
- *     change of sound mid-clip can click, so that waits for the next clip.
+ * player otherwise loads whole), from whichever size the player wants now,
+ * up or down, from the next piece on.  (Between 480p and 360p the sound
+ * changes too – 360p and 180p carry their own – which may click once.)
  * The video element behaves as with a whole file (seeking, readyState,
  * 'ended'), so the player's cue & fire and sync work as they are.
  * Anything it can't play (not fragmented, a codec the browser lacks) is
@@ -22,6 +20,7 @@
   const AHEAD = 30;         // s of picture kept ready ahead
   const BEHIND = 20;        // s kept behind (going back a little); older is let go
   const CHUNK = 4;          // s per request (the first after a seek: one piece)
+  const UP_KEEP = 3;        // s of the smaller size kept on a step up (the rest fetched again)
   const HEAD_GUESS = 65536; // the header and piece table: 44 KB for half an hour
   const MOOV_MAX = 262144;  // a bigger header: an ordinary MP4 (an original), not pieces
 
@@ -86,14 +85,8 @@
     const avc = find(u8, moov.p, mEnd, 'avcC');
     if (avc < 0) return { bad: 'not H.264' };
     const codecs = [`avc1.${hex2(u8[avc + 5])}${hex2(u8[avc + 6])}${hex2(u8[avc + 7])}`];
-    let sound = '';
     const es = find(u8, moov.p, mEnd, 'esds'), op = find(u8, moov.p, mEnd, 'dOps');
-    const at = es >= 0 ? es : op;
-    if (at >= 0) {
-      codecs.push(es >= 0 ? esdsCodec(u8, dv, es) || 'mp4a.40.2' : 'opus');
-      const end = at - 4 + dv.getUint32(at - 4);
-      for (let k = at; k < end; k++) sound += hex2(u8[k]);    // the same sound: the same bytes
-    }
+    if (es >= 0 || op >= 0) codecs.push(es >= 0 ? esdsCodec(u8, dv, es) || 'mp4a.40.2' : 'opus');
     // the pieces: where each is, and when it starts
     let o = sidx.p + sidx.hdr;
     const ver = u8[o];
@@ -119,7 +112,7 @@
     }
     if (!n) return { bad: 'no pieces' };
     return { init: buf.slice(0, mEnd), t0, off, size: sz, dur: t,
-             mime: `video/mp4; codecs="${codecs.join(', ')}"`, sound };
+             mime: `video/mp4; codecs="${codecs.join(', ')}"` };
   }
 
   class Feed {
@@ -130,7 +123,7 @@
     constructor(v, base, o) {
       Object.assign(this, { v, base, o, heads: new Map(), rung: null, mime: null, sb: null,
                             nextT: 0, gen: 0, busy: false, dead: false, ac: null, pieces: 1,
-                            started: false, errors: 0, waitUntil: 0, waiters: [] });
+                            started: false, errors: 0, waitUntil: 0, waiters: [], spans: [] });
       this.ms = new MS();
       this.url = URL.createObjectURL(this.ms);
       this.on = {
@@ -213,13 +206,26 @@
       setTimeout(() => { this.started = true; this.pump(); }, 60);
     }
 
-    /** where the buffered data that *t* is in ends (null: not buffered) */
-    bufEnd(t) {
+    /** where the buffered data that *t* is in ends (null: not buffered).
+     * A little slack before a range: a clip's first piece may start a
+     * frame late (Safari: 0.02–0.08 s, its own take on the copies' timing) */
+    bufEnd(t, slack = 0.1) {
       const b = this.sb ? this.sb.buffered : null;
-      for (let i = 0; b && i < b.length; i++) if (b.start(i) <= t + 0.05 && b.end(i) > t) return b.end(i);
+      for (let i = 0; b && i < b.length; i++) if (b.start(i) <= t + slack && b.end(i) > t) return b.end(i);
       return null;
     }
-    ahead() { const t = this.v.currentTime, e = this.bufEnd(t); return e === null ? 0 : e - t; }
+    /** the data at *t* is in: by the browser's word, or a piece fetched for
+     * it is (and the browser holds data just after – not let go since) */
+    has(t) {
+      if (this.bufEnd(t) !== null) return true;
+      return this.spans.some((x) => x.a <= t + 0.001 && t < x.b) && this.bufEnd(t + 0.5, 0.5) !== null;
+    }
+    ahead() { const t = this.v.currentTime, e = this.bufEnd(t, 0.25); return e === null ? 0 : e - t; }
+    /** the size of the picture at the play point (the pieces there) */
+    playing() {
+      const t = this.v.currentTime, x = this.spans.find((y) => y.a <= t + 0.001 && t < y.b);
+      return x ? x.r : this.rung;
+    }
     static at(h, t) {                                  // the piece *t* is in
       let lo = 0, hi = h.t0.length - 1;
       while (lo < hi) { const m = (lo + hi + 1) >> 1; if (h.t0[m] <= t + 0.001) lo = m; else hi = m - 1; }
@@ -232,7 +238,7 @@
      * this (cue).  The other browsers don't mind. */
     goTo(t) {
       const h = this.ready(this.rung);
-      if (this.dead || !h || this.bufEnd(t) !== null) return Promise.resolve();
+      if (this.dead || !h || this.has(t)) return Promise.resolve();
       this.gen++;
       if (this.ac) this.ac.abort();
       this.nextT = h.t0[Feed.at(h, t)];
@@ -241,7 +247,7 @@
       return new Promise((ok) => { this.waiters.push({ t, ok }); this.pump(); });
     }
     arrived() {
-      this.waiters = this.waiters.filter((w) => (this.bufEnd(w.t) !== null ? (w.ok(), false) : true));
+      this.waiters = this.waiters.filter((w) => (this.has(w.t) ? (w.ok(), false) : true));
     }
 
     seeked() {
@@ -264,20 +270,15 @@
 
     /** the size for the next pieces */
     pick() {
-      const list = this.o.rungs(), cur = this.rung;
-      let want = this.o.want();
-      if (!list.includes(want)) return cur;            // the originals (no pieces): as it is
-      const iw = list.indexOf(want), ic = list.indexOf(cur);
-      if (want === cur || ic < 0) return want;
-      if (iw > ic) return want;                        // lighter: at once
-      const mine = this.ready(cur);
-      for (let i = iw; i < ic; i++) {                  // heavier: the best with the same sound
-        const h = this.ready(list[i]);
-        if (h && !h.bad && mine && h.sound === mine.sound && h.mime.split(',').length === mine.mime.split(',').length) {
-          return list[i];
-        }
-      }
-      return cur;                                      // a different sound: the next clip
+      const list = this.o.rungs(), cur = this.rung, want = this.o.want();
+      if (!list.includes(want) || want === cur) return cur;   // the originals (no pieces): as it is
+      // the size wanted, from the next piece: once its header is in (pump
+      // waits for it), and only with the same tracks (a copy without sound
+      // can't follow one with it)
+      const h = this.ready(want), mine = this.ready(cur);
+      if (!h) return want;
+      if (h.bad || (mine && h.mime.split(',').length !== mine.mime.split(',').length)) return cur;
+      return want;
     }
 
     async pump() {
@@ -302,6 +303,19 @@
         const h = r === this.rung ? cur : this.ready(r);
         if (!h || h.bad) return;
         if (r !== this.rung) {                         // another size: its header first
+          // a step up: what is loaded past the next few seconds is the
+          // smaller size – let it go and fetch it again bigger (the line
+          // has just proved it can), or the better picture waits 30 s
+          const list = this.o.rungs();
+          if (list.indexOf(r) < list.indexOf(this.rung)) {
+            const cut = h.t0[Feed.at(h, this.v.currentTime + UP_KEEP) + 1];
+            if (cut !== undefined && this.nextT > cut + 1) {
+              await this.remove(cut, Math.max(this.ms.duration || 0, this.nextT) + 1);
+              if (gen !== this.gen) return;
+              this.spans = this.spans.filter((x) => x.a < cut).map((x) => (x.b > cut ? { ...x, b: cut } : x));
+              this.nextT = cut;
+            }
+          }
           if (h.mime !== this.mime && this.sb.changeType) this.sb.changeType(h.mime);
           await this.append(h.init);
           this.o.log(`feed: ${this.rung}p → ${r}p at ${this.nextT.toFixed(0)} s`);
@@ -347,6 +361,8 @@
         }
         if (gen !== this.gen) return;
         this.nextT = j + 1 < h.t0.length ? h.t0[j + 1] : h.dur;
+        this.spans = this.spans.filter((x) => x.b > this.v.currentTime - BEHIND - 5 && (x.b <= h.t0[k] || x.a >= this.nextT));
+        this.spans.push({ a: h.t0[k], b: this.nextT, r });
         this.errors = 0;
         more = true;
         this.arrived();
