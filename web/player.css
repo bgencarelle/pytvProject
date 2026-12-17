@@ -153,7 +153,10 @@ video.on { visibility: visible; }
 #info {
   position: absolute; top: 10px; left: 10px; margin: 0; display: none;
   font-size: max(12px, calc(var(--h) * 1.7)); color: #fff; padding: 6px 10px;
-  background: rgba(0,0,0,.7); max-width: 60%; overflow: hidden;
+  background: rgba(0,0,0,.7); overflow: auto;
+  /* the whole screen if need be (a phone), a long line wrapping, not cut */
+  max-width: calc(100% - 20px); max-height: calc(100% - 20px); box-sizing: border-box;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
 #info.on { display: block; }
 

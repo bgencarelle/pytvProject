@@ -970,11 +970,12 @@ function drawOverlays(t) {
   const chan = chanOf(ch);
   const [idx, offUs] = chan ? locate(chan, t, effRef()) : [0, 0];
   const rate = chan ? clipRate(chan, idx) : null;
-  const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms  ` +
+  // short lines: the panel is narrow on a phone (longer ones wrap, CSS)
+  const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`,
                  `quality ${qualityText()}` +
                  (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
-                 (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : '') +          // the viewer's connection
-                 `  load ${S.loadLag.toFixed(2)} s` +                             // cue → ready, learned
+                 (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : ''),           // the viewer's connection
+                 `load ${S.loadLag.toFixed(2)} s` +                               // cue → ready, learned
                  (active._feed ? `  pieces ${active._feed.rung}p, ${active._feed.ahead().toFixed(0)} s ahead` : '')];
   if (chan) {
     const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
