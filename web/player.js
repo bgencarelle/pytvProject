@@ -220,7 +220,6 @@ S.feedMbps = 0;                        // the line, from the feed's fetches
 S.feedAt = 0;
 const feedRungs = () => (S.sched.qualities || []).map((q) => q.name).filter((n) => /^\d+$/.test(n));
 const feedable = (base) => FEED && /^\d+$/.test(S.q || '') && !S.noFeed.has(base);
-const kbpsOf = (r) => ((S.sched.qualities || []).find((q) => q.name === r) || {}).kbps || 0;
 function dropFeed(v) {
   if (v._feed) { v._feed.destroy(); v._feed = null; }
 }
@@ -229,13 +228,16 @@ function feedOpts(v, base) {
     want: () => S.q,
     rungs: feedRungs,
     idle: () => v._state === 'idle',
-    onScreen: () => v === active && v._state === 'playing',
+    // on screen, or the next clip loading: either one's slow fetches count
+    onScreen: () => v._state !== 'idle',
+    // falls at once, rises slowly: a line that got worse is believed
+    // straight away, one quick fetch is not
     rate: (mbps) => {
-      S.feedMbps = S.feedMbps ? 0.7 * S.feedMbps + 0.3 * mbps : mbps;
+      const k = !S.feedMbps ? 1 : mbps < S.feedMbps ? 0.8 : 0.3;
+      S.feedMbps = (1 - k) * S.feedMbps + k * mbps;
       S.feedAt = wallNow();
     },
-    slower: (r) => !!S.feedMbps && S.feedMbps * 1000 < kbpsOf(r) * 1.3,
-    low: () => slowLine('pieces arriving too slowly', false),
+    low: (r) => slowLine('pieces arriving too slowly', false, 4, r),
     progress: () => { v._prog = performance.now(); },
     fail: (why, lasting) => {
       if (lasting) S.noFeed.add(base);
@@ -1645,10 +1647,14 @@ function stalled(v) {
 // After stalls (*hard*: the line ran dry while playing) the bigger size
 // waits a minute and isn't tried again for CAP_FOR, also after a reload;
 // after a slow load only the next speed tests decide (10 s on)
-function slowLine(why, hard) {
+// (*gap*: s since the last step down; the feed's own evidence – a fetch
+// slower than the picture it brought – may step again sooner.  *from*: the
+// size actually playing, when lighter than the one wanted – a step up
+// waiting for the next clip – so the step is below what plays)
+function slowLine(why, hard, gap = 15, from = null) {
   const list = (S.sched.qualities || []).map((q) => q.name);
-  const i = list.indexOf(S.q);
-  if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < 15) return;
+  const i = Math.max(list.indexOf(S.q), from ? list.indexOf(from) : -1);
+  if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < gap) return;
   S.q = list[i + 1];
   S.upNow = null;                       // no bigger copy cued mid-clip
   S.qDownAt = wallNow();

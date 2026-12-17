@@ -25,6 +25,7 @@
   const HEAD_GUESS = 65536; // the header and piece table: 44 KB for half an hour
   const MOOV_MAX = 262144;  // a bigger header: an ordinary MP4 (an original), not pieces
 
+  let firstByte = Infinity;  // s: the quickest answer seen (the way there and back)
   const fourcc = (u8, p) => String.fromCharCode(u8[p], u8[p + 1], u8[p + 2], u8[p + 3]);
   const hex2 = (n) => n.toString(16).padStart(2, '0');
   const find = (u8, a, b, tag) => {
@@ -124,8 +125,8 @@
   class Feed {
     /** o: want() the size wanted now, rungs() the sizes (best first),
      * idle() (element stopped: fetch nothing), onScreen(), rate(mbit/s)
-     * (each fetch's speed), slower(r) (the line no faster than size r),
-     * low() (running dry), progress(), fail(why, lasting), log(...) */
+     * (each fetch's speed), low(r) (running short: the line slower than
+     * size r), progress(), fail(why, lasting), log(...) */
     constructor(v, base, o) {
       Object.assign(this, { v, base, o, heads: new Map(), rung: null, mime: null, sb: null,
                             nextT: 0, gen: 0, busy: false, dead: false, ac: null, pieces: 1,
@@ -295,6 +296,7 @@
         while (j + 1 < h.t0.length && h.t0[j + 1] - h.t0[k] < span) j++;
         this.pieces = Math.min(CHUNK, this.pieces * 2);
         this.ac = new AbortController();
+        const t0 = performance.now();
         const res = await fetch(this.src(r), {
           headers: { Range: `bytes=${h.off[k]}-${h.off[j] + h.size[j] - 1}`, 'If-Range': h.etag || '' },
           cache: 'no-store', signal: this.ac.signal });
@@ -305,9 +307,19 @@
         if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
         const t1 = performance.now();
         const data = await res.arrayBuffer();
-        const dt = (performance.now() - t1) / 1000;
+        const t2 = performance.now();
         if (gen !== this.gen || this.dead) return;     // sought elsewhere meanwhile
-        if (data.byteLength >= 32768 && dt > 0.005) this.o.rate(data.byteLength * 8 / 1e6 / dt);
+        // the line's speed: the whole fetch less the quickest answer seen
+        // (the way there and back) – not the body alone: a reply held
+        // back and then handed over at once (a proxy, Chrome's throttling)
+        // would look endlessly fast
+        firstByte = Math.min(firstByte, (t1 - t0) / 1000);
+        const busy = Math.max((t2 - t1) / 1000, (t2 - t0) / 1000 - firstByte);
+        if (data.byteLength >= 32768 && busy > 0.005) this.o.rate(data.byteLength * 8 / 1e6 / busy);
+        // the fetch took longer than the picture it brought: this size is
+        // more than the line carries
+        const got = (j + 1 < h.t0.length ? h.t0[j + 1] : h.dur) - h.t0[k];
+        const behind = (t2 - t0) / 1000 > got * 0.8;
         try {
           await this.append(data);
         } catch (e) {
@@ -323,8 +335,9 @@
         const now = this.v.currentTime;
         const b = this.sb.buffered;
         if (b.length && b.start(0) < now - BEHIND - 5) await this.remove(0, now - BEHIND);
-        // on screen and running dry, and the line no faster than this size
-        if (this.o.onScreen() && this.ahead() < 6 && this.o.slower(r)) this.o.low();
+        // in use (on screen or cued), short of data, and the line slower
+        // than this size
+        if (this.o.onScreen() && this.ahead() < 15 && behind) this.o.low(r);
       } catch (e) {
         if (e && e.name === 'AbortError') return;
         if (++this.errors >= 5) return this.fail(`pieces: ${e}`, false);
