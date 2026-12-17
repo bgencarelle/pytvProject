@@ -1,0 +1,359 @@
+/*
+ * PyTV: a clip's lighter copies played piece by piece (Media Source), so
+ * the picture can change size in the middle of a clip without a stop.
+ *
+ * The copies (utilities/web_copies.py) are fragmented MP4: a small header
+ * (ftyp, moov) and a table of their one-second pieces (sidx), the pieces'
+ * keyframes on the same seconds in every size.  This fetches the header,
+ * then a few seconds of pieces at a time (byte ranges of the same files the
+ * player otherwise loads whole), from whichever size the player wants now:
+ *   • a lighter size: from the next piece on;
+ *   • a heavier one: from the next piece only where its sound is the same
+ *     (720p and 480p carry the original's; 360p and 180p their own) – a
+ *     change of sound mid-clip can click, so that waits for the next clip.
+ * The video element behaves as with a whole file (seeking, readyState,
+ * 'ended'), so the player's cue & fire and sync work as they are.
+ * Anything it can't play (not fragmented, a codec the browser lacks) is
+ * handed back, and the player loads that clip whole.
+ */
+'use strict';
+(function () {
+  const MS = window.ManagedMediaSource || window.MediaSource;
+  const AHEAD = 30;         // s of picture kept ready ahead
+  const BEHIND = 20;        // s kept behind (going back a little); older is let go
+  const CHUNK = 4;          // s per request (the first after a seek: one piece)
+  const HEAD_GUESS = 65536; // the header and piece table: 44 KB for half an hour
+  const MOOV_MAX = 262144;  // a bigger header: an ordinary MP4 (an original), not pieces
+
+  const fourcc = (u8, p) => String.fromCharCode(u8[p], u8[p + 1], u8[p + 2], u8[p + 3]);
+  const hex2 = (n) => n.toString(16).padStart(2, '0');
+  const find = (u8, a, b, tag) => {
+    for (let i = a; i + 4 <= b; i++) if (u8[i] === tag.charCodeAt(0) && fourcc(u8, i) === tag) return i;
+    return -1;
+  };
+
+  // the audio codec of an 'esds' box (its type at *i*), e.g. mp4a.40.2
+  function esdsCodec(u8, dv, i) {
+    const end = i - 4 + dv.getUint32(i - 4);
+    let p = i + 8;                                   // type, version and flags
+    const desc = () => {
+      const tag = u8[p++];
+      for (let k = 0; k < 4 && p < end; k++) if (!(u8[p++] & 0x80)) break;
+      return tag;
+    };
+    if (desc() !== 3) return null;
+    p += 2;
+    const fl = u8[p++];
+    if (fl & 0x80) p += 2;
+    if (fl & 0x40) p += u8[p] + 1;
+    if (fl & 0x20) p += 2;
+    if (desc() !== 4) return null;
+    const oti = u8[p];
+    p += 13;
+    if (oti !== 0x40) return 'mp4a.' + oti.toString(16).toUpperCase();   // mp3: mp4a.6B / 69
+    if (p >= end || desc() !== 5) return 'mp4a.40.2';
+    let aot = u8[p] >> 3;
+    if (aot === 31) aot = 32 + (((u8[p] & 7) << 3) | (u8[p + 1] >> 5));
+    return 'mp4a.40.' + aot;
+  }
+
+  /** The header of a copy: {init, t0[], off[], size[], dur, mime, sound},
+   * {need: bytes} to read more first, or {bad: why}. */
+  function parseHead(buf) {
+    const u8 = new Uint8Array(buf), dv = new DataView(buf), len = u8.length;
+    let p = 0, moov = null, sidx = null;
+    for (;;) {
+      if (p + 8 > len) return { need: p + 16 };
+      let size = dv.getUint32(p), hdr = 8;
+      const type = fourcc(u8, p + 4);
+      if (size === 1) {
+        if (p + 16 > len) return { need: p + 16 };
+        size = dv.getUint32(p + 8) * 2 ** 32 + dv.getUint32(p + 12);
+        hdr = 16;
+      }
+      if (type === 'moof' || type === 'mdat' || size < 8) break;
+      if (type === 'moov' && size > MOOV_MAX) return { bad: 'not in pieces (a whole MP4)' };
+      if (p + size > len) return { need: p + size };
+      if (type === 'moov') moov = { p, size };
+      else if (type === 'sidx' && !sidx) sidx = { p, size, hdr };
+      p += size;
+    }
+    if (!moov || !sidx) return { bad: 'not in pieces' };
+    const mEnd = moov.p + moov.size;
+    if (find(u8, moov.p, mEnd, 'mvex') < 0) return { bad: 'not in pieces' };
+    // the codecs, for the browser
+    const avc = find(u8, moov.p, mEnd, 'avcC');
+    if (avc < 0) return { bad: 'not H.264' };
+    const codecs = [`avc1.${hex2(u8[avc + 5])}${hex2(u8[avc + 6])}${hex2(u8[avc + 7])}`];
+    let sound = '';
+    const es = find(u8, moov.p, mEnd, 'esds'), op = find(u8, moov.p, mEnd, 'dOps');
+    const at = es >= 0 ? es : op;
+    if (at >= 0) {
+      codecs.push(es >= 0 ? esdsCodec(u8, dv, es) || 'mp4a.40.2' : 'opus');
+      const end = at - 4 + dv.getUint32(at - 4);
+      for (let k = at; k < end; k++) sound += hex2(u8[k]);    // the same sound: the same bytes
+    }
+    // the pieces: where each is, and when it starts
+    let o = sidx.p + sidx.hdr;
+    const ver = u8[o];
+    const ts = dv.getUint32(o + 8);
+    o += 12;
+    let ept, first;
+    if (ver === 0) { ept = dv.getUint32(o); first = dv.getUint32(o + 4); o += 8; }
+    else {
+      ept = dv.getUint32(o) * 2 ** 32 + dv.getUint32(o + 4);
+      first = dv.getUint32(o + 8) * 2 ** 32 + dv.getUint32(o + 12);
+      o += 16;
+    }
+    const n = dv.getUint16(o + 2);
+    o += 4;
+    const t0 = [], off = [], sz = [];
+    let at2 = sidx.p + sidx.size + first, t = ept / ts;
+    for (let k = 0; k < n; k++, o += 12) {
+      const ref = dv.getUint32(o);
+      if (ref & 0x80000000) return { bad: 'nested piece table' };
+      t0.push(t); off.push(at2); sz.push(ref & 0x7fffffff);
+      at2 += ref & 0x7fffffff;
+      t += dv.getUint32(o + 4) / ts;
+    }
+    if (!n) return { bad: 'no pieces' };
+    return { init: buf.slice(0, mEnd), t0, off, size: sz, dur: t,
+             mime: `video/mp4; codecs="${codecs.join(', ')}"`, sound };
+  }
+
+  class Feed {
+    /** o: want() the size wanted now, rungs() the sizes (best first),
+     * idle() (element stopped: fetch nothing), onScreen(), rate(mbit/s)
+     * (each fetch's speed), slower(r) (the line no faster than size r),
+     * low() (running dry), progress(), fail(why, lasting), log(...) */
+    constructor(v, base, o) {
+      Object.assign(this, { v, base, o, heads: new Map(), rung: null, mime: null, sb: null,
+                            nextT: 0, gen: 0, busy: false, dead: false, ac: null, pieces: 1,
+                            started: false, errors: 0, waitUntil: 0 });
+      this.ms = new MS();
+      this.url = URL.createObjectURL(this.ms);
+      this.on = {
+        seeking: () => this.seeked(),
+        timeupdate: () => this.pump(),
+        error: () => { if (v.error && !this.dead) this.fail(`the browser could not play it (${v.error.code})`, true); },
+      };
+      for (const [k, f] of Object.entries(this.on)) v.addEventListener(k, f);
+      this.timer = setInterval(() => this.pump(), 500);
+      this.ms.addEventListener('sourceopen', () => this.open().catch((e) => this.fail(String(e), false)),
+                               { once: true });
+      if (MS === window.ManagedMediaSource) v.disableRemotePlayback = true;   // iOS: required
+      v.src = this.url;
+    }
+
+    src(r) { return `${this.base}?q=${r}`; }
+
+    /** a size's header, fetched once (a promise; .val once there) */
+    head(r) {
+      let h = this.heads.get(r);
+      if (!h) {
+        h = { val: null };
+        h.p = (async () => {
+          let want = HEAD_GUESS;
+          for (let k = 0; k < 3; k++) {
+            const res = await fetch(this.src(r), { headers: { Range: `bytes=0-${want - 1}` } });
+            if (!res.ok) throw new Error(`header: HTTP ${res.status}`);
+            const got = parseHead(await res.arrayBuffer());
+            if (got.need) { want = got.need; continue; }
+            got.etag = res.headers.get('ETag');
+            got.rung = r;
+            h.val = got;
+            setTimeout(() => this.pump(), 0);            // a size waited for is here
+            return got;
+          }
+          return { bad: 'header too big' };
+        })();
+        h.p.catch(() => this.heads.delete(r));          // asked again next time
+        this.heads.set(r, h);
+      }
+      return h.p;
+    }
+    ready(r) { const h = this.heads.get(r); if (!h) this.head(r).catch(() => {}); return h ? h.val : null; }
+
+    append(buf) {
+      return new Promise((ok, bad) => {
+        const sb = this.sb;
+        const off = () => { sb.removeEventListener('updateend', done); sb.removeEventListener('error', fail); };
+        const done = () => { off(); ok(); };
+        const fail = () => { off(); bad(new Error('append failed')); };
+        sb.addEventListener('updateend', done);
+        sb.addEventListener('error', fail);
+        try { sb.appendBuffer(buf); } catch (e) { off(); bad(e); }
+      });
+    }
+    remove(a, b) {
+      return new Promise((ok) => {
+        const sb = this.sb;
+        if (b <= a || sb.updating) return ok();
+        sb.addEventListener('updateend', ok, { once: true });
+        try { sb.remove(a, b); } catch (_) { ok(); }
+      });
+    }
+
+    async open() {
+      const r = this.o.want();
+      const h = await this.head(r);
+      if (this.dead) return;
+      if (h.bad) return this.fail(h.bad, true);
+      if (!MS.isTypeSupported(h.mime)) return this.fail(`this browser lacks ${h.mime}`, true);
+      this.sb = this.ms.addSourceBuffer(h.mime);
+      this.mime = h.mime;
+      this.rung = r;
+      await this.append(h.init);
+      if (this.dead) return;
+      try { this.ms.duration = h.dur; } catch (_) { /* fine: the pieces set it */ }
+      this.o.progress();
+      // the player seeks to where it starts (cue) just after this: fetched
+      // from there, not first from the start
+      setTimeout(() => { this.started = true; this.pump(); }, 60);
+    }
+
+    /** where the buffered data that *t* is in ends (null: not buffered) */
+    bufEnd(t) {
+      const b = this.sb ? this.sb.buffered : null;
+      for (let i = 0; b && i < b.length; i++) if (b.start(i) <= t + 0.05 && b.end(i) > t) return b.end(i);
+      return null;
+    }
+    ahead() { const t = this.v.currentTime, e = this.bufEnd(t); return e === null ? 0 : e - t; }
+    static at(h, t) {                                  // the piece *t* is in
+      let lo = 0, hi = h.t0.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (h.t0[m] <= t + 0.001) lo = m; else hi = m - 1; }
+      return lo;
+    }
+
+    seeked() {
+      if (this.dead || !this.sb) return;
+      const h = this.ready(this.rung);
+      if (!h) return;
+      const t = this.v.currentTime, end = this.bufEnd(t);
+      this.gen++;                                      // a fetch under way is for the old place
+      if (this.ac) this.ac.abort();
+      if (end !== null && end - t > 0.5) {
+        const k = Feed.at(h, end - 0.25) + 1;          // on from the end of what is there
+        this.nextT = k < h.t0.length ? h.t0[k] : h.dur;
+      } else {
+        this.nextT = h.t0[Feed.at(h, t)];
+        this.pieces = 1;                               // a quick start: one piece first
+      }
+      this.started = true;
+      this.pump();
+    }
+
+    /** the size for the next pieces */
+    pick() {
+      const list = this.o.rungs(), cur = this.rung;
+      let want = this.o.want();
+      if (!list.includes(want)) return cur;            // the originals (no pieces): as it is
+      const iw = list.indexOf(want), ic = list.indexOf(cur);
+      if (want === cur || ic < 0) return want;
+      if (iw > ic) return want;                        // lighter: at once
+      const mine = this.ready(cur);
+      for (let i = iw; i < ic; i++) {                  // heavier: the best with the same sound
+        const h = this.ready(list[i]);
+        if (h && !h.bad && mine && h.sound === mine.sound && h.mime.split(',').length === mine.mime.split(',').length) {
+          return list[i];
+        }
+      }
+      return cur;                                      // a different sound: the next clip
+    }
+
+    async pump() {
+      if (this.dead || !this.sb || !this.started || this.busy || this.o.idle()) return;
+      if (performance.now() < this.waitUntil) return;
+      const t = this.v.currentTime;
+      const cur = this.ready(this.rung);
+      if (!cur) return;
+      if (this.nextT >= cur.dur - 0.01) {              // all of it is there
+        if (this.ms.readyState === 'open' && !this.sb.updating && this.bufEnd(t) !== null) {
+          try { this.ms.endOfStream(); } catch (_) { /* busy: next time */ }
+        }
+        return;
+      }
+      const end = this.bufEnd(t);
+      if (end !== null && end - t > AHEAD) return;
+      this.busy = true;
+      const gen = this.gen;
+      let more = false;                                // got some: straight on to the next
+      try {
+        const r = this.pick();
+        const h = r === this.rung ? cur : this.ready(r);
+        if (!h || h.bad) return;
+        if (r !== this.rung) {                         // another size: its header first
+          if (h.mime !== this.mime && this.sb.changeType) this.sb.changeType(h.mime);
+          await this.append(h.init);
+          this.o.log(`feed: ${this.rung}p → ${r}p at ${this.nextT.toFixed(0)} s`);
+          this.rung = r;
+          this.mime = h.mime;
+        }
+        const k = Feed.at(h, this.nextT);
+        let j = k;
+        const span = this.pieces > 1 ? CHUNK : 0;
+        while (j + 1 < h.t0.length && h.t0[j + 1] - h.t0[k] < span) j++;
+        this.pieces = Math.min(CHUNK, this.pieces * 2);
+        this.ac = new AbortController();
+        const res = await fetch(this.src(r), {
+          headers: { Range: `bytes=${h.off[k]}-${h.off[j] + h.size[j] - 1}`, 'If-Range': h.etag || '' },
+          cache: 'no-store', signal: this.ac.signal });
+        if (res.status === 200) {                      // the copy changed on the server
+          this.ac.abort();
+          return this.fail('the copy changed', false);
+        }
+        if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
+        const t1 = performance.now();
+        const data = await res.arrayBuffer();
+        const dt = (performance.now() - t1) / 1000;
+        if (gen !== this.gen || this.dead) return;     // sought elsewhere meanwhile
+        if (data.byteLength >= 32768 && dt > 0.005) this.o.rate(data.byteLength * 8 / 1e6 / dt);
+        try {
+          await this.append(data);
+        } catch (e) {
+          if (!e || e.name !== 'QuotaExceededError') throw e;
+          await this.remove(0, this.v.currentTime - 5);   // full: let more of the past go
+          await this.append(data);
+        }
+        if (gen !== this.gen) return;
+        this.nextT = j + 1 < h.t0.length ? h.t0[j + 1] : h.dur;
+        this.errors = 0;
+        more = true;
+        this.o.progress();
+        const now = this.v.currentTime;
+        const b = this.sb.buffered;
+        if (b.length && b.start(0) < now - BEHIND - 5) await this.remove(0, now - BEHIND);
+        // on screen and running dry, and the line no faster than this size
+        if (this.o.onScreen() && this.ahead() < 6 && this.o.slower(r)) this.o.low();
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        if (++this.errors >= 5) return this.fail(`pieces: ${e}`, false);
+        this.waitUntil = performance.now() + 1000 * this.errors;   // a moment, then again
+        this.o.log(`feed: ${e} – again in ${this.errors} s`);
+      } finally {
+        this.busy = false;
+        if (more && !this.dead) setTimeout(() => this.pump(), 0);
+      }
+    }
+
+    destroy() {
+      if (this.dead) return;
+      this.dead = true;
+      if (this.ac) this.ac.abort();
+      clearInterval(this.timer);
+      for (const [k, f] of Object.entries(this.on)) this.v.removeEventListener(k, f);
+      try { if (this.ms.readyState === 'open') this.ms.endOfStream(); } catch (_) { /* gone anyway */ }
+      URL.revokeObjectURL(this.url);
+    }
+    fail(why, lasting) {
+      if (this.dead) return;
+      this.o.log(`feed: ${this.base} – ${why}${lasting ? ' (the whole file from now on)' : ''}`);
+      this.destroy();
+      this.o.fail(why, lasting);
+    }
+  }
+
+  const supported = !!MS && typeof MS.isTypeSupported === 'function' &&
+    MS.isTypeSupported('video/mp4; codecs="avc1.64001e, mp4a.40.2"');
+  window.PyFeed = { supported, create: (v, base, o) => new Feed(v, base, o), parseHead };
+})();
