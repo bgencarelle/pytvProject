@@ -336,9 +336,23 @@ function arm(v, ch, idx, pos, retry = 0) {
     }, ((S.loads ? SLOW_LOAD : SLOW_FIRST) + indexSecs(clipSecs(ch, idx))) * 1000);   // + its index
   }
 
-  const fire = () => {
+  // ready to fire: 'canplay' itself (Firefox sends it while readyState
+  // still reads 2), readyState 3+, or the current frame there and the
+  // browser done loading (a paused Firefox element gets no further)
+  const fire = (canplay) => {
     if (v._armId !== id) return;
-    if (v.readyState < 3) { v.addEventListener('canplay', fire, { once: true }); return; }
+    const ready = canplay === true || v.readyState >= 3 ||
+      (v.readyState >= 2 && v.networkState === v.NETWORK_IDLE && !v.seeking);
+    if (!ready) {                    // whichever comes first ('suspend': done loading)
+      const on = (e) => {
+        v.removeEventListener('canplay', on);
+        v.removeEventListener('suspend', on);
+        fire(e.type === 'canplay');
+      };
+      v.addEventListener('canplay', on);
+      v.addEventListener('suspend', on);
+      return;
+    }
     const chan = chanOf(ch);
     const now = wallNow();
     learnLag(now - t0, clipSecs(ch, idx));
@@ -379,8 +393,14 @@ function arm(v, ch, idx, pos, retry = 0) {
 
   const cue = () => {
     if (v._armId !== id) return;
-    // piece by piece: to the place first, so the warm-up below plays from
-    // there (else the pieces at the clip's start are fetched for nothing)
+    // piece by piece: the pieces at *pos* fetched before the seek (Firefox
+    // seeks only into data it has: feed.js goTo)
+    if (v._feed && v._feed.sb && v._feed.bufEnd(pos) === null) {
+      v._feed.goTo(pos).then(() => { if (v._armId === id) cue(); });
+      return;
+    }
+    // …and to the place before the warm-up, so it plays from there (else
+    // the pieces at the clip's start are fetched for nothing)
     if (!v._warm && v._feed && Math.abs(v.currentTime - pos) > 0.25) {
       v.addEventListener('seeked', cue, { once: true });
       v.currentTime = pos;

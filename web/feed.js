@@ -130,7 +130,7 @@
     constructor(v, base, o) {
       Object.assign(this, { v, base, o, heads: new Map(), rung: null, mime: null, sb: null,
                             nextT: 0, gen: 0, busy: false, dead: false, ac: null, pieces: 1,
-                            started: false, errors: 0, waitUntil: 0 });
+                            started: false, errors: 0, waitUntil: 0, waiters: [] });
       this.ms = new MS();
       this.url = URL.createObjectURL(this.ms);
       this.on = {
@@ -224,6 +224,24 @@
       let lo = 0, hi = h.t0.length - 1;
       while (lo < hi) { const m = (lo + hi + 1) >> 1; if (h.t0[m] <= t + 0.001) lo = m; else hi = m - 1; }
       return lo;
+    }
+
+    /** The pieces at *t* first; resolves once they are in.  Firefox seeks
+     * a Media Source only into data it has: with none it ignores the seek,
+     * with some elsewhere it hangs "seeking" – so the player seeks after
+     * this (cue).  The other browsers don't mind. */
+    goTo(t) {
+      const h = this.ready(this.rung);
+      if (this.dead || !h || this.bufEnd(t) !== null) return Promise.resolve();
+      this.gen++;
+      if (this.ac) this.ac.abort();
+      this.nextT = h.t0[Feed.at(h, t)];
+      this.pieces = 1;
+      this.started = true;
+      return new Promise((ok) => { this.waiters.push({ t, ok }); this.pump(); });
+    }
+    arrived() {
+      this.waiters = this.waiters.filter((w) => (this.bufEnd(w.t) !== null ? (w.ok(), false) : true));
     }
 
     seeked() {
@@ -331,6 +349,7 @@
         this.nextT = j + 1 < h.t0.length ? h.t0[j + 1] : h.dur;
         this.errors = 0;
         more = true;
+        this.arrived();
         this.o.progress();
         const now = this.v.currentTime;
         const b = this.sb.buffered;
@@ -345,7 +364,8 @@
         this.o.log(`feed: ${e} – again in ${this.errors} s`);
       } finally {
         this.busy = false;
-        if (more && !this.dead) setTimeout(() => this.pump(), 0);
+        // more to get, or this fetch was for a place left meanwhile: on
+        if ((more || gen !== this.gen) && !this.dead) setTimeout(() => this.pump(), 0);
       }
     }
 
@@ -357,6 +377,8 @@
       for (const [k, f] of Object.entries(this.on)) this.v.removeEventListener(k, f);
       try { if (this.ms.readyState === 'open') this.ms.endOfStream(); } catch (_) { /* gone anyway */ }
       URL.revokeObjectURL(this.url);
+      this.waiters.forEach((w) => w.ok());              // let a cue waiting on it go on (and find it gone)
+      this.waiters = [];
     }
     fail(why, lasting) {
       if (this.dead) return;
