@@ -358,7 +358,9 @@
         const room = Math.max(CHUNK, t + AHEAD + CHUNK - h.t0[k]);
         const most = Math.min(this.pieces, room);
         const mbps = this.o.mbps ? this.o.mbps() : 0;
-        const aim = mbps ? Math.min(CHUNK_BYTES, mbps * 1e6 / 8 * FETCH_S) : CHUNK_BYTES;
+        // never under RATE_MIN: smaller fetches don't count for the speed,
+        // so a low estimate could never rise again
+        const aim = mbps ? Math.max(RATE_MIN, Math.min(CHUNK_BYTES, mbps * 1e6 / 8 * FETCH_S)) : CHUNK_BYTES;
         const next = () => h.t0[j + 1] - h.t0[k];
         while (j + 1 < h.t0.length && next() < most && (bytes < aim || next() < CHUNK)) bytes += h.size[++j];
         this.pieces = Math.min(AHEAD, this.pieces * 2);
@@ -433,9 +435,12 @@
       let got = 0, gaveUp = false;
       const watch = setInterval(() => {
         const s = (performance.now() - t0) / 1000, left = this.ahead();
-        if (s < 1 || !this.o.onScreen() || left > REFILL) return;
+        // only for the picture playing (not the start, not the next clip
+        // loading behind it), past the first seconds, and only when it
+        // would really run out before this fetch is in
+        if (s < 3 || this.v.paused || this.v.readyState < 3 || this.o.idle() || left > REFILL) return;
         const eta = (total - got) * s / Math.max(got, 1);   // at the speed so far
-        if (eta < left - 2) return;
+        if (eta < left + 1) return;
         if (got >= 32768) this.o.rate(got * 8 / 1e6 / s);   // what the line does now
         this.o.low(r);
         if (this.o.want() === r) return;                 // no smaller size: wait it out

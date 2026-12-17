@@ -18,6 +18,8 @@ Routes
                           (?device=<name>: also the ones sent to that screen)
   /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
+  /hls/<ch>/<name>?q=     the same copy as an HLS playlist (iPhones; hls.py)
+  /hls-test/<size>.m3u8   the timecode test clip (movies/.web-test, web/hlstest.html)
   /fonts/<file>           fonts of badges, titles, captions and cards
   /sounds/<file>          the cards' sounds (movies/sounds)
 
@@ -53,6 +55,7 @@ import time
 import urllib.parse
 
 import captions
+import hls
 import cards
 import chrony_status
 import config
@@ -570,11 +573,22 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True
+    if path.startswith("/hls-test/"):             # the timecode test clip
+        name, ext = os.path.splitext(os.path.basename(path))
+        fp = os.path.join(ch_mgr.root_dir, ".web-test", f"timecode [{name}p].mp4")
+        if not name.isdigit() or ext not in (".m3u8", ".mp4") or not os.path.isfile(fp):
+            h.send_error(404, "Not found")
+            return True
+        if ext == ".mp4":
+            return _file(h, fp, head, cache=False)
+        return _playlist(h, fp, f"/hls-test/{name}.mp4", head)
+    subs = hls_list = False
     if path.startswith("/api/subs/"):             # /api/subs/<ch>/<file>
         path = "/media/" + path[len("/api/subs/"):]
         subs = True
-    else:
-        subs = False
+    elif path.startswith("/hls/"):                # /hls/<ch>/<file>?q=: a playlist
+        path = "/media/" + path[len("/hls/"):]
+        hls_list = True
     if path.startswith("/media/"):
         parts = path.split("/", 3)                # '', media, ch, name
         chan = None
@@ -597,6 +611,10 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
                 alt = have.get(q)
             # an original deleted after its copies were made: the biggest copy
             sent = alt or playable(fp, ch_mgr.root_dir)
+            if hls_list:                          # its pieces: fetched from /media, the same q
+                raw = urllib.parse.urlparse(h.path).path
+                uri = "/media/" + raw.split("/", 2)[2] + (f"?q={urllib.parse.quote(q)}" if q else "")
+                return _playlist(h, sent, uri, head)
             extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}
                      if is_tester(h) else None)
             # no-cache: kept, but asked about each time (a 304, no data, when
@@ -658,6 +676,23 @@ def _json(h, obj, head: bool = False) -> bool:
     h.end_headers()
     if not head:                          # HEAD: the headers only
         h.wfile.write(b)
+    return True
+
+
+def _playlist(h, fp: str, uri: str, head: bool) -> bool:
+    """Copy *fp* as an HLS playlist (hls.py); 404 when it isn't in pieces."""
+    try:
+        body = hls.playlist(fp, uri)
+    except (OSError, hls.NotPieces) as e:
+        h.send_error(404, f"No playlist: {e}")
+        return True
+    h.send_response(200)
+    h.send_header("Content-Type", "application/vnd.apple.mpegurl")
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    if not head:
+        h.wfile.write(body)
     return True
 
 
