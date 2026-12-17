@@ -698,6 +698,7 @@ function metaEditor(st) {
     const a = el('a', { href: URL.createObjectURL(new Blob(['\uFEFF' + metaCsv(m)], { type: 'text/csv' })),
                         download: `${isHidden(ch) ? hname(ch) : 'channel_' + String(ch).padStart(2, '0')}-metadata.csv` });
     document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);   // the download has the file by then
   };
   // each video: its own line, or (empty) the title's "Line under it"
   const rows = vids.map(v => {

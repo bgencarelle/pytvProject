@@ -479,6 +479,13 @@ $LISTEN_80
         proxy_buffering off;
         proxy_request_buffering off;
         proxy_read_timeout 1h;
+        # the player's code compressed (the schedule comes gzipped already;
+        # clips, the live stream and /api/time are left as they are)
+        gzip on;
+        gzip_proxied any;
+        gzip_vary on;
+        gzip_min_length 1024;
+        gzip_types application/javascript text/javascript text/css application/json;
     }
 $SSL_BLOCK
 }

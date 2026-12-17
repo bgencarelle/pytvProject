@@ -8,7 +8,8 @@ Endpoints
 /overlay        → JSON array of overlay text lines
 /diag, /data    → JSON object of diagnostic metrics
 /action?cmd=…   → inject control commands (next/up, prev/down, ch&n=<n>,
-                   badge, offset, toggle, captions, quit)
+                   badge, offset, toggle, captions; quit only by POST, so a
+                   link or image on another page can't stop the TV)
 /log            → contents of runtime.log (if present)
 """
 
@@ -107,6 +108,16 @@ class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads      = True
     allow_reuse_address = True
 
+    def handle_error(self, request, client_address):
+        import sys
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            return          # browsers drop media connections when seeking
+        super().handle_error(request, client_address)
+
+
+LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtime.log")
+LOG_TAIL = 1 << 20      # /log: the last MB at most
+
 
 # ── overlay text builder (for /overlay endpoint) ───────────────────────────
 def _overlay_lines(tv: "TVEmulator") -> list[str]:
@@ -160,8 +171,28 @@ def _overlay_lines(tv: "TVEmulator") -> list[str]:
 
 # ── request handler ────────────────────────────────────────────────────────
 class RemoteHandler(http.server.BaseHTTPRequestHandler):
+    # keep-alive: the browser player reads clips with many Range requests
+    protocol_version = "HTTP/1.1"
+    timeout = web_player.HANDLER_TIMEOUT    # a silent connection: closed, its thread freed
+
     def log_message(self, *args):
         return  # silence default logging
+
+    def do_HEAD(self):
+        path = urllib.parse.urlparse(self.path).path
+        if web_player.handle(self, self.server.tv.ch_mgr, path, head=True):   # type: ignore
+            return
+        self.send_error(404, "Not found")
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/action" and urllib.parse.parse_qs(parsed.query).get("cmd") == ["quit"]:
+            EventManager.post({"type": "quit"})
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_error(404, "Not found")
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -185,12 +216,13 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
 
     # ── helpers for each route ───────────────────────────────────────────
     def _serve_html(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html")
-        self.end_headers()
         page = HTML_PAGE.replace(
-            "__POLL_MS__", str(int(getattr(config, "WEB_POLL_MS", 1000))))
-        self.wfile.write(page.encode("utf-8"))
+            "__POLL_MS__", str(int(getattr(config, "WEB_POLL_MS", 1000)))).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        self.wfile.write(page)
 
     def _serve_json(self, obj: Any):
         b = json.dumps(obj).encode("utf-8")
@@ -202,8 +234,10 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
 
     def _serve_log(self):
         try:
-            data = open("runtime.log", "rb").read()
-        except Exception:
+            with open(LOG_FILE, "rb") as f:
+                f.seek(max(0, os.fstat(f.fileno()).st_size - LOG_TAIL))
+                data = f.read()
+        except OSError:
             return self.send_error(404, "Log file not found")
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -242,8 +276,8 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         elif cmd == "captions":
             EventManager.post({"type": "toggle_captions"})
 
-        elif cmd == "quit":
-            EventManager.post({"type": "quit"})
+        elif cmd == "quit":               # POST only (do_POST)
+            return self.send_error(405, "Quit needs POST")
 
         elif cmd == "offset":
             # offset in *milliseconds* (can be ±)
@@ -258,6 +292,7 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
             return self.send_error(400, "Unknown cmd")
 
         self.send_response(204)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
 
@@ -284,7 +319,7 @@ HTML_PAGE = """
 
 <!-- misc -->
 <a class="button" href="/action?cmd=toggle">Toggle overlay</a>
-<a class="button" href="/action?cmd=quit">Quit</a>
+<a class="button" href="#" onclick="if(confirm('Quit the TV player?'))fetch('/action?cmd=quit',{method:'POST'});return false">Quit</a>
 <a class="button" href="/log">View log</a>
 <a class="button" href="/player">Browser player</a>
 

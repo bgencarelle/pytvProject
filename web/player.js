@@ -22,6 +22,17 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+// the last *n* things pushed, oldest first from items(): a fixed size, no
+// array growing and shifting every frame on a kiosk that runs for days
+function ring(n) {
+  const a = new Array(n);
+  let i = 0, len = 0;
+  return {
+    push(x) { a[i] = x; i = (i + 1) % n; if (len < n) len++; },
+    items: () => (len < n ? a.slice(0, len) : a.slice(i).concat(a.slice(0, i))),
+    get length() { return len; },
+  };
+}
 
 const S = {
   sched: null,
@@ -40,10 +51,10 @@ const S = {
   started: false,
   frameDur: 1 / 30,
   errEma: null,
-  errLog: [],           // [wall time, error s, settling?] per presented frame
+  errLog: ring(3000),   // [wall time, error s, settling?] per presented frame (errStats: the last 10 s)
   settleUntil: 0,       // frames right after a start/switch are "settling"
   debug: new URLSearchParams(location.search).has('debug'),
-  audioLog: [],         // [wall time, currentTime error s, settling?]
+  audioLog: ring(6000), // [wall time, currentTime error s, settling?] (only with ?debug)
   // Learned per device (persisted): delay between play() and playback
   // actually starting, and the audio output latency this device hides
   // from currentTime (calibrate with ?audio_bias_ms= or keys 5/6).
@@ -98,6 +109,9 @@ async function syncClock(budgetMs = Infinity) {
   // least three tries – so the picture isn't held up; the check every
   // minute makes all ten.
   let best = null;
+  // the browser keeps few timing entries (250); clips, fonts and speed
+  // tests fill them, and a full buffer would leave these tries unseen
+  performance.clearResourceTimings();
   const t0 = performance.now();
   for (let i = 0; i < 10 && (i < 3 || performance.now() - t0 < budgetMs); i++) {
     const url = `/api/time?n=${Date.now()}_${i}`;
@@ -275,11 +289,15 @@ function arm(v, ch, idx, pos, retry = 0) {
     }
     v._state = 'armed';
     LOG(`arm ${v.id} ${keyOf(ch, idx)} @${pos.toFixed(3)} fires in ${(wait * 1000).toFixed(0)} ms`);
+    // tight sync (kiosks, the sync tests): the last few ms spun for
+    // precision; steady: no spin – it would hold up the page, and the
+    // rate trim takes out a few ms anyway
+    const spin = !S.steady;
     v._timer = setTimeout(() => {
       if (v._armId !== id) return;
-      while (wallNow() < fireAt) { /* spin the last few ms for precision */ }
+      if (spin) while (wallNow() < fireAt) { /* spin */ }
       startPlay(v, id);
-    }, Math.max(0, (wait - 0.012) * 1000));
+    }, Math.max(0, (wait - (spin ? 0.012 : 0)) * 1000));
   };
 
   const cue = () => {
@@ -460,7 +478,6 @@ function frameCheck(v, mediaTime, tShow) {
   }
   v._lastMT = mediaTime;
   S.errLog.push([tShow, mediaTime - offUs / 1e6, tShow < S.settleUntil]);
-  if (S.errLog.length > 20000) S.errLog.splice(0, 5000);
 }
 
 /*
@@ -496,8 +513,7 @@ function audioCheck(v, t) {
   if (ch !== S.ch || i2 !== idx) return;
   const err = v.currentTime - offUs / 1e6 - S.audioBias;   // + = ahead
   const since = t - v._startWall;
-  S.audioLog.push([t, err, t < S.settleUntil]);
-  if (S.audioLog.length > 40000) S.audioLog.splice(0, 10000);
+  if (S.debug) S.audioLog.push([t, err, t < S.settleUntil]);
 
   if (v._calib) {
     if (since > 0.3) v._calib.push(err);
@@ -675,6 +691,7 @@ function showPause(chan, idx, offUs) {
     });
     el.replaceChildren(inner);
     el._live = null;
+    el._placed = null;
     cardSound(tpl, t, true);
   }
   // live words: the clock, the seconds left
@@ -689,8 +706,11 @@ function showPause(chan, idx, offUs) {
     }
   }
   // placed as the title is: its anchor on the spot, kept inside the screen
+  // (measured only when the words or the screen change: each read of a
+  // size is a layout, every frame on a slow phone shows)
   const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
-  for (const d of el._blocks) {
+  const placed = el._live + '|' + W + '|' + H;
+  for (const d of el._placed === placed ? [] : el._blocks) {
     if (d.style.display === 'none') continue;
     const [fx, fy, ax, ay] = (S.sched.title_pos || {})[d._pos] || [0.5, 0.5, 0.5, 0.5];
     const w = d.offsetWidth, h = d.offsetHeight;
@@ -698,6 +718,7 @@ function showPause(chan, idx, offUs) {
     if (d.style.left !== l) d.style.left = l;
     if (d.style.top !== tp) d.style.top = tp;
   }
+  el._placed = placed;
   const a = cardAlpha(t, len, tpl).toFixed(3);
   if (el.firstChild && el.firstChild.style.opacity !== a) el.firstChild.style.opacity = a;
   cardSound(tpl, t, false);
@@ -731,7 +752,7 @@ const fmtHMS = (s) => {
 
 function errStats(windowSec = 10, settled = true) {
   const t = wallNow();
-  const xs = S.errLog.filter((e) => e[0] > t - windowSec && !(settled && e[2]))
+  const xs = S.errLog.items().filter((e) => e[0] > t - windowSec && !(settled && e[2]))
     .map((e) => e[1] * 1000);
   if (!xs.length) return null;
   const a = xs.map(Math.abs).sort((p, q) => p - q);
@@ -1039,7 +1060,10 @@ function mediaButtons() {
 }
 
 // ── captions (.srt, parsed by the server – the same cues as the local player)
-const SUBS = new Map();            // cue URL → cues | null while loading
+const SUBS = new Map();            // cue URL → cues | null while loading (the last few)
+const SUBS_KEEP = 8;
+// a clip's cue URL (the server marks which have captions): /api/subs/<ch>/<file>
+const subsUrl = (chan, i) => (chan.subs && chan.subs[i] && chan.files[i] ? '/api/subs' + chan.files[i].slice(6) : null);
 const FONTS = new Map();           // font URL → CSS family name
 // the channel badge, as configure.py's page designs it (same in app.py)
 const BADGE_POS = {
@@ -1068,12 +1092,17 @@ function capFont(url) {
   if (!FONTS.has(url)) {
     const fam = 'pytv-caption-' + FONTS.size;
     FONTS.set(url, fam);
-    new FontFace(fam, `url("${url}")`).load().then((f) => document.fonts.add(f)).catch(() => {});
+    new FontFace(fam, `url("${url}")`).load().then((f) => {
+      document.fonts.add(f);
+      gWidths.clear();                 // widths measured before it came were the fallback's
+      gKey = '';                       // and the guide drawn again in it
+    }).catch(() => {});
   }
   return FONTS.get(url);
 }
 function loadSubs(url) {
   if (!url || SUBS.has(url)) return;
+  while (SUBS.size >= SUBS_KEEP) SUBS.delete(SUBS.keys().next().value);   // the oldest
   SUBS.set(url, null);
   fetch(url).then((r) => r.json()).then((j) => SUBS.set(url, j.cues || []))
     .catch(() => SUBS.delete(url));
@@ -1097,10 +1126,11 @@ function drawCaptions() {
   if (S.cc && S.phase === 'normal' && active._state === 'playing' && active.dataset.key) {
     const [ch, idx] = active.dataset.key.split(':').map(Number);
     const chan = chanOf(ch);
-    if (ch === S.ch && chan && chan.subs && chan.subs[idx]) {
-      loadSubs(chan.subs[idx]);
-      loadSubs(chan.subs[nextReal(chan, idx, +1)]);   // the next clip's, early
-      const cues = SUBS.get(chan.subs[idx]);
+    const url = chan && subsUrl(chan, idx);
+    if (ch === S.ch && url) {
+      loadSubs(url);
+      loadSubs(subsUrl(chan, nextReal(chan, idx, +1)));   // the next clip's, early
+      const cues = SUBS.get(url);
       if (cues) text = cueAt(cues, active.currentTime);
       const fam = capFont(chan.caption_font);
       const ff = fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '';
@@ -1169,9 +1199,15 @@ function guideBars(chan, ws, we, most = 300) {
 // how much time the guide shows: as set, or ("fit") about five videos of
 // the usual length across, so their words have room
 const NICE_MIN = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
+let gSpan = { sched: null, hidden: null, v: 0 };
 function guideSpan(rows) {
   const set = chanOf(S.ch).span_min;
   if (set) return set * 60;
+  if (gSpan.sched === S.sched && gSpan.hidden === S.guideHidden) return gSpan.v;   // the same videos
+  gSpan = { sched: S.sched, hidden: S.guideHidden, v: guideSpanOf(rows) };
+  return gSpan.v;
+}
+function guideSpanOf(rows) {
   const ds = [];
   for (const r of rows) {
     r.chan.durations_us.forEach((d, i) => { if (r.chan.files[i] !== null && ds.length < 5000) ds.push(d / 1e6); });
@@ -1182,9 +1218,17 @@ function guideSpan(rows) {
 }
 // text widths, for fitting words to their bar (canvas, in the guide's font)
 const gMeasure = document.createElement('canvas').getContext('2d');
+const gWidths = new Map();          // the same words are measured redraw after redraw
 function textW(text, fam, px, bold) {
-  gMeasure.font = `${bold ? 'bold ' : ''}${px}px ${fam}`;
-  return gMeasure.measureText(text).width;
+  const k = (bold ? 'b' : '') + px + '|' + fam + '|' + text;
+  let w = gWidths.get(k);
+  if (w === undefined) {
+    if (gWidths.size > 20000) gWidths.clear();
+    gMeasure.font = `${bold ? 'bold ' : ''}${px}px ${fam}`;
+    w = gMeasure.measureText(text).width;
+    gWidths.set(k, w);
+  }
+  return w;
 }
 // the biggest size (≤ max) at which *text* fits w×h px, on one to three lines
 function fitText(text, fam, w, h, max, oneLine, bold) {
@@ -1233,10 +1277,11 @@ const SLOTS = [60, 120, 300, 600, 900, 1200, 1800, 3600];
 // round.  Neighbours that share a line (one person, many questions, or one
 // question, many people) have it once, across them all.
 let gScroll = null, gMinFs = 8;                                  // {el, rowsH, speed}: the rolling grid
+let gKey = '', gSched = null, gHid = null;                       // what the guide shows now (drawGuide)
 function drawGuide(t, show) {
   if (show && chanOf(S.ch).day) return drawToday(t);
   gEl.classList.toggle('on', show);
-  if (!show && gEl.dataset.mode) gEl.dataset.mode = '';   // tuned away: Today starts afresh
+  if (!show && gEl.dataset.mode) { gEl.dataset.mode = ''; gKey = ''; }   // tuned away: drawn afresh on return
   if (show && gScroll && gScroll.el.isConnected) {   // the roll moves every frame
     gScroll.el.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
   }
@@ -1255,6 +1300,13 @@ function drawGuide(t, show) {
   const cols = Math.max(2, Math.round(span / slot));
   span = cols * slot;
   const ws = Math.floor(t / slot) * slot, we = ws + span;
+  // drawn again only when what it shows changes – the time columns, the
+  // row in the box, the size, the look or the channels – and every 5 s
+  // (the line for now, minutes left): not twice a second
+  const pick0 = rows.length ? Math.floor(t / 8) % rows.length : -1;
+  const key = [ws, span, pick0, W, H, gEl.dataset.vars, rows.length, S.ch, Math.floor(t / 5)].join('|');
+  if (key === gKey && gSched === S.sched && gHid === S.guideHidden) return;
+  gKey = key; gSched = S.sched; gHid = S.guideHidden;
   // heights: title, the box, the times, the grid
   const bp = (chanOf(S.ch).badge || {}).pos || 'tr';
   const room = bp[0] === 't' ? W * (bp === 'tc' ? 0.56 : 0.78) : W;

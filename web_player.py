@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import gzip
+import hashlib
 import hmac
 import http.cookies
 import http.server
@@ -60,7 +62,6 @@ from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_H
 from ordering import copy_path, playable
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
-_CHUNK = 256 * 1024
 mimetypes.add_type("video/mp4", ".mp4")
 mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("video/x-matroska", ".mkv")
@@ -196,6 +197,19 @@ def _version(root: str, fp: str, q: str, sent: str) -> str:
 _SPEED = os.urandom(1 << 20)         # /api/speed: 1 MB the browser times
 
 
+def _media_table(chan) -> dict:
+    """The channel's files (and its card) by their URL name – built once:
+    the channel manager made the list, a reload makes new channels."""
+    t = chan.media
+    if t is None:
+        t = {}
+        for fp in chan.files + ([chan.card] if chan.card else []):
+            if fp != PAUSE_SENTINEL:
+                t.setdefault(_media_name(chan, fp), fp)
+        chan.media = t
+    return t
+
+
 def _media_name(chan, fp: str) -> str:
     """A file's name in its channel's URLs: its path inside the channel
     folder ("Marker 01/01_haru.mov" for a video in a linked folder)."""
@@ -216,8 +230,7 @@ def _chan_json(chan, media_prefix: str) -> dict:
         else:
             has = chan.captions and captions.find_srt(fp) is not None
             name = _media_name(chan, fp)          # folder/…/file inside a channel
-            subs.append(f"/api/subs{media_prefix[6:]}/{urllib.parse.quote(name)}"
-                        if has else None)
+            subs.append(1 if has else None)      # cue URL: /api/subs + the file's, past /media
             files.append(f"{media_prefix}/{urllib.parse.quote(name)}")
             # shown on cards: the video's own name, not a link's sort prefix
             names.append(os.path.basename(os.path.realpath(fp)))
@@ -232,7 +245,7 @@ def _chan_json(chan, media_prefix: str) -> dict:
         "total_us": chan.total_us,
         "shift_us": chan.shift_us,        # runs this far ahead of the clock
         "up_next": chan.up_next,
-        "subs": subs,                     # cue URL per file (None: no captions)
+        "subs": subs,                     # 1 per file with captions (None: none)
         "caption_font": _font_url(chan.caption_font),
         "caption_size": chan.caption_size,
         # the channel badge: words ({n} = channel), look, position
@@ -390,14 +403,12 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
 
 
 # ── what open players have: when it changes they pick it up ────────────────
-_VER: dict = {}
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def code_version() -> str:
     """The player's own files (web/): when they change, open players reload
     the page."""
-    import hashlib
     parts = []
     for n in sorted(os.listdir(WEB_DIR)):
         try:
@@ -412,13 +423,58 @@ def site_version(ch_mgr: ChannelManager) -> str:
     """A fingerprint of everything the players are sent (all channels,
     hidden ones too, and the site settings): when Save changes it, open
     players fetch the schedule again and carry on with the new one."""
-    if _VER.get("mgr") is not ch_mgr or time.monotonic() - _VER.get("at", 0) > 30:
-        import hashlib
-        data = schedule_json(ch_mgr)
-        data["hidden"] = {k: _chan_json(c, f"/media/~{k}") for k, c in sorted(ch_mgr.hidden.items())}
-        v = hashlib.sha1(json.dumps(data, sort_keys=True, default=str).encode()).hexdigest()[:12]
-        _VER.update(mgr=ch_mgr, at=time.monotonic(), v=v)
-    return _VER["v"]
+    with _SC_LOCK:
+        return _sched_cache(ch_mgr)["v"]
+
+
+# ── the schedule, built once ─────────────────────────────────────────────
+# Building it reads the disk for every clip (captions, links): a second or
+# more with thousands of clips, and it holds the GIL, so /api/time answers
+# late meanwhile.  So it is built once per channel manager (a Save makes a
+# new one), again when the lighter copies change, and every few minutes for
+# what changes without a Save (an .srt added); every viewer gets the same
+# bytes, gzipped when the browser takes that.
+_SCHED_TTL = 300.0
+_SC: dict = {"mgr": None}
+_SC_LOCK = threading.Lock()
+
+
+def _sched_cache(ch_mgr: ChannelManager) -> dict:
+    """The cached schedule parts (call with _SC_LOCK held)."""
+    key = web_copies(ch_mgr.root_dir)["key"]
+    if _SC["mgr"] is not ch_mgr or _SC["key"] != key or time.monotonic() - _SC["at"] > _SCHED_TTL:
+        base = schedule_json(ch_mgr)
+        hidden = {k: _chan_json(c, f"/media/~{k}") for k, c in sorted(ch_mgr.hidden.items())}
+        v = hashlib.sha1(json.dumps({**base, "hidden": hidden}, sort_keys=True,
+                                    default=str).encode()).hexdigest()[:12]
+        _SC.clear()
+        _SC.update(mgr=ch_mgr, key=key, at=time.monotonic(), v=v, base=base,
+                   hidden=hidden, code=None, bytes={})
+    return _SC
+
+
+def schedule_bytes(ch_mgr: ChannelManager, hidden: str, tester: bool) -> tuple[bytes, bytes]:
+    """/api/schedule as (JSON, gzipped JSON): one per hidden channel asked
+    for and tester or not, so a handful at most."""
+    with _SC_LOCK:
+        c = _sched_cache(ch_mgr)
+        code = code_version()
+        if c["code"] != code:
+            c["code"], c["bytes"] = code, {}
+        found = ch_mgr.find_hidden(hidden) if hidden else None
+        label = found[0] if found and found[0] in c["hidden"] else ""
+        hit = c["bytes"].get((label, tester))
+        if hit is None:
+            d = dict(c["base"])
+            if label:
+                d["channels"] = {**d["channels"],
+                                 HIDDEN_KEY: dict(c["hidden"][label], hidden=True, label=label)}
+            if tester:
+                d["tester"] = True        # the player's q key: picture versions
+            d["version"] = {"type": "settings", "v": c["v"], "code": code}   # to notice a Save
+            raw = json.dumps(d).encode()
+            hit = c["bytes"][(label, tester)] = (raw, gzip.compress(raw, 6))
+        return hit
 
 
 def versions(ch_mgr: ChannelManager) -> dict:
@@ -474,11 +530,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _file(h, os.path.join(WEB_DIR, name), head)
     if path == "/api/schedule":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
-        sched = schedule_json(ch_mgr, q.get("hidden", [""])[0])
-        if is_tester(h):
-            sched["tester"] = True        # the player's q key: picture versions
-        sched["version"] = versions(ch_mgr)   # to notice a Save while it plays
-        return _json(h, sched)
+        raw, gz = schedule_bytes(ch_mgr, q.get("hidden", [""])[0], is_tester(h))
+        return _json_bytes(h, raw, gz, head)
     if path == "/api/guide":                      # hidden channels in the guide
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         return _json(h, guide_hidden_json(ch_mgr, q.get("seen", [""])[0]))
@@ -526,28 +579,43 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         elif len(parts) == 4 and parts[2].startswith("~"):
             found = ch_mgr.find_hidden(urllib.parse.unquote(parts[2][1:]))
             chan = found[1] if found else None
-        if chan:
-            name = urllib.parse.unquote(parts[3])
-            # only the playlist's files and the card – no path traversal
-            for fp in chan.files + ([chan.card] if chan.card else []):
-                if fp != PAUSE_SENTINEL and _media_name(chan, fp) == name:
-                    if subs:
-                        return _json(h, {"cues": list(captions.cues_for(fp))})
-                    q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", [""])[0]
-                    have = web_copies(ch_mgr.root_dir)["map"].get(os.path.realpath(fp), {})
-                    alt = None
-                    if ch_mgr.max_quality != "source":    # never better than that
-                        alt = capped(have, q, ch_mgr.max_quality)
-                    elif q and q != "source":   # a lighter copy, if there is one
-                        alt = have.get(q)
-                    # an original deleted after its copies were made: the biggest copy
-                    sent = alt or playable(fp, ch_mgr.root_dir)
-                    extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}
-                             if is_tester(h) else None)
-                    return _file(h, sent, head, cache=True, extra=extra)
+        fp = _media_table(chan).get(urllib.parse.unquote(parts[3])) if chan else None
+        if fp:
+            # only the playlist's files and the card (the table): no path traversal
+            if subs:
+                return _json(h, {"cues": list(captions.cues_for(fp))})
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", [""])[0]
+            have = web_copies(ch_mgr.root_dir)["map"].get(os.path.realpath(fp), {})
+            alt = None
+            if ch_mgr.max_quality != "source":    # never better than that
+                alt = capped(have, q, ch_mgr.max_quality)
+            elif q and q != "source":   # a lighter copy, if there is one
+                alt = have.get(q)
+            # an original deleted after its copies were made: the biggest copy
+            sent = alt or playable(fp, ch_mgr.root_dir)
+            extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}
+                     if is_tester(h) else None)
+            return _file(h, sent, head, cache=True, extra=extra)
         h.send_error(404, "Not found")
         return True
     return False
+
+
+def _json_bytes(h, raw: bytes, gz: bytes, head: bool = False) -> bool:
+    """Ready-made JSON, gzipped for a browser that takes it."""
+    zipped = "gzip" in h.headers.get("Accept-Encoding", "")
+    b = gz if zipped else raw
+    h.send_response(200)
+    h.send_header("Content-Type", "application/json")
+    h.send_header("Cache-Control", "no-store")
+    h.send_header("Vary", "Accept-Encoding")
+    if zipped:
+        h.send_header("Content-Encoding", "gzip")
+    h.send_header("Content-Length", str(len(b)))
+    h.end_headers()
+    if not head:
+        h.wfile.write(b)
+    return True
 
 
 def _json(h, obj) -> bool:
@@ -623,17 +691,12 @@ def _file(h, fp: str, head: bool, cache: bool = False, extra: dict | None = None
         h.end_headers()
         if head:
             return True
-        f.seek(start)
-        left = end - start + 1
         try:
-            while left > 0:
-                chunk = f.read(min(_CHUNK, left))
-                if not chunk:
-                    break
-                h.wfile.write(chunk)
-                left -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError):
-            pass                                   # browser cancelled/seeked
+            # the kernel copies file → socket (os.sendfile; a plain loop
+            # where it can't, e.g. TLS): no Python reads, no GIL per chunk
+            h.connection.sendfile(f, offset=start, count=end - start + 1)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            h.close_connection = True              # browser cancelled/seeked, or gone
     return True
 
 
@@ -708,6 +771,10 @@ def action_from_query(qs: dict) -> dict | None:
 
 
 # ── standalone server ──────────────────────────────────────────────────────
+# a connection that neither asks nor reads for this long is closed: a viewer
+# gone without a goodbye must not keep its thread and open file for ever
+# (the live stream writes every 15 s, so it never idles this long)
+HANDLER_TIMEOUT = 60
 class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -835,6 +902,7 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = HANDLER_TIMEOUT
 
         def log_message(self, *a):
             return

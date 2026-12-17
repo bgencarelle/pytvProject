@@ -530,6 +530,9 @@ class Channel:
     follow:       Optional[str] = None      # plays this channel's ("1", "~name")
 
     dir:          Optional[str] = None      # the channel folder
+    # its files by their URL name (web_player.py builds it on first use;
+    # a reload makes new channels, so it is never stale)
+    media:        Optional[dict] = None
 
     # convenience – refreshed by offset()
     path:         Optional[str] = None

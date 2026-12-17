@@ -361,18 +361,18 @@ def _items(lib: Library, d: str) -> list[dict]:
     return items
 
 
-def _file_words(lib: Library) -> dict:
+def _file_words(lib: Library, site_st: dict | None = None, settings: dict | None = None) -> dict:
     """The names and marker numbers in the channels' file names (for the
     names-and-phrases tables), and every channel's videos with theirs (its
     metadata block and preview)."""
-    site = normalize_file_text(_site(lib).get("file_text"))
+    site = normalize_file_text((site_st or _site(lib)).get("file_text"))
     who: dict[str, str] = {}
     markers: set[str] = set()
     chans = {}
     dirs = {**{str(k): d for k, d in lib.chan_dirs().items()},
             **{"~" + k: d for k, d in lib.hidden_dirs().items()}}
     for key, d in dirs.items():
-        meta = _settings(lib, d)["meta"]
+        meta = (settings[key] if settings and key in settings else _settings(lib, d))["meta"]
         names = meta_table(site, meta)["names"]
         out = chans.setdefault(key, [])
         for rel in channel_videos(d, lib.movies):
@@ -389,19 +389,24 @@ def _file_words(lib: Library) -> dict:
 
 
 def state(lib: Library) -> dict:
+    site = _site(lib)                     # read once (each channel's settings use it)
+    names = _template_names(lib, site)
+    chan_dirs, hidden_dirs = lib.chan_dirs(), lib.hidden_dirs()
+    settings = {**{str(ch): _settings(lib, d, site, names) for ch, d in chan_dirs.items()},
+                **{"~" + name: _settings(lib, d, site, names) for name, d in hidden_dirs.items()}}
     return {
-        "file_words": _file_words(lib),   # for the names and phrases table
+        "file_words": _file_words(lib, site, settings),   # for the names and phrases table
         "guide_spans": list(GUIDE_SPANS),
         "movies": lib.movies,
         "roots": [{"id": i, "path": r, "label": lib.labels[i]}
                   for i, r in enumerate(lib.roots)],
         # empty chan_NN folders (bootstrap.sh makes 57) are not channels
         # (a channel that follows another has no videos of its own)
-        "channels": {str(ch): items for ch, d in sorted(lib.chan_dirs().items())
+        "channels": {str(ch): items for ch, d in sorted(chan_dirs.items())
                      if (items := _items(lib, d)) or _follows(d)},
         "hidden": {name: _items(lib, d)
-                   for name, d in sorted(lib.hidden_dirs().items())},
-        "site": (site := _site(lib)),
+                   for name, d in sorted(hidden_dirs.items())},
+        "site": site,
         "channel_presets": _page_presets(lib, site),
         "renders": renders(lib),          # copies there are, for "best picture"
         "transition_default": TRANSITION_DEFAULT,
@@ -418,10 +423,7 @@ def state(lib: Library) -> dict:
         "stay": lib.stay,
         "player_port": int(getattr(config, "WEB_PORT", 8080)),
         "copies_only": sum(1 for r in copies(lib.movies).gone if lib.allowed(r)),
-        "settings": {**{str(ch): _settings(lib, d)
-                        for ch, d in lib.chan_dirs().items()},
-                     **{"~" + name: _settings(lib, d)
-                        for name, d in lib.hidden_dirs().items()}},
+        "settings": settings,
     }
 
 
@@ -471,8 +473,8 @@ def _card_templates(site: dict) -> list:
             for n, t in cards.templates(site, TITLE_POS).items()]
 
 
-def _template_names(lib: Library) -> set:
-    return set(cards.templates(_site(lib), TITLE_POS))
+def _template_names(lib: Library, site: dict | None = None) -> set:
+    return set(cards.templates(site or _site(lib), TITLE_POS))
 
 
 def _meta_presets(ps) -> list:
@@ -675,8 +677,11 @@ def _write_site(lib: Library, new: dict) -> None:
         json.dump(st, f, indent=2)
 
 
-def _settings(lib: Library, d: str) -> dict:
-    """A channel folder's channel.json, with its card resolved."""
+def _settings(lib: Library, d: str, site: dict | None = None,
+              names: set | None = None) -> dict:
+    """A channel folder's channel.json, with its card resolved.  *site*,
+    *names*: _site() and _template_names(), when the caller has them (state()
+    reads every channel: pytv.json once, not twice per channel)."""
     try:
         with open(os.path.join(d, SETTINGS_FILE), encoding="utf-8") as f:
             st = json.load(f)
@@ -707,7 +712,9 @@ def _settings(lib: Library, d: str) -> dict:
         title["font"] = None
     name = st.get("name").strip()[:40] if isinstance(st.get("name"), str) else ""
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
-    rules = cards.channel_rules(st, bool(_site(lib)["pause_cards"]), _template_names(lib))
+    site = site or _site(lib)
+    rules = cards.channel_rules(st, bool(site["pause_cards"]),
+                                _template_names(lib, site) if names is None else names)
     return {"cards": rules, "follow": _follows(d), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
@@ -1191,7 +1198,7 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
                              "(it holds other files)")
 
 
-def apply(lib: Library, plan: dict) -> list[str]:
+def apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
     """plan = {"channels": {"<n>": entries}, "hidden": {"<name>": entries},
                "renames": {"<old hidden name>": "<new>"},
                "renumber": {"<old n>": <new n>},
@@ -1202,7 +1209,10 @@ def apply(lib: Library, plan: dict) -> list[str]:
     entries = [{"keep": name} | {"root": i, "rel": path[, "name": n]}, …]
 
     "name" sets the link's file name (it decides the order in the channel);
-    without it the library file's own name is used."""
+    without it the library file's own name is used.
+
+    *wait_player* False: the notes on the player and the copies are left to
+    the caller (after_save), so it can wait for the player without the lock."""
     notes: list[str] = []
     want: dict[int, list] = {}
     for k, entries in plan.get("channels", {}).items():
@@ -1280,9 +1290,19 @@ def apply(lib: Library, plan: dict) -> list[str]:
     stamp = os.path.join(lib.movies, CHANGED_STAMP)
     with open(stamp, "w") as f:
         f.write(f"{time.time()}\n")
-    notes += _player_note(lib, os.stat(stamp).st_mtime)
-    notes += _web_copy_note(lib)
+    if wait_player:
+        notes += after_save(lib)
     return notes
+
+
+def after_save(lib: Library) -> list[str]:
+    """The notes after a Save: has the player taken it (a wait of up to
+    15 s), are copies missing."""
+    try:
+        stamp = os.stat(os.path.join(lib.movies, CHANGED_STAMP)).st_mtime
+    except OSError:
+        return _web_copy_note(lib)
+    return _player_note(lib, stamp) + _web_copy_note(lib)
 
 
 def _player_note(lib: Library, stamp: float, wait: float = 15) -> list[str]:
@@ -1588,10 +1608,13 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                 n = int(self.headers.get("Content-Length", "0"))
                 plan = json.loads(self.rfile.read(min(n, 4 << 20)) or b"{}")
                 with lock:
-                    notes = apply(lib, plan)
+                    notes = apply(lib, plan, wait_player=False)
                     st = state(lib)
             except (ValueError, KeyError, TypeError, OSError) as e:
                 return self._send(400, {"error": str(e)})
+            # waiting for the player to take it: without the lock, so
+            # uploads and other requests aren't held up meanwhile
+            notes += after_save(lib)
             self._send(200, {"notes": notes, "state": st,
                              "finished": path == "/api/finish"})
             if lib.stay and code_changed(CODE_AT_START):
