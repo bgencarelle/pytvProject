@@ -9,7 +9,11 @@ Endpoints
 /diag, /data    → JSON object of diagnostic metrics
 /action?cmd=…   → inject control commands (next/up, prev/down, ch&n=<n>,
                    badge, offset, toggle, captions; quit only by POST, so a
-                   link or image on another page can't stop the TV)
+                   link or image on another page can't stop the TV).
+                   From this machine as they are (remote_bridge.py, the
+                   kiosk); from another device only with &key=<remote key>
+                   (setup page, or config.py WEB_REMOTE_KEY) – open the page
+                   as /?key=<remote key> and its buttons carry it.
 /log            → contents of runtime.log (if present)
 """
 
@@ -18,6 +22,7 @@ import http.server
 import socketserver
 import threading
 import urllib.parse
+import hmac
 import html
 import json
 import time
@@ -104,9 +109,8 @@ def _update_diagnostics() -> None:
 
 
 # ── reusable threaded HTTP server ──────────────────────────────────────────
-class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
-    daemon_threads      = True
-    allow_reuse_address = True
+class ReusableTCPServer(web_player.CappedThreads, http.server.HTTPServer):
+    allow_reuse_address = True      # a thread per connection, capped (CappedThreads)
 
     def handle_error(self, request, client_address):
         import sys
@@ -184,9 +188,27 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
             return
         self.send_error(404, "Not found")
 
+    def _remote_ok(self, qs: dict) -> bool:
+        """May this request steer the TV?  From this machine, yes; from
+        another device only with the remote key – so a page or an image on
+        some website can't change channel or quit."""
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1") or ip.startswith("::ffff:127."):
+            return True
+        key = web_player.remote_key(self.server.tv.ch_mgr)   # type: ignore
+        given = qs.get("key", [""])[0]
+        return bool(key) and hmac.compare_digest(given.encode(), key.encode())
+
+    def _refuse(self):
+        self.send_error(403, "From another device the remote needs the remote key "
+                             "(...&key=<remote key>, set on the setup page)")
+
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/action" and urllib.parse.parse_qs(parsed.query).get("cmd") == ["quit"]:
+        qs = urllib.parse.parse_qs(parsed.query)
+        if parsed.path == "/action" and qs.get("cmd") == ["quit"]:
+            if not self._remote_ok(qs):
+                return self._refuse()
             EventManager.post({"type": "quit"})
             self.send_response(204)
             self.send_header("Content-Length", "0")
@@ -199,7 +221,7 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         path, qs = parsed.path, parsed.query
 
         if path == "/":
-            return self._serve_html()
+            return self._serve_html(urllib.parse.parse_qs(qs))
         if path == "/overlay":
             return self._serve_json(_overlay_lines(self.server.tv))   # type: ignore
         if path in ("/diag", "/data"):
@@ -215,9 +237,16 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         self.send_error(404, "Not found")
 
     # ── helpers for each route ───────────────────────────────────────────
-    def _serve_html(self):
+    def _serve_html(self, qs: dict):
         page = HTML_PAGE.replace(
-            "__POLL_MS__", str(int(getattr(config, "WEB_POLL_MS", 1000)))).encode("utf-8")
+            "__POLL_MS__", str(int(getattr(config, "WEB_POLL_MS", 1000))))
+        # opened as /?key=<remote key>: its buttons carry the key (only a
+        # right one is copied in – the page itself is open to all)
+        given = qs.get("key", [""])[0]
+        key = web_player.remote_key(self.server.tv.ch_mgr)   # type: ignore
+        if key and given and hmac.compare_digest(given.encode(), key.encode()):
+            page = page.replace("/action?cmd=", f"/action?key={urllib.parse.quote(key)}&cmd=")
+        page = page.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(page)))
@@ -247,6 +276,8 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
 
     def _serve_action(self, query: str):
         qs = urllib.parse.parse_qs(query)
+        if not self._remote_ok(qs):
+            return self._refuse()
         cmd = qs.get("cmd", [""])[0]
 
         # optionally drive browser players (kiosks) with the same remote

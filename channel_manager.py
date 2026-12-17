@@ -173,9 +173,10 @@ _CODEC_RE = re.compile(r"^(?:[hx]\.?26[45]|hevc|avc|av1|vp[89]|prores\w*|dnx\w*|
                        r"\d{3,4}p|\d+k|final|edit|v\d+)$", re.IGNORECASE)
 
 
-def file_words(fp: str, names: dict | None = None) -> dict:
-    """{"who": "haru", "marker": "1"} for a video (either may be "")."""
-    real = os.path.realpath(fp)
+def file_words(fp: str, names: dict | None = None, real: str | None = None) -> dict:
+    """{"who": "haru", "marker": "1"} for a video (either may be "").
+    *real*: its real path, when the caller has it already."""
+    real = real or os.path.realpath(fp)
     stem = os.path.splitext(os.path.basename(real))[0]
     m = _MARKER_RE.search(stem) or _MARKER_RE.search(os.path.basename(os.path.dirname(real)))
     rest = _MARKER_RE.sub(" ", stem)

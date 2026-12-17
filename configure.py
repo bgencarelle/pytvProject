@@ -335,12 +335,23 @@ def _videos(d: str):
 
 
 # ── state / listing ────────────────────────────────────────────────────────
-def _items(lib: Library, d: str) -> list[dict]:
+def _real(memo: dict | None, fp: str) -> str:
+    """os.path.realpath, remembered for one state() (each costs a stat per
+    folder of the path, and state() asks for thousands, many twice)."""
+    if memo is None:
+        return os.path.realpath(fp)
+    r = memo.get(fp)
+    if r is None:
+        r = memo[fp] = os.path.realpath(fp)
+    return r
+
+
+def _items(lib: Library, d: str, memo: dict | None = None) -> list[dict]:
     items = []
     cp = copies(lib.movies)            # originals deleted, copies kept
     for name, fp in _videos(d):
         link = os.path.islink(fp)
-        real = os.path.realpath(fp)
+        real = _real(memo, fp)
         is_dir = os.path.isdir(real) or real in cp.kids
         ok = os.path.isdir(real) or os.path.isfile(real)
         kind = "file" if not link else "link" if ok else \
@@ -350,7 +361,7 @@ def _items(lib: Library, d: str) -> list[dict]:
             "kind": kind,
             "real": real,
             "src": lib.locate(real),
-            "subs": not is_dir and kind != "broken" and captions.find_srt(fp) is not None,
+            "subs": not is_dir and kind != "broken" and captions.find_srt(fp, real) is not None,
         }
         if is_dir:
             item["dir"] = True
@@ -361,7 +372,8 @@ def _items(lib: Library, d: str) -> list[dict]:
     return items
 
 
-def _file_words(lib: Library, site_st: dict | None = None, settings: dict | None = None) -> dict:
+def _file_words(lib: Library, site_st: dict | None = None, settings: dict | None = None,
+                memo: dict | None = None) -> dict:
     """The names and marker numbers in the channels' file names (for the
     names-and-phrases tables), and every channel's videos with theirs (its
     metadata block and preview)."""
@@ -377,9 +389,10 @@ def _file_words(lib: Library, site_st: dict | None = None, settings: dict | None
         out = chans.setdefault(key, [])
         for rel in channel_videos(d, lib.movies):
             fp = os.path.join(d, rel)
-            w = file_words(fp, names)
+            real = _real(memo, fp)
+            w = file_words(fp, names, real)
             if len(out) < 5000:
-                out.append({**w, "file": video_key(fp)})
+                out.append({**w, "file": os.path.basename(real)})     # video_key(fp)
             if w["who"]:
                 who.setdefault(w["who"].lower(), w["who"])
             if w["marker"]:
@@ -392,10 +405,11 @@ def state(lib: Library) -> dict:
     site = _site(lib)                     # read once (each channel's settings use it)
     names = _template_names(lib, site)
     chan_dirs, hidden_dirs = lib.chan_dirs(), lib.hidden_dirs()
+    memo: dict = {}                       # realpath, shared by _file_words and _items
     settings = {**{str(ch): _settings(lib, d, site, names) for ch, d in chan_dirs.items()},
                 **{"~" + name: _settings(lib, d, site, names) for name, d in hidden_dirs.items()}}
     return {
-        "file_words": _file_words(lib, site, settings),   # for the names and phrases table
+        "file_words": _file_words(lib, site, settings, memo),   # for the names and phrases table
         "guide_spans": list(GUIDE_SPANS),
         "movies": lib.movies,
         "roots": [{"id": i, "path": r, "label": lib.labels[i]}
@@ -403,8 +417,8 @@ def state(lib: Library) -> dict:
         # empty chan_NN folders (bootstrap.sh makes 57) are not channels
         # (a channel that follows another has no videos of its own)
         "channels": {str(ch): items for ch, d in sorted(chan_dirs.items())
-                     if (items := _items(lib, d)) or _follows(d)},
-        "hidden": {name: _items(lib, d)
+                     if (items := _items(lib, d, memo)) or _follows(d)},
+        "hidden": {name: _items(lib, d, memo)
                    for name, d in sorted(hidden_dirs.items())},
         "site": site,
         "channel_presets": _page_presets(lib, site),

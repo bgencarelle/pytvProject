@@ -435,6 +435,8 @@ def site_version(ch_mgr: ChannelManager) -> str:
 # what changes without a Save (an .srt added); every viewer gets the same
 # bytes, gzipped when the browser takes that.
 _SCHED_TTL = 300.0
+_COPIES_SETTLE = 30.0   # s: utilities/web_copies.py rewrites its index after every
+                        # video – one rebuild per 30 s at most while it runs
 _SC: dict = {"mgr": None}
 _SC_LOCK = threading.Lock()
 
@@ -442,7 +444,9 @@ _SC_LOCK = threading.Lock()
 def _sched_cache(ch_mgr: ChannelManager) -> dict:
     """The cached schedule parts (call with _SC_LOCK held)."""
     key = web_copies(ch_mgr.root_dir)["key"]
-    if _SC["mgr"] is not ch_mgr or _SC["key"] != key or time.monotonic() - _SC["at"] > _SCHED_TTL:
+    age = time.monotonic() - _SC.get("at", 0.0)
+    if (_SC["mgr"] is not ch_mgr or age > _SCHED_TTL
+            or (_SC["key"] != key and age > _COPIES_SETTLE)):
         base = schedule_json(ch_mgr)
         hidden = {k: _chan_json(c, f"/media/~{k}") for k, c in sorted(ch_mgr.hidden.items())}
         v = hashlib.sha1(json.dumps({**base, "hidden": hidden}, sort_keys=True,
@@ -534,7 +538,7 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _json_bytes(h, raw, gz, head)
     if path == "/api/guide":                      # hidden channels in the guide
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
-        return _json(h, guide_hidden_json(ch_mgr, q.get("seen", [""])[0]))
+        return _json(h, guide_hidden_json(ch_mgr, q.get("seen", [""])[0]), head)
     if path == "/api/speed":                      # connection test, 1 MB
         h.send_response(200)
         h.send_header("Content-Type", "application/octet-stream")
@@ -546,8 +550,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return True
     if path == "/api/time":
         if "sync" in urllib.parse.urlparse(h.path).query:
-            return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()})
-        return _json(h, {"t": time.time()})
+            return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()}, head)
+        return _json(h, {"t": time.time()}, head)
     if path == "/api/events":
         return _events(h, ch_mgr)
     if path.startswith("/fonts/"):                # caption fonts: movies/fonts
@@ -583,7 +587,7 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         if fp:
             # only the playlist's files and the card (the table): no path traversal
             if subs:
-                return _json(h, {"cues": list(captions.cues_for(fp))})
+                return _json_bytes(h, *_cues_bytes(fp), head)
             q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", [""])[0]
             have = web_copies(ch_mgr.root_dir)["map"].get(os.path.realpath(fp), {})
             alt = None
@@ -599,6 +603,30 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         h.send_error(404, "Not found")
         return True
     return False
+
+
+_CUES: dict = {}               # (.srt path, mtime) → (JSON, gzipped): the last few
+_CUES_LOCK = threading.Lock()
+_CUES_KEEP = 64
+
+
+def _cues_bytes(video: str) -> tuple[bytes, bytes]:
+    """A clip's caption cues as /api/subs sends them, encoded once."""
+    srt = captions.find_srt(video)
+    try:
+        key = (srt, os.path.getmtime(srt)) if srt else (video, None)
+    except OSError:
+        key = (video, None)
+    with _CUES_LOCK:
+        hit = _CUES.get(key)
+    if hit is None:
+        raw = json.dumps({"cues": list(captions.cues_for(video))}).encode()
+        hit = (raw, gzip.compress(raw, 6))
+        with _CUES_LOCK:
+            while len(_CUES) >= _CUES_KEEP:
+                _CUES.pop(next(iter(_CUES)))        # the oldest
+            _CUES[key] = hit
+    return hit
 
 
 def _json_bytes(h, raw: bytes, gz: bytes, head: bool = False) -> bool:
@@ -618,14 +646,15 @@ def _json_bytes(h, raw: bytes, gz: bytes, head: bool = False) -> bool:
     return True
 
 
-def _json(h, obj) -> bool:
+def _json(h, obj, head: bool = False) -> bool:
     b = json.dumps(obj).encode()
     h.send_response(200)
     h.send_header("Content-Type", "application/json")
     h.send_header("Cache-Control", "no-store")
     h.send_header("Content-Length", str(len(b)))
     h.end_headers()
-    h.wfile.write(b)
+    if not head:                          # HEAD: the headers only
+        h.wfile.write(b)
     return True
 
 
@@ -775,8 +804,33 @@ def action_from_query(qs: dict) -> dict | None:
 # gone without a goodbye must not keep its thread and open file for ever
 # (the live stream writes every 15 s, so it never idles this long)
 HANDLER_TIMEOUT = 60
-class _Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+class CappedThreads(socketserver.ThreadingMixIn):
+    """One thread per connection, as ThreadingMixIn – but at most
+    MAX_CONNECTIONS at once: past that a new connection is closed at once
+    (a flood of them can't use up the memory; browsers just try again)."""
     daemon_threads = True
+    max_connections = 200
+
+    def process_request(self, request, client_address):
+        if not hasattr(self, "_slots"):
+            self._slots = threading.BoundedSemaphore(self.max_connections)
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)          # full: closed, no thread
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()                   # the thread never started
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
+class _Server(CappedThreads, http.server.HTTPServer):
     allow_reuse_address = True
 
     def handle_error(self, request, client_address):

@@ -197,6 +197,7 @@ function load(v, ch, idx) {
 function stop(v) {
   v._armId = (v._armId || 0) + 1;            // cancels pending cue/fire
   clearTimeout(v._timer);
+  clearTimeout(v._stuckT);
   v._state = 'idle';
   v.pause();
   v.classList.remove('on');
@@ -234,6 +235,7 @@ function arm(v, ch, idx, pos, retry = 0) {
   const id = (v._armId = (v._armId || 0) + 1);
   const t0 = wallNow();
   clearTimeout(v._timer);
+  clearTimeout(v._stuckT);
   v._state = 'cueing';
   v.pause();
   v.playbackRate = 1;
@@ -246,7 +248,7 @@ function arm(v, ch, idx, pos, retry = 0) {
     stop(v);
     v.dataset.url = '';                  // the next load sets src again: a new request
   };
-  setTimeout(() => stuck('no answer'), Math.max(STUCK, S.loadLag * 3) * 1000);
+  v._stuckT = setTimeout(() => stuck('no answer'), Math.max(STUCK, S.loadLag * 3) * 1000);
   v.onerror = () => setTimeout(() => stuck('load failed'), 1000);
   // on screen, still loading after 3 s: the line can't carry this size –
   // a lighter one now (enforce cues it), not after the load gives up

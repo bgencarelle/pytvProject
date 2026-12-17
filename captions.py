@@ -66,9 +66,10 @@ def _srt_index(folder: str, mtime: float) -> dict:
     return idx
 
 
-def find_srt(video: str) -> str | None:
-    """The .srt for *video* (a path; links are followed), or None."""
-    real = os.path.realpath(video)
+def find_srt(video: str, real: str | None = None) -> str | None:
+    """The .srt for *video* (a path; links are followed), or None.
+    *real*: its real path, when the caller has it already."""
+    real = real or os.path.realpath(video)
     folder = os.path.dirname(real)
     stem = os.path.splitext(os.path.basename(real))[0]
     for sub in SUBS_DIRS:
