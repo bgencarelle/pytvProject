@@ -333,6 +333,9 @@ COPIES_SERVICE="pytv-copies"
 if [ "$AUTO_COPIES" = true ]; then
     log_step "🎞️  Lighter copies after each Save ($COPIES_SERVICE)"
     COPIES_LOG="$PROJECT_DIR/$COPIES_SERVICE.log"
+    # systemd would create it as root; a run by hand (as $RUN_USER) adds to it too
+    run touch "$COPIES_LOG"
+    run chown "$RUN_USER:" "$COPIES_LOG"
     put_file "/etc/systemd/system/$COPIES_SERVICE.service" <<EOF
 # Written by pytvProject/setup_server.sh – re-run it to change
 # (--no-auto-copies removes it).  Started by $COPIES_SERVICE.path.

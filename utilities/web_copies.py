@@ -3,8 +3,12 @@
 web_copies.py – lighter copies of the channels' videos for the browser player.
 
 1080p masters are heavy to stream.  This makes smaller copies of every
-video the channels play (1080p, 720p, 480p, 360p and 180p, H.264, index first) in
-the folder pytv-copies.  The browser player then picks the copy that suits each
+video the channels play (1080p, 720p, 480p, 360p and 180p, H.264) in the
+folder pytv-copies.  They are fragmented MP4 (a small header, then a piece
+per second): a browser starts anywhere in a clip after a few KB, where an
+"index first" MP4 needs its whole index – 1.3 MB for half an hour – before
+the first frame.  Copies made before that are rewritten on the next run
+(no re-encode, seconds each, checked against themselves).  The browser player then picks the copy that suits each
 viewer's connection (or ?q=… in its link); the local player keeps playing
 the originals.
 
@@ -114,6 +118,14 @@ CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 # audio a browser plays inside MP4 – copied as it is; anything else is
 # re-encoded to AAC (which can move it by a few ms, so it is reported)
 COPY_AUDIO = {"aac", "mp3", "opus"}
+# the copies' MP4 layout: fragmented, a fragment per keyframe (every
+# second), with a table of them up front (global_sidx).  delay_moov, not
+# empty_moov: the header is written once the first fragment's times are
+# known, so it keeps the edit lists – with empty_moov the picture lands
+# 80 ms late (B-frames) and the sound 21 ms (AAC's lead-in), and check()
+# turns the copy down
+FRAG_MOVFLAGS = "+frag_keyframe+delay_moov+default_base_moof+global_sidx"
+FMT = "frag"                        # an index entry's "fmt": made in that layout
 
 
 # ── what the channels play ──────────────────────────────────────────────────
@@ -305,7 +317,7 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
                 "-g", str(max(1, round(fps))), "-sc_threshold", "0",
                 # every frame keeps its time: no frames added or dropped
                 "-fps_mode", "passthrough",
-                *audio[r], "-movflags", "+faststart", "-map_metadata", "-1", tmps[r]]
+                *audio[r], "-movflags", FRAG_MOVFLAGS, "-map_metadata", "-1", tmps[r]]
     nice = ["nice", "-n", "19"] if shutil.which("nice") else []
     p = subprocess.Popen(nice + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                          text=True, start_new_session=True)   # Ctrl-C is ours to pass on
@@ -339,11 +351,33 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
         dur = _f(got["format"].get("duration")) or 1.0
         out[r] = {"file": os.path.relpath(fp, out_dir), "height": int(gv.get("height") or 0),
                   "kbps": round(os.path.getsize(fp) * 8 / dur / 1000),
-                  "crf": crf, "max": RUNGS[r][1],
+                  "crf": crf, "max": RUNGS[r][1], "fmt": FMT,
                   "audio": "copied" if a is None or (a.get("codec_name") in COPY_AUDIO
                                                        and audio[r][-1:] == ["copy"])
                            else "re-encoded"}
     return out
+
+
+def remux_frag(fp: str) -> None:
+    """Rewrite one copy in place in the fragmented layout (FRAG_MOVFLAGS):
+    the same packets, nothing re-encoded.  The new file must line up with
+    the old one (check) before it replaces it."""
+    tmp = fp + ".part.mp4"
+    PARTS.add(tmp)
+    nice = ["nice", "-n", "19"] if shutil.which("nice") else []
+    try:
+        p = subprocess.run(nice + ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                                   "-i", fp, "-map", "0", "-c", "copy", "-movflags", FRAG_MOVFLAGS,
+                                   "-map_metadata", "-1", tmp],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if p.returncode:
+            raise RuntimeError(_ff_error(p.stderr) or "ffmpeg failed")
+        check(probe(fp), probe(tmp))
+        os.replace(tmp, fp)              # players that have the old file open keep it
+    finally:
+        PARTS.discard(tmp)
+        if os.path.exists(tmp):
+            _rm(tmp)
 
 
 def _ff_error(err: str) -> str:
@@ -918,6 +952,44 @@ def main() -> int:
               + "".join(f"\n  not yet, {n}: {w}" for w, n in why.items()),
               file=sys.stderr)
         return 0
+    # copies from before the fragmented layout: rewritten (seconds each);
+    # those about to be made again anyway are left to that
+    again = set(todo)
+    conv = [(real, rung, os.path.join(out_dir, e["file"]))
+            for real in vids
+            for rung, e in sorted((index.get(real) or {}).get("rungs", {}).items())
+            if isinstance(e, dict) and e.get("file") and e.get("fmt") != FMT
+            and (real, rung) not in again and os.path.isfile(os.path.join(out_dir, e["file"]))]
+    if conv:
+        print(f"{len(conv)} copies to rewrite so they start quickly (no re-encode) …")
+        done_n, bad = 0, 0
+        try:
+            for k, (real, rung, fp) in enumerate(conv, 1):
+                if min_free and free_bytes(out_dir) < os.path.getsize(fp) + min_free:
+                    print(f"  stopped: the copies' disk is nearly full ({_gb(free_bytes(out_dir))} free)")
+                    break
+                try:
+                    remux_frag(fp)
+                except Exception as e:         # noqa: BLE001 – it keeps playing as it was
+                    bad += 1
+                    print(f"  {rung}p {os.path.basename(real)}: not rewritten, it plays as it "
+                          f"was – {str(e).splitlines()[0][:160]}")
+                    continue
+                index[real]["rungs"][rung]["fmt"] = FMT
+                done_n += 1
+                if done_n % 50 == 0:
+                    save_index(movies, index)
+                    print(f"  [{k}/{len(conv)}] rewritten")
+        except KeyboardInterrupt:
+            save_index(movies, index)
+            if done_n:
+                _touch_changed(movies)
+            print(f"\nstopped – {done_n} rewritten so far; run again to carry on")
+            return 130
+        save_index(movies, index)
+        print(f"rewritten: {done_n}" + (f", {bad} could not be (they play as they were)" if bad else ""))
+        if done_n:
+            _touch_changed(movies)
     if a.clean and not todo:
         return 0
     if not todo:
