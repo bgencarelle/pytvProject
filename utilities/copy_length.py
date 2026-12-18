@@ -39,6 +39,7 @@ def set_length(fp: str) -> tuple[float, float] | None:
     total = sum(d for _o, _l, d in ps)
     with open(fp, "r+b") as f:
         b = bytearray(f.read(header))
+        orig = bytes(b)
         moov = next(((i, s, h) for i, s, k, h in hls._boxes(b) if k == b"moov"), None)
         if moov is None:
             raise hls.NotPieces("no moov")
@@ -77,7 +78,7 @@ def set_length(fp: str) -> tuple[float, float] | None:
                       + struct.pack(">I4s", pad, b"free") + bytes(pad - 8))
             assert len(region) == xs + udta[1]
             b[xi:mi + ms] = region
-        if was == want and mehd is not None:
+        if bytes(b) == orig:                       # all right already
             return None
         f.seek(0)
         f.write(b)

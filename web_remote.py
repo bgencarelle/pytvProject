@@ -177,6 +177,10 @@ def _overlay_lines(tv: "TVEmulator") -> list[str]:
 class RemoteHandler(http.server.BaseHTTPRequestHandler):
     # keep-alive: the browser player reads clips with many Range requests
     protocol_version = "HTTP/1.1"
+    # each reply out at once: headers and body are written apart, and
+    # on a kept connection Nagle held the second for the delayed ACK –
+    # 40 ms on every request after a connection's first
+    disable_nagle_algorithm = True
     timeout = web_player.HANDLER_TIMEOUT    # a silent connection: closed, its thread freed
 
     def log_message(self, *args):

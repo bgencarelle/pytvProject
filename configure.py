@@ -1455,6 +1455,10 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
 
     class H(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # each reply out at once: headers and body are written apart, and
+        # on a kept connection Nagle held the second for the delayed ACK –
+        # 40 ms on every request after a connection's first
+        disable_nagle_algorithm = True
         server_version = "pytv-configure"
         sys_version = ""
 

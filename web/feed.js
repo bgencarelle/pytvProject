@@ -235,9 +235,22 @@
      * A little slack before a range: a clip's first piece may start a
      * frame late (Safari: 0.02–0.08 s, its own take on the copies' timing) */
     bufEnd(t, slack = 0.1) {
-      const b = this.sb ? this.sb.buffered : null;
+      const b = this.buffered();
       for (let i = 0; b && i < b.length; i++) if (b.start(i) <= t + slack && b.end(i) > t) return b.end(i);
       return null;
+    }
+    /** the source buffer's ranges – null without one, and when the media
+     * source is gone (a picture the browser couldn't decode, the element
+     * given another source): then reading them throws, the feed is of no
+     * more use and goes (fail: the player loads the clip again) */
+    buffered() {
+      if (!this.sb || this.dead) return null;
+      try {
+        return this.sb.buffered;
+      } catch (e) {
+        setTimeout(() => this.fail(`the media source closed (${e && e.name})`, !!this.v.error), 0);
+        return null;
+      }
     }
     /** the data at *t* is in: by the browser's word, or a piece fetched for
      * it is (and the browser holds data just after – not let go since) */
@@ -410,13 +423,19 @@
         this.arrived();
         this.o.progress();
         const now = this.v.currentTime;
-        const b = this.sb.buffered;
-        if (b.length && b.start(0) < now - BEHIND - 5) await this.remove(0, now - BEHIND);
+        const b = this.buffered();
+        if (b && b.length && b.start(0) < now - BEHIND - 5) await this.remove(0, now - BEHIND);
         // in use (on screen or cued), short of data, and the line slower
         // than this size
         if (this.o.onScreen() && left < REFILL && behind) this.o.low(r);
       } catch (e) {
         if (e && e.name === 'AbortError') return;
+        // the media source gone (a picture the browser couldn't decode, the
+        // element given another source): no use trying again – the clip
+        // whole from now on if the browser said it can't play it
+        if (this.ms.readyState === 'closed' || !this.v.src && !this.v.srcObject) {
+          return this.fail(`the media source closed (${e && e.name})`, !!this.v.error);
+        }
         if (++this.errors >= 5) return this.fail(`pieces: ${e}`, false);
         this.waitUntil = performance.now() + 1000 * this.errors;   // a moment, then again
         this.o.log(`feed: ${e} – again in ${this.errors} s`);

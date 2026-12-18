@@ -1026,6 +1026,10 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # each reply out at once: headers and body are written apart, and
+        # on a kept connection Nagle held the second for the delayed ACK –
+        # 40 ms on every request after a connection's first
+        disable_nagle_algorithm = True
         timeout = HANDLER_TIMEOUT
 
         def log_message(self, *a):

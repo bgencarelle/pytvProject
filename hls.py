@@ -52,6 +52,13 @@ def pieces(fp: str) -> tuple[int, list[tuple[int, int, float]]]:
     """(header bytes, [(offset, bytes, seconds)] per piece) of copy *fp*."""
     with open(fp, "rb") as f:
         b = f.read(READ)
+    try:
+        return _pieces(b)
+    except (struct.error, IndexError) as e:      # cut short, or damaged
+        raise NotPieces(f"a damaged header ({e})") from None
+
+
+def _pieces(b: bytes) -> tuple[int, list[tuple[int, int, float]]]:
     header = None
     for i, size, kind, head in _boxes(b):
         if kind == b"moov":

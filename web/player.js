@@ -385,10 +385,12 @@ function arm(v, ch, idx, pos, retry = 0) {
   v.pause();
   v.playbackRate = 1;
   load(v, ch, idx);
+  const armUrl = v.dataset.url || '';
   // a load that fails or never answers: dropped and made afresh, not
-  // waited on for ever (enforce cues it again)
-  const stuck = (why) => {
-    if (v._armId !== id || v._state !== 'cueing') return;
+  // waited on for ever (enforce cues it again); *any*: a failure after the
+  // cue too (armed, playing), not only while loading
+  const stuck = (why, any = false) => {
+    if (v._armId !== id || (!any && v._state !== 'cueing') || v._state === 'idle') return;
     LOG(`${v.id} ${why} → load again`);
     stop(v);
     v.dataset.url = '';                  // the next load sets src again: a new request
@@ -403,12 +405,14 @@ function arm(v, ch, idx, pos, retry = 0) {
   };
   v._stuckT = setTimeout(noAnswer, Math.max(STUCK, S.loadLag * 3) * 1000);
   v.onerror = () => {
-    const url = v.dataset.url || '';
-    if (url.startsWith('/hls/')) {       // no playlist (an original): this clip whole from now on
+    // only this cue's own file: a late error from the one before is not
+    // this clip's (it would be marked no-HLS, or cued again, for nothing)
+    if (v._armId !== id || (v.dataset.url || '') !== armUrl) return;
+    if (armUrl.startsWith('/hls/')) {    // no playlist (an original): this clip whole from now on
       S.noHls.add(chanOf(ch).files[idx]);
       LOG(`${v.id} no HLS for this clip → whole file`);
     }
-    setTimeout(() => stuck('load failed'), 1000);
+    setTimeout(() => stuck('load failed', true), 1000);
   };
   // on screen, still loading after 3 s: the line can't carry this size –
   // a lighter one now (enforce cues it), not after the load gives up
@@ -498,9 +502,12 @@ function arm(v, ch, idx, pos, retry = 0) {
       v.muted = true;
       const p = v.play();
       const done = () => {
+        // cued again meanwhile (a quick channel change): that cue has the
+        // element now – it is not paused or muted from here
+        if (v._armId !== id) return;
         v.pause();
         v.muted = S.muted;
-        if (v._armId === id) setTimeout(cue, 0);
+        setTimeout(cue, 0);
       };
       if (p) p.then(() => setTimeout(done, 120), done); else done();
       return;
