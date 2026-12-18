@@ -189,6 +189,7 @@ function load(v, ch, idx) {
   if (feedable(base)) {
     const url = 'feed:' + base;
     if (v.dataset.url !== url) {
+      LOG(`${v.id} source: pieces ${base} (${S.q}p)`);
       dropFeed(v);
       v.dataset.url = url;
       v._feed = window.PyFeed.create(v, base, feedOpts(v, base));
@@ -200,6 +201,7 @@ function load(v, ch, idx) {
   // this clip has none); takes effect from the next clip
   const url = clipUrl(base);
   if (v.dataset.url !== url) {
+    LOG(`${v.id} source: ${url.startsWith('/hls/') ? 'HLS' : 'whole'} ${base} → ${url}`);
     dropFeed(v);
     v.dataset.url = url;
     if (v.srcObject) v.srcObject = null;   // a feed's (iOS): else it would still play
@@ -334,6 +336,19 @@ if (new URLSearchParams(location.search).has('debug')) {
   addEventListener('pagehide', sendLog);
   shipLog(`start ${navigator.userAgent} screen ${screen.width}x${screen.height}@${devicePixelRatio} ` +
           `cores ${navigator.hardwareConcurrency || '?'} memory ${navigator.deviceMemory || '?'} GB ${location.search}`);
+}
+// ?debug: how this browser plays the clips, and why (once, at start-up):
+// each clip's own way is logged as it loads ("source:"), with any fallback
+function logPath(qs) {
+  if (!S.debug) return;
+  const hls = document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
+  // pieces and HLS only for a copy's size (?q=source: the original, whole)
+  const numericQ = /^\d+$/.test(S.q || '');
+  const path = numericQ && FEED ? 'pieces' : numericQ && HLS ? 'HLS' : 'whole';
+  LOG(`path: ${path} | canPlayType(HLS) '${hls}' | apple ${APPLE} ` +
+      `gecko ${GECKO} | MediaSource ${!!window.MediaSource} ManagedMediaSource ${!!window.ManagedMediaSource} ` +
+      `PyFeed ${!!window.PyFeed?.supported} | HLS ${HLS} FEED ${FEED} | q ${S.q}${S.qAuto ? ' auto' : ''} ` +
+      `| ?hls=${qs.get('hls') ?? '-'} ?mse=${qs.get('mse') ?? '-'}`);
 }
 // ?debug: a line whenever what is on screen changes – each player's clip,
 // state, place and whether it shows, against the schedule's clip and place
@@ -2060,10 +2075,16 @@ async function main() {
   const qch = (qs.get('ch') || '').trim();
   const named = qch && !/^\d+$/.test(qch);          // ?ch=<name>: a hidden channel
   S.schedUrl = '/api/schedule' + (named ? '?hidden=' + encodeURIComponent(qch) : '');
-  S.sched = await (await fetch(S.schedUrl, { cache: 'no-store' })).json();
-  await syncClock(1200);
+  // the schedule and the clock together: neither needs the other (the
+  // clock: /api/time only; its tightest try is kept, so one slowed by the
+  // schedule arriving meanwhile doesn't count)
+  [S.sched] = await Promise.all([
+    fetch(S.schedUrl, { cache: 'no-store' }).then((r) => r.json()),
+    syncClock(1200),
+  ]);
   setInterval(() => syncClock().catch(() => {}), 60000);
   pickQuality(qs);
+  logPath(qs);
   applyScreen(S.sched.screen);
 
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);

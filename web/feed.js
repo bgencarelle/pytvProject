@@ -359,9 +359,14 @@
           }
           if (h.mime !== this.mime && this.sb.changeType) this.sb.changeType(h.mime);
           await this.append(h.init);
-          this.o.log(`feed: ${this.rung}p → ${r}p at ${this.nextT.toFixed(0)} s`);
+          // what the buffer has now – set before anything else: a feed that
+          // went on believing the old size would add its pieces after the
+          // new size's header
+          const was = this.rung;
           this.rung = r;
           this.mime = h.mime;
+          if (this.dead || gen !== this.gen) return;   // gone, or sent elsewhere: no fetch for nothing
+          this.o.log(`feed: ${was}p → ${r}p at ${this.nextT.toFixed(0)} s`);
         }
         // how much: one piece first after a seek, then doubling (a quick
         // start); after that about CHUNK_BYTES, at least CHUNK s, and no
