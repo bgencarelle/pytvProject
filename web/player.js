@@ -349,6 +349,7 @@ function logPath(qs) {
       `gecko ${GECKO} | MediaSource ${!!window.MediaSource} ManagedMediaSource ${!!window.ManagedMediaSource} ` +
       `PyFeed ${!!window.PyFeed?.supported} | HLS ${HLS} FEED ${FEED} | q ${S.q}${S.qAuto ? ' auto' : ''} ` +
       `| ?hls=${qs.get('hls') ?? '-'} ?mse=${qs.get('mse') ?? '-'}`);
+  LOG(`sched: ref ${S.sched.ref} (${S.sched.reference_tz || 'local'}) | chs ${chanList().join(',')}`);
 }
 // ?debug: a line whenever what is on screen changes – each player's clip,
 // state, place and whether it shows, against the schedule's clip and place
@@ -1078,17 +1079,22 @@ function drawTitle(t) {
   el.style.top = Math.max(0, Math.min(H - h, fy * H - ay * h)) + 'px';
 }
 
+let infoAt = 0, infoCh = null;
 function drawOverlays(t) {
   const ch = S.phase === 'static' ? S.nextCh : S.ch;
   const badge = $('badge');
   const b = chanOf(ch)?.badge;
-  styleBadge(badge, b, chanLabel(ch), chanName(ch));
-  badge.classList.toggle('on', (!b || b.show !== false) && (S.info || t < S.overlayUntil || !!(b && b.always)));
+  const showBadge = (!b || b.show !== false) && (S.info || t < S.overlayUntil || !!(b && b.always));
+  badge.classList.toggle('on', showBadge);
+  if (showBadge) styleBadge(badge, b, chanLabel(ch), chanName(ch));
   drawTitle(t);
 
   const info = $('info');
   info.classList.toggle('on', S.info);
-  if (!S.info) return;
+  if (!S.info) { infoAt = 0; return; }
+  const nowMs = performance.now();
+  if (ch === infoCh && nowMs - infoAt < 250) return;
+  infoAt = nowMs; infoCh = ch;
   const chan = chanOf(ch);
   const [idx, offUs] = chan ? locate(chan, t, effRef()) : [0, 0];
   const rate = chan ? clipRate(chan, idx) : null;
@@ -1102,13 +1108,14 @@ function drawOverlays(t) {
   if (chan) {
     const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
-    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)}` + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : '') +
+    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)} (${chan.files.length})` + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : '') +
                  (chan.follow ? `  follows ${/^\d+$/.test(chan.follow) ? 'channel ' + chan.follow : chan.follow.slice(1)}` : ''),
       `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
       `Next       ${chan.names[nextReal(chan, idx, +1)]}`);
   }
   const st = errStats();
-  lines.push('', `clock ${S.clockSource}: applied ${S.clockOff.toFixed(2)} ms, ` +
+  lines.push('', `ref ${S.sched.ref} (${S.sched.reference_tz || 'local'})`,
+    `clock ${S.clockSource}: applied ${S.clockOff.toFixed(2)} ms, ` +
       `measured ${S.clockMeasured?.toFixed(2)} ± ${(S.clockRtt / 2)?.toFixed(2)} ms`,
     `server chrony: ${!S.serverChrony ? '?' : !S.serverChrony.available ? 'n/a'
       : `${S.serverChrony.synced ? 'synced' : 'NOT synced'}, offset ${S.serverChrony.offset_ms} ms,` +
@@ -1144,12 +1151,13 @@ function act(a) {
       location.search = String(p).replace(/=(?=&|$)/g, '');
       break;
     }
-    case 'toggle_overlay': S.info = !S.info; break;
-    case 'adjust_offset': S.timeOffset += a.delta || 0; S.errEma = null; break;
+    case 'toggle_overlay': S.info = !S.info; infoAt = 0; break;
+    case 'adjust_offset': S.timeOffset += a.delta || 0; S.errEma = null; infoAt = 0; break;
     case 'adjust_audio_bias':
       S.audioBias += a.delta || 0;
       localStorage.setItem('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
       S.errEma = null;
+      infoAt = 0;
       break;
     case 'toggle_captions':
       S.cc = !S.cc;
@@ -1310,6 +1318,8 @@ function hexA(hex, a) {
   return `rgba(${n >> 16 & 255},${n >> 8 & 255},${n & 255},${a})`;
 }
 function styleBadge(el, b, label, name) {
+  if (el._b === b && el._lbl === label && el._nm === name) return;
+  el._b = b; el._lbl = label; el._nm = name;
   b = b || { text: 'CH {n}', size: 6.6, color: '#00ff00', box: true, box_color: '#000000', box_alpha: 0.7, pos: 'tr', font: null };
   const fam = capFont(b.font);
   const css = `position:absolute;top:auto;right:auto;bottom:auto;left:auto;transform:none;${BADGE_POS[b.pos] || BADGE_POS.tr};font-size:calc(var(--h)*${b.size});color:${b.color};` +
@@ -1356,8 +1366,15 @@ function toast(msg, ms = 1500) {
 function drawCaptions() {
   const el = $('caption');
   let text = '';
-  if (S.cc && S.phase === 'normal' && active._state === 'playing' && active.dataset.key) {
-    const [ch, idx] = active.dataset.key.split(':').map(Number);
+  const key = active.dataset.key;
+  if (S.cc && S.phase === 'normal' && active._state === 'playing' && key) {
+    if (el._ckey !== key) {
+      el._ckey = key;
+      const parts = key.split(':');
+      el._cch = Number(parts[0]);
+      el._cidx = Number(parts[1]);
+    }
+    const ch = el._cch, idx = el._cidx;
     const chan = chanOf(ch);
     const url = chan && subsUrl(chan, idx);
     if (ch === S.ch && url) {
@@ -1367,9 +1384,9 @@ function drawCaptions() {
       if (cues) text = cueAt(cues, active.currentTime);
       const fam = capFont(chan.caption_font);
       const ff = fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '';
-      if (el.style.fontFamily !== ff) el.style.fontFamily = ff;
+      if (el.dataset.ff !== ff) { el.style.fontFamily = ff; el.dataset.ff = ff; }
       const fs = `calc(var(--h) * ${chan.caption_size || 4.5})`;
-      if (el.style.fontSize !== fs) el.style.fontSize = fs;
+      if (el.dataset.fs !== fs) { el.style.fontSize = fs; el.dataset.fs = fs; }
       const cs = S.sched.caption_style;               // colour and outline, all channels
       const look = cs ? cs.color + '|' + cs.outline + '|' + cs.outline_color : '';
       if (cs && el.dataset.look !== look) {

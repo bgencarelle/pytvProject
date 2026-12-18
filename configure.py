@@ -1054,7 +1054,7 @@ def tree(lib: Library, root: int, rel: str) -> dict:
             continue
         vids = []
         inner = set(os.listdir(real_dir)) if os.path.isdir(real_dir) else set()
-        for vname in sorted(inner | cp.kids.get(real_dir, set()), key=str.lower):
+        for vname in sorted(inner | cp.kids.get(real_dir, set()), key=natural_key):
             real = os.path.realpath(os.path.join(real_dir, vname))
             if not VIDEO_RE.search(vname) or vname.startswith(".") or not lib.allowed(real):
                 continue

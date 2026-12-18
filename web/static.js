@@ -15,8 +15,7 @@
 'use strict';
 (function () {
   const FPS = 30;                        // like the rendered loop
-  const BUDGET_KEY = 'pytv.staticPx';    // canvas size this device keeps up with
-  let budget = Number(sessionStorage.getItem(BUDGET_KEY)) || 900000;
+  const SD_ROWS = 240;                   // old-TV SD raster ceiling (320x240 on 4:3)
 
   // xorshift32: much quicker than Math.random for a million pixels a frame
   let seed = (Math.random() * 0xffffffff) >>> 0 || 1;
@@ -27,23 +26,50 @@
   const rint = (lo, hi) => lo + (rnd() % (hi - lo + 1));     // lo..hi
   const rhex = (hex) => { const n = parseInt(hex.slice(1), 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; };
 
+  // fractional vertical box blur, in raster rows (fixed-point weights summing to 65536)
+  function blurKernel(blurPx, h) {
+    const width = Math.min(h, Math.max(0, blurPx) * h / 1080);
+    if (width <= 1) return { taps: [], wts: [] };
+    const half = width / 2, maxD = Math.floor(half + 0.5);
+    const taps = [], raw = [];
+    let total = 0;
+    for (let d = -maxD; d <= maxD; d++) {
+      const ov = Math.min(half, d + 0.5) - Math.max(-half, d - 0.5);
+      if (ov > 1e-9) { taps.push(d); raw.push(ov); total += ov; }
+    }
+    if (taps.length <= 1) return { taps: [], wts: [] };
+    const wts = raw.map((v) => Math.round(v / total * 65536));
+    const sum = wts.reduce((a, b) => a + b, 0);
+    const mid = taps.indexOf(0);
+    if (mid >= 0) wts[mid] += 65536 - sum;
+    return { taps, wts };
+  }
+
   function create(host) {
     const cv = document.createElement('canvas');
     const fx = document.createElement('div');         // scan-lines, vignette
-    cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
+    cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;image-rendering:auto';
     fx.style.cssText = 'position:absolute;inset:0;pointer-events:none';
     host.append(cv, fx);
     const cx = cv.getContext('2d', { alpha: false });
-    let look = null, w = 0, h = 0, img = null, px = null, noise = null, blur = null, prev = null;
-    let last = 0, endTimer = null, slow = 0, quick = 0;
+    let look = null, w = 0, h = 0, img = null, px = null, noise = null, blur = null, blurAcc = null, prev = null;
+    let blurKey = '', blurTaps = [], blurWts = [];
+    let last = 0, endTimer = null;
     const gainLut = new Uint8Array(256), colLut = new Uint32Array(256);
+
+    function syncBlur(blurPx) {
+      const k = `${h}:${blurPx}`;
+      if (k === blurKey) return;
+      blurKey = k;
+      const ker = blurKernel(blurPx, h);
+      blurTaps = ker.taps; blurWts = ker.wts;
+    }
 
     function fit() {
       const r = host.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
       const sw = Math.max(1, r.width * dpr), sh = Math.max(1, r.height * dpr);
-      // a grain is `block` px of a 1080-line screen, never finer than the screen
-      let rows = Math.min(sh, 1080 / look.block), cols = rows * sw / sh;
-      if (rows * cols > budget) { const k = Math.sqrt(budget / (rows * cols)); rows *= k; cols *= k; }
+      // fixed old-TV SD raster (~240 lines; 320x240 on 4:3), coarser if block > 4
+      let rows = Math.min(sh, SD_ROWS, 1080 / look.block), cols = rows * sw / sh;
       rows = Math.max(1, Math.round(rows)); cols = Math.max(1, Math.round(cols));
       if (rows !== h || cols !== w) {
         w = cols; h = rows; cv.width = w; cv.height = h;
@@ -51,9 +77,12 @@
         px = new Uint32Array(img.data.buffer);
         noise = new Uint8Array((w * h + 3) & ~3);
         blur = new Uint8Array(w * h);
+        blurAcc = new Uint32Array(w);
         prev = new Uint8Array(w * h);
+        blurKey = '';
       }
-      cv.style.imageRendering = look.block > 1 ? 'pixelated' : 'auto';
+      syncBlur(look.blur);
+      cv.style.imageRendering = 'auto';
       // scan-lines every other row of a 1080-line screen, vignette: dark edges
       const cssH = Math.max(1, r.height), period = Math.max(2 / dpr, 2 * cssH / 1080);
       const sl = look.scanlines > 0
@@ -65,20 +94,25 @@
     function frame(now) {
       if (!look || look.type !== 'static' || now - last < 1000 / FPS - 2) return;
       last = now;
-      const t0 = performance.now(), L = look, n = w * h, scale = h / 1080;
+      const L = look, scale = h / 1080;
       for (let i = 0; i < noise.length; i += 4) {
         const r = rnd();
         noise[i] = r & 255; noise[i + 1] = r >>> 8 & 255; noise[i + 2] = r >>> 16 & 255; noise[i + 3] = r >>> 24;
       }
-      // vertical smear over `blur` rows (a running sum per column, wrapping)
-      const k = Math.min(Math.floor((h - 1) / 2), Math.round((L.blur - 1) / 2 * scale));
+      // fractional vertical smear scaled to this raster
+      syncBlur(L.blur);
       let src = noise;
-      if (k > 0) {
-        const taps = 2 * k + 1, acc = new Uint32Array(w);
-        for (let d = -k; d <= k; d++) { const o = ((d % h) + h) % h * w; for (let x = 0; x < w; x++) acc[x] += noise[o + x]; }
+      if (blurTaps.length) {
+        const nTaps = blurTaps.length;
         for (let y = 0; y < h; y++) {
-          const o = y * w, add = ((y + k + 1) % h) * w, sub = ((y - k) % h + h) % h * w;
-          for (let x = 0; x < w; x++) { blur[o + x] = acc[x] / taps; acc[x] += noise[add + x] - noise[sub + x]; }
+          blurAcc.fill(32768);
+          for (let t = 0; t < nTaps; t++) {
+            const ro = (((y + blurTaps[t]) % h) + h) % h * w;
+            const wt = blurWts[t];
+            for (let x = 0; x < w; x++) blurAcc[x] += noise[ro + x] * wt;
+          }
+          const o = y * w;
+          for (let x = 0; x < w; x++) blur[o + x] = blurAcc[x] >>> 16;
         }
         src = blur;
       }
@@ -109,11 +143,6 @@
         }
       }
       cx.putImageData(img, 0, 0);
-      // keep up: a slow device gets a coarser canvas next time, a quick one a finer
-      const ms = performance.now() - t0;
-      if (ms > 22) slow++; else if (ms < 8) quick++;
-      if (slow > 4) { budget = Math.max(150000, budget * 0.7); slow = quick = 0; sessionStorage.setItem(BUDGET_KEY, budget); }
-      if (quick > 30 && budget < 2100000) { budget = Math.min(2100000, budget * 1.25); slow = quick = 0; sessionStorage.setItem(BUDGET_KEY, budget); }
     }
 
     return {

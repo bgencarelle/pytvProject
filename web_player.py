@@ -390,7 +390,9 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
         "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
         "reference_tz": getattr(config, "REFERENCE_TZ", None),
         "tick_hz": TICK_HZ,
-        "start_channel": config.START_CHANNEL or ch_mgr.min_ch,
+        "start_channel": (config.START_CHANNEL
+                          if config.START_CHANNEL is not None and str(config.START_CHANNEL) in chans
+                          else ch_mgr.min_ch),
         "static_burst_sec": getattr(config, "STATIC_BURST_SEC", 1.0),
         "static_cutoff_hz": getattr(config, "STATIC_CUTOFF_HZ", 2000.0),
         "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.1),

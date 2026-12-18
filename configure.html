@@ -222,8 +222,20 @@ function el(tag, attrs = {}, ...kids) {
 }
 const fill = (node, ...kids) => node.replaceChildren(...kids.filter(k => k !== null && k !== undefined));
 const fmtSize = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' kB';
-// natural order, as the players use: "Marker 2" before "Marker 10"
-const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+// natural order, matching Python's ordering.natural_key(): NFC, case-blind,
+// integer digit runs, deterministic code-unit tie-break ("Marker 2" < "Marker 10")
+function natKey(s) {
+  const nfc = String(s).normalize('NFC');
+  return [nfc.toLowerCase().split(/(\d+)/).map((p, i) => (i & 1 ? BigInt(p) : p)), nfc];
+}
+function natCmp(a, b) {
+  const [ka, sa] = natKey(a), [kb, sb] = natKey(b);
+  const n = Math.min(ka.length, kb.length);
+  for (let i = 0; i < n; i++) if (ka[i] !== kb[i]) return ka[i] < kb[i] ? -1 : 1;
+  if (ka.length !== kb.length) return ka.length - kb.length;
+  return sa < sb ? -1 : sa > sb ? 1 : 0;
+}
+const byName = (a, b) => natCmp(a.name, b.name);
 function keys() {
   const ks = Object.keys(S.plan);
   return [...ks.filter(k => !isHidden(k)).sort((a, b) => a - b), ...ks.filter(isHidden).sort((a, b) => a.localeCompare(b))];
@@ -2130,7 +2142,7 @@ function groupPlan() {
     if (!groups.has(key)) groups.set(key, { word: v.name.slice(m.index + m[0].length).split(/[_.\s]/)[0], items: [] });
     groups.get(key).items.push({ f, v });
   }
-  const gkeys = [...groups.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const gkeys = [...groups.keys()].sort(natCmp);
   out.names = gkeys.length;
   const width = Math.max(0, ...gkeys.filter(k => /^\d+$/.test(k)).map(k => k.length));
   const padKey = k => /^\d+$/.test(k) ? k.padStart(width, '0') : k;
