@@ -204,7 +204,7 @@ body.overL #edgeL, body.overR #edgeR { opacity: .55; }
 #guide .dhead { gap: .8em; align-items: baseline; padding-top: .2em; }
 #guide .ddate { opacity: .85; overflow: hidden; text-overflow: ellipsis; }
 #guide .drow { display: flex; flex: none; box-sizing: border-box; gap: 2px; padding-bottom: 2px; }
-#guide .drow.past { opacity: .5; }
+#guide .drow.past .dhour, #guide .drow.past .dent:not(.now) { opacity: .5; }   /* what is on now never dimmed */
 #guide .dhour {
   flex: none; box-sizing: border-box; padding: .3em .5em; font-weight: bold; white-space: nowrap;
   background: color-mix(in srgb, var(--g-accent) 12%, var(--g-bar)); font-variant-numeric: tabular-nums;

@@ -476,9 +476,13 @@ shows its file name).
 where the guide is for what is coming up soon.  It shows today, midnight
 to midnight on the viewer's clock: the date and the clock at the top, a
 column per channel (the guide's channels, hidden ones the viewer opened
-too) and a row per hour, listing every video that starts in that hour –
-its time in the accent colour, its first line in bold, its second under
-it – and, at the top of an hour, the one still playing from before (◂).
+too) and a row per hour, listing what starts in that hour, its time in
+the accent colour.  Videos in a row that share a line (one person, many
+questions, or one question, many people) are one entry, that line alone;
+a channel whose videos share none has an entry per video, its first line
+in bold and its second under it.  One still playing from before (◂) is
+listed again only at midnight and in an hour where nothing else starts
+on that channel.
 Hours already gone are dimmed, the hour we are in is outlined and the
 video on now is lit.  A day taller than the screen rolls up slowly: it
 starts at what is on now, waits a moment, then goes on through the day

@@ -1790,9 +1790,9 @@ function drawGuide(t, show) {
 
 // ── the Today channel: the whole day's schedule ──────────────────────────
 // A second guide: midnight to midnight on this screen's clock, an hour a
-// row, a column per channel (the guide's rows), every video that starts in
-// the hour with its time and words – and, at the top of an hour, the one
-// still playing from before.  Only a picture of the schedule: locate() as
+// row, a column per channel (the guide's rows), every run of videos that
+// starts in the hour (dayRuns) with its time and words – and, at the top
+// of an hour, the one still playing from before (◂).  Only a picture of the schedule: locate() as
 // everywhere.  Gone hours are dimmed, what is on now is lit; a day taller
 // than the screen rolls up, round and round, the same on every screen, and
 // with more channels than fit the columns turn over every 20 s.
@@ -1823,6 +1823,28 @@ function dRoll(t) {
   }
   d.el.style.transform = `translateY(${-off.toFixed(1)}px)`;
 }
+// a channel's day as runs, not a line per video: the videos in a row that
+// share a line (one person, many questions, or one question, many people)
+// are one entry, that line alone (the questions or people under it would
+// be the same list again and again); a channel with no shared line keeps
+// an entry per video, its two lines
+function dayRuns(chan, bars, words) {
+  const ws = bars.map((b) => words(chan, b.i));
+  const same = [0, 1].map((n) => ws.reduce((c, w, j) => c + (j && w.length > 1 && w[n] === ws[j - 1][n] ? 1 : 0), 0));
+  const shared = Math.max(...same) > 0 ? (same[1] > same[0] ? 1 : 0) : -1;
+  const out = [];
+  for (let j = 0; j < bars.length;) {
+    const w = ws[j];
+    let n = j + 1;
+    if (shared >= 0 && w.length > 1) while (n < bars.length && ws[n].length > 1 && ws[n][shared] === w[shared]) n++;
+    if (n - j === 1) out.push({ s: bars[j].s, e: bars[j].e, top: w[0] || '', sub: w.slice(1).join(' – ') });
+    else {
+      out.push({ s: bars[j].s, e: bars[n - 1].e, top: w[shared], sub: '' });
+    }
+    j = n;
+  }
+  return out;
+}
 function drawToday(t) {
   const d0 = new Date(t * 1000); d0.setHours(0, 0, 0, 0);
   const ds = d0.getTime() / 1000, de = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime() / 1000;
@@ -1836,14 +1858,15 @@ function drawToday(t) {
   const k = L.size / 100 * smallBoost(H);
   const pad = H * 0.025;
   // which channels are across: as many as have room, page by page
-  const per = Math.max(1, Math.min(rows.length, Math.floor((W - pad * 2) * 0.86 / (H * 0.36))));
+  // (a column wide enough for a time and a name: two on a phone, not three cut short)
+  const fs = H * 0.03 * k, entH = fs * 2.45, entH1 = fs * 1.75, hourPad = fs * 0.3;
+  const per = Math.max(1, Math.min(rows.length, Math.floor((W - pad * 2) * 0.86 / Math.max(H * 0.36, fs * 13))));
   const pages = Math.max(1, Math.ceil(rows.length / per));
   const page = Math.floor(t / DAY_PAGE_S) % pages;
   // drawn again each half minute, a new page, a new size or look; the roll moves every frame
   const key = [Math.floor(t / 30), ds, page, W, H, gEl.dataset.vars, rows.length, S.ch].join('|');
   if (key === dKey && dSched === S.sched && dHidden === S.guideHidden && gEl.dataset.mode === 'day') return;
   dKey = key; dSched = S.sched; dHidden = S.guideHidden; gEl.dataset.mode = 'day';
-  const fs = H * 0.03 * k, entH = fs * 2.45, hourPad = fs * 0.3;
   const words = (chan, i) => ((chan.day_listing && chan.day_listing[i]) || (chan.listing && chan.listing[i]) ||
     (chan.names && chan.names[i]) || '').split('\n').filter(Boolean);
   // each hour: its start and end, the videos of each channel that start in it
@@ -1854,41 +1877,52 @@ function drawToday(t) {
     h = n.getTime() / 1000;
   }
   rows.forEach((r, ri) => {
-    const bars = guideBars(r.chan, ds, de, 6000).filter((b) => r.chan.files[b.i] !== null);
+    const bars = dayRuns(r.chan, guideBars(r.chan, ds, de, 6000).filter((b) => r.chan.files[b.i] !== null), words);
     let j = 0;
     for (const hr of hours) {
       const mine = [];
       while (j < bars.length && bars[j].e <= hr.s) j++;
-      for (let q = j; q < bars.length && bars[q].s < hr.e; q++) if (bars[q].s >= hr.s || !mine.length) mine.push(bars[q]);
+      for (let q = j; q < bars.length && bars[q].s < hr.e; q++) if (bars[q].s >= hr.s) mine.push(bars[q]);
+      // the one still on from before: only at midnight, or where nothing
+      // starts in the hour – else it is just above, said once
+      if (j < bars.length && bars[j].s < hr.s && (hr.s === ds || !mine.length)) mine.unshift(bars[j]);
       hr.per[ri] = mine;
     }
   });
   // every hour as tall as its busiest channel (all of them, so pages keep the roll)
-  let total = 0, nowTop = 0;
+  // an entry two lines tall, one with nothing under its line one
+  const hOf = (b) => b.sub ? entH : entH1;
+  let total = 0, nowTop = null;
   for (const hr of hours) {
-    hr.h = Math.max(1, ...hr.per.map((x) => x.length)) * entH + hourPad;
-    if (hr.s <= t && t < hr.e) {    // the hour we are in: from the first video on now
-      const at = Math.min(...hr.per.map((x) => { const i = x.findIndex((b) => b.e > t); return i < 0 ? x.length : i; }), 99);
-      nowTop = total + (at > 1 ? at * entH : 0);
+    hr.h = Math.max(entH1, ...hr.per.map((x) => x.reduce((a, b) => a + hOf(b), 0))) + hourPad;
+    // the roll starts at the highest entry on now (it may have started an hour or two up)
+    for (const x of hr.per) {
+      let y = total;
+      for (const b of x) {
+        if (b.s <= t && t < b.e && (nowTop === null || y < nowTop)) nowTop = y;
+        y += hOf(b);
+      }
     }
     total += hr.h;
   }
+  nowTop = nowTop || 0;
   const headH = H * 0.1 * Math.min(k, 1.4), colH = H * 0.075 * Math.min(k, 1.4);
   const bodyH = H - pad - headH - colH;
   const timeW = textW('00:00', fam, fs * 1.15, true) + fs * 1.4;
   const shown = rows.slice(page * per, page * per + per).map((r) => ({ r, ri: rows.indexOf(r) }));
-  const entry = (r, b) => {
-    const w = words(r.chan, b.i), now = b.s <= t && t < b.e, gone = b.e <= t;
-    return `<div class="dent${now ? ' now' : ''}${gone ? ' gone' : ''}" style="height:${(entH - 2).toFixed(1)}px">` +
-      `<span class="dt"><i>${b.s < ds ? '◂ ' : ''}${hhmm(b.s)}</i> ${esc(w[0] || '')}</span>` +
-      (w.length > 1 ? `<span class="ds">${esc(w.slice(1).join(' – '))}</span>` : '') + '</div>';
+  // a run: its start (◂: still on from the hour before), its line, what it covers
+  const entry = (b, hr) => {
+    const now = b.s <= t && t < b.e, gone = b.e <= t;
+    return `<div class="dent${now ? ' now' : ''}${gone ? ' gone' : ''}" style="height:${(hOf(b) - 2).toFixed(1)}px">` +
+      `<span class="dt"><i>${b.s < hr.s ? '◂ ' : ''}${hhmm(b.s)}</i> ${esc(b.top)}</span>` +
+      (b.sub ? `<span class="ds">${esc(b.sub)}</span>` : '') + '</div>';
   };
   // each hour's row on its own; the page holds only those in sight
   const html = hours.map((hr) => {
     const cls = hr.e <= t ? ' past' : hr.s <= t ? ' cur' : '';
     return `<div class="drow${cls}" style="height:${hr.h.toFixed(1)}px">` +
       `<div class="dhour" style="flex-basis:${timeW.toFixed(1)}px">${hhmm(hr.s)}</div>` +
-      shown.map(({ r, ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(r, b)).join('')}</div>`).join('') + '</div>';
+      shown.map(({ ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(b, hr)).join('')}</div>`).join('') + '</div>';
   });
   const roll = total > bodyH + 1;
   const body = roll ? '' : html.join('');
