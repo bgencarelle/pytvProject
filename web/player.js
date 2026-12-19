@@ -607,6 +607,24 @@ function swap() {
 }
 
 // ── enforcement (every animation frame) ─────────────────────────────────
+// playing, not paused, but the picture hasn't moved for FROZEN s (a range
+// request hung on a flaky line, the browser waiting for ever): loaded
+// afresh – a new request – and a lighter copy from then on (auto)
+const FROZEN = 8;
+function frozenCheck(v, t) {
+  if (v._ctId !== v._armId || v.currentTime !== v._ctSeen) {
+    v._ctId = v._armId; v._ctSeen = v.currentTime; v._ctAt = t;
+    return;
+  }
+  if (t - v._ctAt < FROZEN || t - v._startWall < FROZEN) return;
+  LOG(`${v.id} frozen ${(t - v._ctAt).toFixed(0)} s at ${v.currentTime.toFixed(1)} (readyState ${v.readyState}) → load again`);
+  v._ctId = null;
+  stop(v);
+  if (v._feed) dropFeed(v);
+  v.dataset.url = '';                  // the next load: a new request
+  slowLine('frozen', true);
+}
+
 function enforce(t) {
   const chan = chanOf(S.ch);
   if (!chan || !S.started) return;
@@ -650,6 +668,7 @@ function enforce(t) {
     if (active.ended || (active.paused && !active.seeking)) {
       arm(active, S.ch, idx, offUs / 1e6 + cueAhead());  // stalled → re-cue
     } else {
+      frozenCheck(active, t);
       audioCheck(active, t);
     }
   }
@@ -1001,7 +1020,12 @@ function cardSound(tpl, t, fresh) {
   cardAudio.muted = S.muted;
   const dur = cardAudio.duration;
   if (Number.isFinite(dur) && t >= dur) { if (!cardAudio.paused) cardAudio.pause(); return; }
+  // paused (not loaded yet, or play() refused): tried again once a second,
+  // not every frame
+  const now = performance.now();
+  if (cardAudio.paused && !fresh && now - (cardSound.at || 0) < 1000) return;
   if (fresh || cardAudio.paused || Math.abs(cardAudio.currentTime - t) > 0.25) {
+    cardSound.at = now;
     try { cardAudio.currentTime = t; } catch (_) { /* not loaded yet */ }
     if (cardAudio.paused) cardAudio.play().catch(() => {});
   }
@@ -1119,8 +1143,8 @@ function drawTitle(t) {
   if (uEl.dataset.css !== uCss) { uEl.style.cssText = uCss; uEl.dataset.css = uCss; }
   if (tEl.textContent !== text) tEl.textContent = text;
   if (uEl.textContent !== under) uEl.textContent = under;
-  tEl.style.opacity = String(aT);
-  uEl.style.opacity = String(aU);
+  if (tEl.style.opacity !== String(aT)) tEl.style.opacity = String(aT);
+  if (uEl.style.opacity !== String(aU)) uEl.style.opacity = String(aU);
   el.classList.add('on');
   // place it: its anchor point on the spot, kept inside the screen
   const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
@@ -1892,7 +1916,16 @@ function slowLine(why, hard, gap = 15, from = null) {
 }
 
 // ── main loop & start-up ────────────────────────────────────────────────
+// the frame loop: an error in one frame is logged and the next frame
+// runs – never the picture frozen for good (an old phone, an odd state)
 function tick() {
+  requestAnimationFrame(tick);
+  try { frame(); } catch (e) {
+    const now = performance.now();
+    if (now - (tick.errAt || 0) > 5000) { tick.errAt = now; LOG(`frame error: ${e && e.stack || e}`); console.error(e); }
+  }
+}
+function frame() {
   const t = wallNow();
   if (S.debug && S.phase === 'normal') traceShow(t);
   if (S.phase === 'static') {
@@ -1907,7 +1940,6 @@ function tick() {
   showBusy(t);
   drawCaptions();
   drawOverlays(t);
-  requestAnimationFrame(tick);
 }
 
 // ── picture quality: lighter copies (utilities/web_copies.py) ───────────

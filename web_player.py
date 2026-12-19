@@ -47,6 +47,7 @@ import hmac
 import http.cookies
 import http.server
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -872,10 +873,14 @@ def action_from_query(qs: dict) -> dict | None:
         return {"type": "toggle_captions"}
     if cmd == "offset":
         try:
-            return {"type": "adjust_offset",
-                    "delta": float(qs.get("ms", ["0"])[0]) / 1000.0}
+            ms = float(qs.get("ms", ["0"])[0])
         except ValueError:
             return None
+        # nan/inf would reach the players as invalid JSON / a broken clock;
+        # more than a minute either way is a mistake
+        if not math.isfinite(ms) or abs(ms) > 60000:
+            return None
+        return {"type": "adjust_offset", "delta": ms / 1000.0}
     return None
 
 

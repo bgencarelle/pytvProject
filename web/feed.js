@@ -27,6 +27,7 @@
   const CHUNK_BYTES = 1 << 20;   // bytes per request aimed at (up to the room left)
   const RATE_MIN = 1 << 18;      // a fetch this big at least counts for the line's speed
   const FETCH_S = 2;             // …and no more than the line (as measured) brings in this long
+  const ANSWER_S = 12;      // s with no answer or no data: a fetch let go and tried again
   const UP_KEEP = 3;        // s of the smaller size kept on a step up (the rest fetched again)
   const HEAD_GUESS = 65536; // the header and piece table: 44 KB for half an hour
   const MOOV_MAX = 262144;  // a bigger header: an ordinary MP4 (an original), not pieces
@@ -384,9 +385,16 @@
         this.pieces = Math.min(AHEAD, this.pieces * 2);
         this.ac = new AbortController();
         const t0 = performance.now();
-        const res = await fetch(this.src(r), {
-          headers: { Range: `bytes=${h.off[k]}-${h.off[j] + h.size[j] - 1}`, 'If-Range': h.etag || '' },
-          cache: 'no-store', signal: this.ac.signal });
+        // no answer in ANSWER_S: given up and tried again (an error, not a
+        // seek's abort) – a hung request never holds the feed
+        this.late = false;
+        const hold = setTimeout(() => { this.late = true; this.ac.abort(); }, ANSWER_S * 1000);
+        let res;
+        try {
+          res = await fetch(this.src(r), {
+            headers: { Range: `bytes=${h.off[k]}-${h.off[j] + h.size[j] - 1}`, 'If-Range': h.etag || '' },
+            cache: 'no-store', signal: this.ac.signal });
+        } finally { clearTimeout(hold); }
         if (res.status === 200) {                      // the copy changed on the server
           this.ac.abort();
           return this.fail('the copy changed', false);
@@ -434,7 +442,8 @@
         // than this size
         if (this.o.onScreen() && left < REFILL && behind) this.o.low(r);
       } catch (e) {
-        if (e && e.name === 'AbortError') return;
+        if (e && e.name === 'AbortError' && !this.late) return;
+        if (this.late) { this.late = false; e = new Error(`no answer in ${ANSWER_S} s`); }
         // the media source gone (a picture the browser couldn't decode, the
         // element given another source): no use trying again – the clip
         // whole from now on if the browser said it can't play it
@@ -456,8 +465,16 @@
       const rd = res.body && res.body.getReader ? res.body.getReader() : null;
       if (!rd) return res.arrayBuffer();
       const parts = [];
-      let got = 0, gaveUp = false;
+      let got = 0, gaveUp = false, stuck = false, lastAt = performance.now();
       const watch = setInterval(() => {
+        // nothing arriving for ANSWER_S: let go and tried again – also at
+        // the smallest size, where "too slow" below waits it out
+        if (performance.now() - lastAt > ANSWER_S * 1000) {
+          stuck = true;
+          clearInterval(watch);
+          rd.cancel().catch(() => {});
+          return;
+        }
         const s = (performance.now() - t0) / 1000, left = this.ahead();
         // only for the picture playing (not the start, not the next clip
         // loading behind it), past the first seconds, and only when it
@@ -478,12 +495,14 @@
           if (done) break;
           parts.push(value);
           got += value.byteLength;
+          lastAt = performance.now();
         }
       } catch (e) {
-        if (!gaveUp) throw e;
+        if (!gaveUp && !stuck) throw e;
       } finally {
         clearInterval(watch);
       }
+      if (stuck) throw new Error(`no data for ${ANSWER_S} s (${got} of ${total} bytes)`);
       if (gaveUp || got < total) {
         if (gaveUp) return null;
         throw new Error(`cut short (${got} of ${total} bytes)`);
