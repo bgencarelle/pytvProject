@@ -1799,12 +1799,34 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 // the roll starts where this screen tuned in: at what is on now, still for
 // a moment, then on through the day and round again
-let dEnter = { ch: null, t: 0, top: null };
+let dEnter = { ch: null, t: 0, top: null, ds: 0 };
 const dRollAt = (t) => ((dEnter.top || 0) + Math.max(0, t - dEnter.t - 4) * dScroll.speed) % dScroll.h;
+// only the hours in sight (and a screenful past them) are in the page, not
+// the whole day twice: the window is drawn afresh as the roll nears its end
+function dRoll(t) {
+  const d = dScroll, p = dRollAt(t);
+  let off = d.win ? p - d.win.start : -1;
+  if (off < 0 && d.win) off += d.h;                  // the window runs over midnight's top
+  if (!d.win || off + d.view > d.win.len) {
+    let a = d.tops.length - 1;
+    while (a > 0 && d.tops[a] > p) a--;
+    let html = '', len = 0;
+    for (let i = a; len < p - d.tops[a] + d.view * 3; i = (i + 1) % d.tops.length) {
+      html += d.html[i]; len += d.hs[i];
+    }
+    d.el.innerHTML = html;
+    d.win = { start: d.tops[a], len };
+    off = p - d.tops[a];
+  }
+  d.el.style.transform = `translateY(${-off.toFixed(1)}px)`;
+}
 function drawToday(t) {
-  if (gEl.dataset.mode !== 'day' || dEnter.ch !== S.ch) dEnter = { ch: S.ch, t, top: null };
+  const d0 = new Date(t * 1000); d0.setHours(0, 0, 0, 0);
+  const ds = d0.getTime() / 1000, de = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime() / 1000;
+  // tuned in, or a new day: the roll starts again from what is on now
+  if (gEl.dataset.mode !== 'day' || dEnter.ch !== S.ch || dEnter.ds !== ds) dEnter = { ch: S.ch, t, top: null, ds };
   gEl.classList.add('on');
-  if (dScroll && dScroll.el.isConnected) dScroll.el.style.transform = `translateY(${-dRollAt(t)}px)`;
+  if (dScroll && dScroll.el.isConnected) dRoll(t);
   const { L, fam } = guideLookVars();
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
@@ -1814,10 +1836,8 @@ function drawToday(t) {
   const per = Math.max(1, Math.min(rows.length, Math.floor((W - pad * 2) * 0.86 / (H * 0.36))));
   const pages = Math.max(1, Math.ceil(rows.length / per));
   const page = Math.floor(t / DAY_PAGE_S) % pages;
-  const d0 = new Date(t * 1000); d0.setHours(0, 0, 0, 0);
-  const ds = d0.getTime() / 1000, de = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime() / 1000;
   // drawn again each half minute, a new page, a new size or look; the roll moves every frame
-  const key = [Math.floor(t / 30), page, W, H, gEl.dataset.vars, rows.length, S.ch].join('|');
+  const key = [Math.floor(t / 30), ds, page, W, H, gEl.dataset.vars, rows.length, S.ch].join('|');
   if (key === dKey && dSched === S.sched && dHidden === S.guideHidden && gEl.dataset.mode === 'day') return;
   dKey = key; dSched = S.sched; dHidden = S.guideHidden; gEl.dataset.mode = 'day';
   const fs = H * 0.03 * k, entH = fs * 2.45, hourPad = fs * 0.3;
@@ -1860,15 +1880,15 @@ function drawToday(t) {
       `<span class="dt"><i>${b.s < ds ? '◂ ' : ''}${hhmm(b.s)}</i> ${esc(w[0] || '')}</span>` +
       (w.length > 1 ? `<span class="ds">${esc(w.slice(1).join(' – '))}</span>` : '') + '</div>';
   };
-  let body = '';
-  for (const hr of hours) {
+  // each hour's row on its own; the page holds only those in sight
+  const html = hours.map((hr) => {
     const cls = hr.e <= t ? ' past' : hr.s <= t ? ' cur' : '';
-    body += `<div class="drow${cls}" style="height:${hr.h.toFixed(1)}px">` +
+    return `<div class="drow${cls}" style="height:${hr.h.toFixed(1)}px">` +
       `<div class="dhour" style="flex-basis:${timeW.toFixed(1)}px">${hhmm(hr.s)}</div>` +
       shown.map(({ r, ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(r, b)).join('')}</div>`).join('') + '</div>';
-  }
+  });
   const roll = total > bodyH + 1;
-  if (roll) body += body;
+  const body = roll ? '' : html.join('');
   const dt = new Date(t * 1000);
   const date = `${DAYS[dt.getDay()]} ${dt.getDate()} ${MONTHS[dt.getMonth()]}`;
   const bp = (chanOf(S.ch).badge || {}).pos || 'tr';
@@ -1885,8 +1905,11 @@ function drawToday(t) {
     `</div><div class="gbody" style="height:${bodyH.toFixed(1)}px"><div class="groll" style="font-size:${fs.toFixed(1)}px">${body}</div></div>`;
   const rollEl = gEl.querySelector('.groll');
   if (dEnter.top === null) dEnter.top = nowTop;
-  dScroll = roll ? { el: rollEl, h: total, speed: entH / 2.5 } : null;   // a video every 2.5 s
-  if (dScroll) rollEl.style.transform = `translateY(${-dRollAt(t)}px)`;
+  const tops = [], hs = hours.map((hr) => +hr.h.toFixed(1));
+  hs.reduce((y, h) => (tops.push(y), y + h), 0);
+  dScroll = roll ? { el: rollEl, h: hs.reduce((a, b) => a + b, 0), speed: entH / 2.5,   // a video every 2.5 s
+    view: bodyH, tops, hs, html, win: null } : null;
+  if (dScroll) dRoll(t);
   if (!rows.length) gEl.querySelector('.gbody').innerHTML = '<div class="dnone">No channels yet.</div>';
 }
 

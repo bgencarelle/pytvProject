@@ -230,7 +230,27 @@ def _media_name(chan, fp: str) -> str:
     return os.path.basename(fp)
 
 
-def _chan_json(chan, media_prefix: str) -> dict:
+def _real(fp: str, memo: dict, hops: int = 0) -> str:
+    """os.path.realpath(fp), each folder resolved once per build: the same
+    answer, without walking every folder level for every video (or link)."""
+    folder, base = os.path.split(os.path.abspath(fp))
+    d = memo.get(("dir", folder))
+    if d is None:
+        d = memo[("dir", folder)] = os.path.realpath(folder)
+    full = os.path.join(d, base)
+    try:
+        to = os.readlink(full)
+    except OSError:                       # not a link (or gone): as it stands
+        return full
+    if hops > 20:                         # a loop: realpath says what it says
+        return os.path.realpath(full)
+    return _real(os.path.join(d, to), memo, hops + 1)
+
+
+def _chan_json(chan, media_prefix: str, memo: dict | None = None) -> dict:
+    """*memo*: shared by one schedule build, so a video in many channels
+    has its real path and captions looked up once."""
+    memo = {} if memo is None else memo
     files, names, subs = [], [], []
     for fp in chan.files:
         if fp == PAUSE_SENTINEL:
@@ -238,12 +258,19 @@ def _chan_json(chan, media_prefix: str) -> dict:
             names.append(None)
             subs.append(None)
         else:
-            has = chan.captions and captions.find_srt(fp) is not None
+            real, srt = memo.get(fp, (None, False))
+            if real is None:
+                real = _real(fp, memo)
+                memo[fp] = (real, False)
+            if chan.captions and srt is False:
+                srt = captions.find_srt(fp, real)
+                memo[fp] = (real, srt)
+            has = chan.captions and srt is not None
             name = _media_name(chan, fp)          # folder/…/file inside a channel
             subs.append(1 if has else None)      # cue URL: /api/subs + the file's, past /media
             files.append(f"{media_prefix}/{urllib.parse.quote(name)}")
             # shown on cards: the video's own name, not a link's sort prefix
-            names.append(os.path.basename(os.path.realpath(fp)))
+            names.append(os.path.basename(real))
     return {
         "files": files, "names": names,
         "under": [u or None for u in chan.under] if any(chan.under) else None,
@@ -368,14 +395,15 @@ def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
     return {"hidden": out}
 
 
-def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
+def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = None) -> dict:
     """Everything the browser needs to apply the scheduling rule itself.
 
     Hidden channels are left out unless *hidden* names one (a direct link,
     /player?ch=<name>); then only that one is added, flagged "hidden"."""
     chans = {}
+    memo = {} if memo is None else memo
     for ch, chan in sorted(ch_mgr.channels.items()):
-        chans[str(ch)] = _chan_json(chan, f"/media/{ch}")
+        chans[str(ch)] = _chan_json(chan, f"/media/{ch}", memo)
     gn = guide_number(ch_mgr)
     if gn is not None:
         chans[str(gn)] = _guide_json(ch_mgr)
@@ -385,7 +413,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "") -> dict:
     found = ch_mgr.find_hidden(hidden) if hidden else None
     if found:
         name, chan = found
-        chans[HIDDEN_KEY] = dict(_chan_json(chan, f"/media/~{name}"),
+        chans[HIDDEN_KEY] = dict(_chan_json(chan, f"/media/~{name}", memo),
                                  hidden=True, label=name)
     return {
         "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
@@ -459,8 +487,9 @@ def _sched_cache(ch_mgr: ChannelManager) -> dict:
     age = time.monotonic() - _SC.get("at", 0.0)
     if (_SC["mgr"] is not ch_mgr or age > _SCHED_TTL
             or (_SC["key"] != key and age > _COPIES_SETTLE)):
-        base = schedule_json(ch_mgr)
-        hidden = {k: _chan_json(c, f"/media/~{k}") for k, c in sorted(ch_mgr.hidden.items())}
+        memo: dict = {}
+        base = schedule_json(ch_mgr, memo=memo)
+        hidden = {k: _chan_json(c, f"/media/~{k}", memo) for k, c in sorted(ch_mgr.hidden.items())}
         v = hashlib.sha1(json.dumps({**base, "hidden": hidden}, sort_keys=True,
                                     default=str).encode()).hexdigest()[:12]
         _SC.clear()
@@ -540,10 +569,10 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
            path: str, head: bool = False) -> bool:
     """Serve a player route on handler *h*.  Returns False if not ours."""
     if path == "/player":
-        return _file(h, os.path.join(WEB_DIR, "player.html"), head)
+        return _web_file(h, os.path.join(WEB_DIR, "player.html"), head)
     if path.startswith("/web/"):
         name = os.path.basename(path[5:])
-        return _file(h, os.path.join(WEB_DIR, name), head)
+        return _web_file(h, os.path.join(WEB_DIR, name), head)
     if path == "/api/schedule":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         raw, gz = schedule_bytes(ch_mgr, q.get("hidden", [""])[0], is_tester(h))
@@ -736,6 +765,58 @@ def _playlist(h, fp: str, uri: str, head: bool) -> bool:
     h.end_headers()
     if not head:
         h.wfile.write(body)
+    return True
+
+
+_ZIPPED: dict = {}             # web file path → (size, mtime_ns, gzipped bytes)
+_ZIP_LOCK = threading.Lock()
+_ZIP_EXT = (".js", ".css", ".html", ".svg", ".json")
+
+
+def _web_file(h, fp: str, head: bool) -> bool:
+    """The player's own page, scripts and styles: gzipped for a browser that
+    takes it (about a third the bytes), else as _file sends them."""
+    if (not fp.endswith(_ZIP_EXT) or "gzip" not in h.headers.get("Accept-Encoding", "")
+            or h.headers.get("Range")):
+        return _file(h, fp, head, extra={"Vary": "Accept-Encoding"} if fp.endswith(_ZIP_EXT) else None)
+    try:
+        st = os.stat(fp)
+    except OSError:
+        h.send_error(404, "Not found")
+        return True
+    with _ZIP_LOCK:
+        hit = _ZIPPED.get(fp)
+    if not hit or hit[:2] != (st.st_size, st.st_mtime_ns):
+        try:
+            with open(fp, "rb") as f:
+                raw = f.read()
+        except OSError:
+            h.send_error(404, "Not found")
+            return True
+        hit = (st.st_size, st.st_mtime_ns, gzip.compress(raw, 6))
+        with _ZIP_LOCK:
+            _ZIPPED[fp] = hit
+    body = hit[2]
+    etag = f'"{st.st_size:x}-{st.st_mtime_ns:x}-gz"'
+    last_mod = email.utils.formatdate(st.st_mtime, usegmt=True)
+    same = _not_modified(h, etag, st.st_mtime)
+    h.send_response(304 if same else 200)
+    h.send_header("ETag", etag)
+    h.send_header("Last-Modified", last_mod)
+    h.send_header("Cache-Control", "no-cache")
+    h.send_header("Vary", "Accept-Encoding")
+    if same:
+        h.end_headers()
+        return True
+    h.send_header("Content-Type", mimetypes.guess_type(fp)[0] or "application/octet-stream")
+    h.send_header("Content-Encoding", "gzip")
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    if not head:
+        try:
+            h.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            h.close_connection = True
     return True
 
 
