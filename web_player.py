@@ -564,12 +564,20 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             return _json(h, {"t": time.time(), "chrony": chrony_status.tracking()}, head)
         return _json(h, {"t": time.time()}, head)
     if path == "/api/log":                        # ?debug players' logs
-        _client_log(h)
+        if not head:                              # HEAD: no lines written
+            _client_log(h)
         h.send_response(204)
         h.send_header("Content-Length", "0")
         h.end_headers()
         return True
     if path == "/api/events":
+        if head:                                  # HEAD: the headers, no stream held open
+            h.send_response(200)
+            h.send_header("Content-Type", "text/event-stream")
+            h.send_header("Cache-Control", "no-store")
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return True
         return _events(h, ch_mgr)
     if path.startswith("/fonts/"):                # caption fonts: movies/fonts
         name = os.path.basename(urllib.parse.unquote(path[7:]))
@@ -1043,6 +1051,12 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
             if handle(self, live.get(), path, head):
                 return
             if path == "/action":
+                if head:                          # a command only on GET
+                    self.send_response(405)
+                    self.send_header("Allow", "GET")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 remote_action(self, live.get(), u.query, remote)
                 return
             self.send_error(404, "Not found")

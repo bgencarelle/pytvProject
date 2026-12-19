@@ -75,6 +75,8 @@ def _pieces(b: bytes) -> tuple[int, list[tuple[int, int, float]]]:
             else:
                 _ept, first = struct.unpack(">QQ", b[p:p + 16]); p += 16
             n = struct.unpack(">H", b[p + 2:p + 4])[0]; p += 4
+            if not n or not ts:                  # before dur / ts: a bad copy, not a crash
+                raise NotPieces("an empty piece table")
             at = i + size + first                # the first piece
             out = []
             for _ in range(n):
@@ -84,8 +86,6 @@ def _pieces(b: bytes) -> tuple[int, list[tuple[int, int, float]]]:
                 length = ref & 0x7FFFFFFF
                 out.append((at, length, dur / ts))
                 at += length
-            if not out or not ts:
-                raise NotPieces("an empty piece table")
             return header, out                   # the first table: the picture's
         elif kind == b"moof":
             break

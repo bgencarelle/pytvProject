@@ -145,6 +145,12 @@
       cx.putImageData(img, 0, 0);
     }
 
+    // a turn of the phone or a resized window during the change-over:
+    // the raster, scan-lines and blur sized again
+    addEventListener('resize', () => {
+      if (look && host.getBoundingClientRect().width) fit();
+    });
+
     return {
       /** show the change-over now, in this look */
       start(l) {

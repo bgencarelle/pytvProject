@@ -58,20 +58,32 @@ const S = {
   // Learned per device (persisted): delay between play() and playback
   // actually starting, and the audio output latency this device hides
   // from currentTime (calibrate with ?audio_bias_ms= or keys 5/6).
-  playLead: Number(localStorage.getItem('pytv.playLead') || 0.03),
+  playLead: Number(stGet('pytv.playLead') || 0.03),
   audioBias: Number(new URLSearchParams(location.search).get('audio_bias_ms')
-    ?? localStorage.getItem('pytv.audioBiasMs') ?? 0) / 1000,
+    ?? stGet('pytv.audioBiasMs') ?? 0) / 1000,
   // Learned per device (persisted): how long a clip takes from "cue it"
   // to "ready to play" – a few ms from a fast disk, seconds on a phone.
   // Mid-clip starts (tuning in, changing channel) are cued that far ahead.
-  // the last visit's load time, but no more than 1.5 s: one slow visit (a
-  // server just started, its disk waking) shouldn't weigh on the next
-  loadLag: Math.min(1.5, Number(localStorage.getItem('pytv.loadLag') || 0.12)),
+  // A median of the last three loads: one slow load (a hiccup, one big
+  // copy) doesn't slow the next cue, and two in a row still do.
+  loadLag: Math.min(1.5, Number(stGet('pytv.loadLag') || 0.12)),
+  lagSamps: (() => {
+    try {
+      const a = JSON.parse(stGet('pytv.lagSamps') || '[]');
+      if (Array.isArray(a)) return a.filter((x) => Number.isFinite(x) && x > 0)
+        .slice(-3).map((x) => Math.min(12, Math.max(0.05, x)));
+    } catch (_) {}
+    return [];
+  })(),
   loads: 0,             // loads finished this visit (the first is often slow)
   muted: false,         // playing without sound until the first tap
   busySince: 0,         // when the screen began waiting for a video
   stalls: [],           // wall times the playing video ran out of data
 };
+if (S.lagSamps.length) {
+  const a = S.lagSamps.slice().sort((x, y) => x - y);
+  S.loadLag = a[(a.length - 1) >> 1];
+}
 window.PYTV = S;        // for debugging and the automated sync test
 
 // ── time ────────────────────────────────────────────────────────────────
@@ -98,6 +110,22 @@ function reanchor() {
   else anchor += 0.02 * (d - anchor);
 }
 const sysNowMs = () => performance.timeOrigin + performance.now() + (anchor ?? 0);
+// browser storage that may be refused (private mode, storage turned off, a
+// full quota on an old Safari): read as empty, writes dropped – never an
+// exception that stops the player
+function stGet(k, session) {
+  try { return (session ? sessionStorage : localStorage).getItem(k); } catch (_) { return null; }
+}
+function stSet(k, v, session) {
+  try { (session ? sessionStorage : localStorage).setItem(k, v); } catch (_) {}
+}
+// fetch with a time limit: a hung request fails instead of waiting for the
+// server's own time-out
+function fetchT(url, ms, opts = {}) {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
+  return fetch(url, { ...opts, signal: ac.signal }).finally(() => clearTimeout(t));
+}
 const wallNow = () => (sysNowMs() + S.clockOff) / 1000;
 const perfToWall = (p) => (performance.timeOrigin + p + (anchor ?? 0) + S.clockOff) / 1000;
 
@@ -115,7 +143,12 @@ async function syncClock(budgetMs = Infinity) {
   const t0 = performance.now();
   for (let i = 0; i < 10 && (i < 3 || performance.now() - t0 < budgetMs); i++) {
     const url = `/api/time?n=${Date.now()}_${i}`;
-    const j = await (await fetch(url, { cache: 'no-store' })).json();
+    let j;
+    try {
+      const r = await fetchT(url, 3000, { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      j = await r.json();
+    } catch (e) { LOG(`clock: ${url} failed (${e})`); break; }
     const e = performance.getEntriesByName(new URL(url, location.href).href).pop();
     if (!(e && e.responseStart > 0 && e.requestStart > 0)) continue;
     const mid = performance.timeOrigin + (e.requestStart + e.responseStart) / 2 + (anchor ?? 0);
@@ -377,22 +410,30 @@ const indexSecs = (durS) => (durS || 0) * INDEX_BPS * 8 / lineBps() * 1.5;
 const clipSecs = (ch, idx) => (chanOf(ch)?.durations_us[idx] || 0) / 1e6;
 // how far ahead to cue a mid-clip start: the learned load time and a margin
 const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2, S.playLead + 0.2));
-// one more load time measured (cue → ready): rises fast, falls slowly
-function learnLag(sec, durS = 0) {
+// one more load time measured (cue → ready): the median of the last three;
+// a single slow load is ignored, a fast one counts at once
+function learnLag(sec, durS = 0, allowDown = true) {
   // what the clip's length adds (its index) is not the line's usual load
   // time: left out, or one long clip would slow every start after it
   sec = Math.max(0.05, sec - indexSecs(durS) / 1.5);
-  const k = sec > S.loadLag ? 0.5 : 0.2;
-  S.loadLag = Math.min(12, Math.max(0.05, (1 - k) * S.loadLag + k * sec));
-  localStorage.setItem('pytv.loadLag', S.loadLag.toFixed(3));
+  if (!S.lagSamps.length) S.lagSamps = [S.loadLag];
+  S.lagSamps.push(sec);
+  if (S.lagSamps.length > 3) S.lagSamps.shift();
+  const sorted = S.lagSamps.slice().sort((a, b) => a - b);
+  let lag = sorted[(sorted.length - 1) >> 1];      // lower median: one slow load doesn't count
+  if (sec < lag * 0.5) lag = sec;                  // a fast load is believed at once
+  S.loadLag = Math.min(12, Math.max(0.05, lag));
+  stSet('pytv.loadLag', S.loadLag.toFixed(3));
+  stSet('pytv.lagSamps', JSON.stringify(S.lagSamps.map((x) => +x.toFixed(3))));
   LOG(`load took ${(sec * 1000).toFixed(0)} ms → cue ${cueAhead().toFixed(2)} s ahead`);
   // the visit's first load is no measure of the line (a server or disk
-  // waking, the connection being set up)
+  // waking, the connection being set up); neither is a hidden load nor
+  // one during a channel change (don't switch quality mid-switch)
   const first = S.loads++ === 0;
-  if (sec > 4 && !first) slowLine(`a load took ${sec.toFixed(1)} s`, false);
+  if (sec > 4 && !first && allowDown) slowLine(`a load took ${sec.toFixed(1)} s`, false);
 }
 
-function arm(v, ch, idx, pos, retry = 0) {
+function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   const id = (v._armId = (v._armId || 0) + 1);
   const t0 = wallNow();
   clearTimeout(v._timer);
@@ -400,8 +441,10 @@ function arm(v, ch, idx, pos, retry = 0) {
   v._state = 'cueing';
   v.pause();
   v.playbackRate = 1;
+  const prevUrl = v.dataset.url || '';
   load(v, ch, idx);
   const armUrl = v.dataset.url || '';
+  if (armUrl !== prevUrl) retry = 0;    // a new file/quality is a fresh load, not a seek
   // a load that fails or never answers: dropped and made afresh, not
   // waited on for ever (enforce cues it again); *any*: a failure after the
   // cue too (armed, playing), not only while loading
@@ -460,7 +503,9 @@ function arm(v, ch, idx, pos, retry = 0) {
     }
     const chan = chanOf(ch);
     const now = wallNow();
-    learnLag(now - t0, clipSecs(ch, idx));
+    // a retry re-cues in the element already open and warmed: that is a seek;
+    // a hidden upgrade probe is no measure of a channel start either
+    if (!retry && !quiet) learnLag(now - t0, clipSecs(ch, idx), v === active && S.phase === 'normal');
     const [i, o] = locate(chan, now, effRef());
     // wall time when the channel timeline reaches (entry idx, pos)
     const T = chan.total_us;
@@ -478,8 +523,12 @@ function arm(v, ch, idx, pos, retry = 0) {
     }
     if (wait < 0.004) {
       if (retry < 3 && i === idx) {
+        // open element: a re-cue is a seek, not a fresh load – aim just far
+        // enough ahead (a retry's measured time tells a slow line), but not
+        // minutes into the future
+        const ahead = Math.min(4, Math.max(CUE_AHEAD, (retry ? now - t0 : 0) + lead + S.audioBias + 0.1));
         LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
-        return arm(v, ch, idx, o / 1e6 + cueAhead() * (1 + retry / 2), retry + 1);
+        return arm(v, ch, idx, o / 1e6 + ahead, retry + 1);
       }
       return startPlay(v, id);
     }
@@ -505,8 +554,8 @@ function arm(v, ch, idx, pos, retry = 0) {
       return;
     }
     // …and to the place before the warm-up, so it plays from there (else
-    // the pieces at the clip's start are fetched for nothing)
-    if (!v._warm && v._feed && Math.abs(v.currentTime - pos) > 0.25) {
+    // the clip's start is fetched for nothing – whole files too)
+    if (!v._warm && Math.abs(v.currentTime - pos) > 0.25) {
       v.addEventListener('seeked', cue, { once: true });
       v.currentTime = pos;
       return;
@@ -605,6 +654,7 @@ function enforce(t) {
     }
   }
   const left = (chan.durations_us[idx] - offUs) / 1e6;
+  if (active._state === 'cueing') return;   // let the clip on screen load first
   // the next clip cued in time for its index too (a long one: earlier)
   const j = nextReal(chan, idx, +1);
   if (left < Math.max(6, cueAhead() + 2 + indexSecs(chan.durations_us[j] / 1e6))) armNext(chan, idx);
@@ -640,7 +690,7 @@ function upgrade(chan, idx, offUs, left) {
   const ahead = Math.max(3, cueAhead() * 2);
   if (standby._state !== 'idle' || left < ahead + 8 || wallNow() - active._startWall < 3) return;
   if (++S.upTries > 2) { S.upNow = null; return; }       // it won't load: the next clip, then
-  arm(standby, S.ch, idx, offUs / 1e6 + ahead);
+  arm(standby, S.ch, idx, offUs / 1e6 + ahead, 0, true);
 }
 
 /** Steady: how far behind the clip may run, when a card follows it – the
@@ -724,9 +774,11 @@ S.steady = new URLSearchParams(location.search).get('steady') !== '0';
 function audioCheck(v, t) {
   if (v.seeking || v.readyState < 3) return;
   const [ch, idx] = v.dataset.key.split(':').map(Number);
+  if (ch !== S.ch) return;
   const chan = chanOf(ch);
+  if (!chan) return;                   // a channel gone with new settings
   const [i2, offUs] = locate(chan, t, effRef());
-  if (ch !== S.ch || i2 !== idx) return;
+  if (i2 !== idx) return;
   const err = v.currentTime - offUs / 1e6 - S.audioBias;   // + = ahead
   const since = t - v._startWall;
   if (S.debug) S.audioLog.push([t, err, t < S.settleUntil]);
@@ -744,7 +796,7 @@ function audioCheck(v, t) {
         const lead = v._lead ?? S.playLead;
         v._lead = Math.min(LEAD_MAX, Math.max(0, lead - 0.6 * med));
         S.playLead = Math.min(LEAD_MAX, Math.max(0, S.playLead - 0.3 * med));
-        localStorage.setItem('pytv.playLead', S.playLead.toFixed(4));
+        stSet('pytv.playLead', S.playLead.toFixed(4));
       }
       LOG(`start error ${(med * 1000).toFixed(1)} ms → ${v.id} lead ${((v._lead ?? S.playLead) * 1000).toFixed(1)} ms`);
     }
@@ -1130,7 +1182,9 @@ function drawOverlays(t) {
 
 // ── actions (keyboard, remote via /api/events) ──────────────────────────
 function act(a) {
-  S.feedOff = null;                    // a tap or a command: pieces tried again (an iPhone may open them only now)
+  // a tap or a command: pieces tried again (an iPhone may open them only
+  // now) – not for what the server sends by itself (a Save, the badge)
+  if (a.type !== 'settings' && a.type !== 'show_badge') S.feedOff = null;
   switch (a.type) {
     case 'switch_channel': {
       // during the static too: on from the channel it is tuning to (a slow
@@ -1138,8 +1192,10 @@ function act(a) {
       const l = chanList();
       let dest = a.to;
       const i = l.indexOf(S.phase === 'static' ? S.nextCh : S.ch);
-      if (dest === 'next') dest = l[(i + 1) % l.length];
-      else if (dest === 'prev') dest = l[(i - 1 + l.length) % l.length];
+      // from a channel not in the list (a hidden one): next → the first,
+      // prev → the last
+      if (dest === 'next') dest = l[i < 0 ? 0 : (i + 1) % l.length];
+      else if (dest === 'prev') dest = l[i < 0 ? l.length - 1 : (i - 1 + l.length) % l.length];
       if (chanOf(dest)) beginStatic(Number(dest));
       break;
     }
@@ -1155,13 +1211,13 @@ function act(a) {
     case 'adjust_offset': S.timeOffset += a.delta || 0; S.errEma = null; infoAt = 0; break;
     case 'adjust_audio_bias':
       S.audioBias += a.delta || 0;
-      localStorage.setItem('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
+      stSet('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
       S.errEma = null;
       infoAt = 0;
       break;
     case 'toggle_captions':
       S.cc = !S.cc;
-      localStorage.setItem('pytv.captions', S.cc ? '1' : '0');   // this viewer's choice
+      stSet('pytv.captions', S.cc ? '1' : '0');   // this viewer's choice
       toast(`Captions ${S.cc ? 'on' : 'off'}`);
       break;
     case 'toggle_fullscreen':
@@ -1347,8 +1403,15 @@ function loadSubs(url) {
   if (!url || SUBS.has(url)) return;
   while (SUBS.size >= SUBS_KEEP) SUBS.delete(SUBS.keys().next().value);   // the oldest
   SUBS.set(url, null);
-  fetch(url).then((r) => r.json()).then((j) => SUBS.set(url, j.cues || []))
-    .catch(() => SUBS.delete(url));
+  // a failure is kept for a while (none shown), not forgotten: drawCaptions
+  // asks every frame, and a forgotten one would be fetched every frame
+  fetch(url).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+    .then((j) => SUBS.set(url, j.cues || []))
+    .catch(() => {
+      const failed = [];
+      SUBS.set(url, failed);
+      setTimeout(() => { if (SUBS.get(url) === failed) SUBS.delete(url); }, 30000);
+    });
 }
 function cueAt(cues, t) {
   let lo = 0, hi = cues.length;                  // first start > t
@@ -1409,12 +1472,12 @@ function drawCaptions() {
 const gEl = $('guide');
 let gLast = 0;
 function seenHidden() {
-  try { return JSON.parse(localStorage.getItem('pytv.seenHidden') || '[]').filter((x) => typeof x === 'string'); }
+  try { return JSON.parse(stGet('pytv.seenHidden') || '[]').filter((x) => typeof x === 'string'); }
   catch (_) { return []; }
 }
 function rememberHidden(label) {
   const xs = seenHidden().filter((x) => x.toLowerCase() !== label.toLowerCase());
-  localStorage.setItem('pytv.seenHidden', JSON.stringify([label, ...xs].slice(0, 20)));
+  stSet('pytv.seenHidden', JSON.stringify([label, ...xs].slice(0, 20)));
 }
 async function loadGuideHidden() {
   const seen = seenHidden();
@@ -1650,7 +1713,9 @@ function drawGuide(t, show) {
   let info = '';
   if (infoH) {
     const r = rows[pick];
-    const bs = guideBars(r.chan, t, t + 6 * 3600).filter((b) => r.chan.files[b.i] !== null);
+    // a whole round of the channel at most: short clips or a run of gaps
+    // never hide what comes next
+    const bs = guideBars(r.chan, t, t + 6 * 3600, r.chan.files.length + 1).filter((b) => r.chan.files[b.i] !== null);
     const now = bs[0] && bs[0].s <= t ? bs[0] : null, next = bs.find((b) => b.s > t);
     const big = Math.min(infoH * 0.2, H * 0.06 * k), mid = big * 0.75;
     const leftW = Math.max(colPx, W * 0.22);
@@ -1813,6 +1878,7 @@ function stalled(v) {
 // size actually playing, when lighter than the one wanted – a step up
 // waiting for the next clip – so the step is below what plays)
 function slowLine(why, hard, gap = 15, from = null) {
+  if (S.phase === 'static') return;     // don't switch quality in the middle of a channel change
   const list = (S.sched.qualities || []).map((q) => q.name);
   const i = Math.max(list.indexOf(S.q), from ? list.indexOf(from) : -1);
   if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < gap) return;
@@ -1821,7 +1887,7 @@ function slowLine(why, hard, gap = 15, from = null) {
   S.qDownAt = wallNow();
   S.qDownHold = hard ? 60 : 10;
   S.stalls = [];
-  if (hard) sessionStorage.setItem('pytv.qcap', `${S.q}@${Date.now()}`);   // for a while (topIndex)
+  if (hard) stSet('pytv.qcap', `${S.q}@${Date.now()}`, true);   // for a while (topIndex)
   LOG(`${why} → ${S.q}`);
 }
 
@@ -1867,8 +1933,10 @@ async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   if (FEED && S.feedAt && wallNow() - S.feedAt < 30) return S.feedMbps;
   const t0 = performance.now();
   let bytes = 0, busy = 0;
+  const loading = () => S.phase !== 'normal' || active._state === 'cueing' || standby._state === 'cueing';
   try {
     for (let n = 0; n < 4 && performance.now() - t0 < 2500; n++) {
+      if (loading()) return null;        // a channel change needs the line
       const r = await fetch('/api/speed', { cache: 'no-store' });
       const t1 = performance.now();      // the answer has begun: the clock runs from here
       const rd = r.body.getReader();
@@ -1877,6 +1945,7 @@ async function measureSpeed() {        // up to 4 MB in at most 2.5 s
         if (done) break;
         bytes += value.length;
         if (performance.now() - t0 > 2500) { rd.cancel(); break; }   // slow line: enough to know
+        if (loading()) { rd.cancel(); return null; }
       }
       busy += performance.now() - t1;
     }
@@ -1907,7 +1976,7 @@ function topIndex(list) {
     if (top < 0) top = list.length - 1;
   }
   // a size that proved too much: no higher for 3 minutes, then tried again
-  const [cn, at] = (sessionStorage.getItem('pytv.qcap') || '').split('@');
+  const [cn, at] = (stGet('pytv.qcap', true) || '').split('@');
   const cap = Date.now() - Number(at || 0) < CAP_FOR * 1000 ? list.findIndex((q) => q.name === cn) : -1;
   return Math.max(top, cap);
 }
@@ -1936,41 +2005,53 @@ function startQuality(list) {
 // that carry the next size up prove the line; it then goes as high as the
 // slower of the two carries – several sizes at once on a fast line (from
 // 180p straight to 720p, say), not one a minute.
-let upPassed = 0, upPrev = 0;          // tests in a row that were, the one before
+let upPassed = 0, upPrev = 0, upFails = 0;   // tests in a row that were, the one before, fails in a row
 let upWait = UP_EVERY;                 // s to the next test: doubles while the line fails
 async function climb() {
-  try { await climbOnce(); } finally { setTimeout(climb, upWait * 1000); }
+  let next = upWait;
+  try { if (await climbOnce() === 'retry') next = 2; } finally { setTimeout(climb, next * 1000); }
 }
 async function climbOnce() {
   const list = S.sched.qualities || [];
   const i = list.findIndex((q) => q.name === S.q);
   const c = navigator.connection, t = wallNow();
-  // calm: no stall for 30 s, a while since a step down (slowLine); how
-  // long loads take is no reason to wait – the test measures the line
-  const calm = S.started && !document.hidden && wallNow() - (S.qDownAt || 0) > (S.qDownHold || 0) &&
-    !S.stalls.some((x) => t - x < 30);
   // "save data" on the phone, a 2G/3G network: stays light
   const thin = c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''));
-  if (!S.qAuto || thin || i <= topIndex(list) || !calm) { upPassed = 0; return; }
+  if (!S.qAuto || thin || i <= topIndex(list)) { upPassed = 0; return; }
+  // not while a channel change or a load is under way (it would take the line
+  // from the clip being loaded) – try again shortly, keeping the score
+  if (!S.started || document.hidden || S.phase !== 'normal' ||
+      active._state === 'cueing' || standby._state === 'cueing') return 'retry';
+  // calm: no stall for 30 s, a while since a step down (slowLine); how
+  // long loads take is no reason to wait – the test measures the line
+  const calm = wallNow() - (S.qDownAt || 0) > (S.qDownHold || 0) &&
+    !S.stalls.some((x) => t - x < 30);
+  if (!calm) { upPassed = 0; return 'retry'; }
   const next = list[i - 1];
-  S.mbps = await measureSpeed();
+  const mbps = await measureSpeed();
+  if (mbps === null) return 'retry';       // a channel change took the line
+  S.mbps = mbps;
+  if (S.phase !== 'normal' || active._state === 'cueing' || standby._state === 'cueing') return 'retry';
   // the line can't even carry the size it is on (with room to spare): a
   // lighter one at once, the picture still loading included
   if (S.mbps && S.mbps * 1000 < list[i].kbps * 1.5 && S.q === list[i].name) {
     slowLine(`line ${S.mbps.toFixed(1)} Mbit/s`, false);
     if (S.q !== list[i].name && active._state === 'cueing') stop(active);
     upPassed = 0;
-    upWait = Math.min(UP_SLOW, upWait * 2);
+    upFails++;
+    upWait = upFails < 2 ? UP_EVERY : Math.min(UP_SLOW, upWait * 2);
     return;
   }
-  upPassed = S.mbps >= next.kbps * UP_ROOM / 1000 ? upPassed + 1 : 0;
-  // a slow line: tested less and less often (each test takes some of it)
-  upWait = upPassed ? UP_EVERY : Math.min(UP_SLOW, upWait * 2);
+  const ok = S.mbps >= next.kbps * UP_ROOM / 1000;
+  if (ok) { upPassed += 1; upFails = 0; } else { upPassed = 0; upFails += 1; }
+  // a slow line: tested less and less often (each test takes some of it);
+  // one failed test is retried at the usual interval before backing off
+  upWait = upPassed || upFails < 2 ? UP_EVERY : Math.min(UP_SLOW, upWait * 2);
   LOG(`line ${S.mbps.toFixed(1)} Mbit/s for ${next.name} (${upPassed}/2)`);
   const proven = Math.min(S.mbps, upPrev);
   upPrev = S.mbps;
   if (upPassed < 2 || !S.qAuto || S.q !== list[i].name) return;
-  upPassed = 0;
+  upPassed = 0; upFails = 0;
   let j = i - 1;                        // the best the slower test carries, up to the screen's
   while (j - 1 >= topIndex(list) && list[j - 1].kbps * UP_ROOM / 1000 <= proven) j--;
   S.q = list[j].name;
@@ -1996,10 +2077,11 @@ function pickQuality(qs) {
 // on offer now.  New channels, badges, looks: taken over in place, without
 // a break unless this channel's own videos changed.  New player code: the
 // page is loaded again.
-let refreshing = false;
+let refreshing = false, pendingSettings = null;
 async function newSettings(v) {
   const had = S.sched && S.sched.version;
-  if (!had || refreshing) return;
+  if (!had) return;
+  if (refreshing) { pendingSettings = v; return; }   // after this one (a quick second Save)
   if (v.code && had.code && v.code !== had.code) {
     location.reload();
     return;
@@ -2007,7 +2089,9 @@ async function newSettings(v) {
   if (!v.v || v.v === had.v) return;
   refreshing = true;
   try {
-    const s = await (await fetch(S.schedUrl, { cache: 'no-store' })).json();
+    const r = await fetchT(S.schedUrl, 10000, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const s = await r.json();
     const before = JSON.stringify(chanOf(S.ch) || null);
     S.sched = s;
     applyScreen(s.screen);
@@ -2032,6 +2116,9 @@ async function newSettings(v) {
     /* keep playing what we have */
   } finally {
     refreshing = false;
+    const p = pendingSettings;
+    pendingSettings = null;
+    if (p) newSettings(p);
   }
 }
 
@@ -2085,6 +2172,20 @@ function needTap() {
   GESTURES.forEach((g) => addEventListener(g, soundOn, true));
 }
 
+async function loadSchedule() {
+  for (let n = 0; ; n++) {
+    try {
+      const r = await fetchT(S.schedUrl, 10000, { cache: 'no-store' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    } catch (e) {
+      const wait = Math.min(15, 2 ** n);
+      LOG(`schedule: ${e} – again in ${wait} s`);
+      await new Promise((ok) => setTimeout(ok, wait * 1000));
+    }
+  }
+}
+
 async function main() {
   for (let i = 0; i < 200; i++) reanchor();
   setInterval(reanchor, 250);
@@ -2095,10 +2196,14 @@ async function main() {
   // the schedule and the clock together: neither needs the other (the
   // clock: /api/time only; its tightest try is kept, so one slowed by the
   // schedule arriving meanwhile doesn't count)
+  // neither failing is the end: the schedule is asked for again (1, 2, 4 …
+  // 15 s apart), and without a clock measurement this device's own clock
+  // is used until one succeeds (again in 5 s, then every minute)
   [S.sched] = await Promise.all([
-    fetch(S.schedUrl, { cache: 'no-store' }).then((r) => r.json()),
-    syncClock(1200),
+    loadSchedule(),
+    syncClock(1200).catch((e) => LOG(`clock: ${e}`)),
   ]);
+  if (S.clockMeasured == null) setTimeout(() => syncClock().catch(() => {}), 5000);
   setInterval(() => syncClock().catch(() => {}), 60000);
   pickQuality(qs);
   logPath(qs);
@@ -2107,7 +2212,7 @@ async function main() {
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
   // captions shown?  ?cc=1/0 in the link, else this viewer's last choice
   // ("c"), else the site default (configure.py)
-  const ccq = qs.get('cc'), ccs = localStorage.getItem('pytv.captions');
+  const ccq = qs.get('cc'), ccs = stGet('pytv.captions');
   S.cc = ccq !== null ? ccq !== '0' : ccs !== null ? ccs === '1' : S.sched.captions_default !== false;
   S.cards = Object.values(S.sched.channels)        // preload card images
     .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));

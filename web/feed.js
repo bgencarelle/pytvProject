@@ -441,7 +441,7 @@
         if (this.ms.readyState === 'closed' || !this.v.src && !this.v.srcObject) {
           return this.fail(`the media source closed (${e && e.name})`, !!this.v.error);
         }
-        if (++this.errors >= 5) return this.fail(`pieces: ${e}`, false);
+        if (++this.errors >= 5) return this.fail(`pieces: ${e}`, true);   // this clip whole from now on
         this.waitUntil = performance.now() + 1000 * this.errors;   // a moment, then again
         this.o.log(`feed: ${e} – again in ${this.errors} s`);
       } finally {
