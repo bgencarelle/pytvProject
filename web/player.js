@@ -76,6 +76,7 @@ const S = {
     return [];
   })(),
   loads: 0,             // loads finished this visit (the first is often slow)
+  startsMeasured: 0,    // starts whose error was measured this visit (audioCheck)
   muted: false,         // playing without sound until the first tap
   busySince: 0,         // when the screen began waiting for a video
   stalls: [],           // wall times the playing video ran out of data
@@ -515,22 +516,25 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     const lead = v._lead ?? S.playLead;
     const fireAt = now + d / 1e6 - lead - S.audioBias;
     const wait = fireAt - wallNow();
-    // missed it: steady starts now, a little behind, and catches up by
-    // the rate (when not too far behind); tight cues further ahead
-    if (S.steady && wait < 0.004 && wait > -SYNC.steady.late && i === idx) {
-      LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, play now`);
-      return startPlay(v, id, true);
-    }
+    // missed it: never started behind (every screen shows the same moment
+    // – static or "tuning" a little longer is better than a picture late);
+    // cued again further ahead, at the moment due by then
     if (wait < 0.004) {
       if (retry < 3 && i === idx) {
         // open element: a re-cue is a seek, not a fresh load – aim just far
         // enough ahead (a retry's measured time tells a slow line), but not
-        // minutes into the future
-        const ahead = Math.min(4, Math.max(CUE_AHEAD, (retry ? now - t0 : 0) + lead + S.audioBias + 0.1));
+        // minutes into the future (nor less than this device's usual cue)
+        const ahead = Math.min(Math.max(4, cueAhead()),
+          Math.max(CUE_AHEAD, (retry ? now - t0 : 0) + lead + S.audioBias + 0.1));
         LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
         return arm(v, ch, idx, o / 1e6 + ahead, retry + 1);
       }
-      return startPlay(v, id);
+      // still late, or the schedule moved on to another clip: nothing
+      // shown from the wrong moment – enforce (or the change-over) cues
+      // the clip at the position due now
+      LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms${i === idx ? ` after ${retry} re-cues` : ', clip over'} → stop`);
+      stop(v);
+      return;
     }
     v._state = 'armed';
     LOG(`arm ${v.id} ${keyOf(ch, idx)} @${pos.toFixed(3)} fires in ${(wait * 1000).toFixed(0)} ms`);
@@ -585,10 +589,9 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   else cue();
 }
 
-function startPlay(v, id, late = false) {
+function startPlay(v, id) {
   if (v._armId !== id || !S.started) return;
   v._state = 'playing';
-  v._late = late;                 // started behind on purpose: nothing to learn from it
   v._startWall = wallNow();
   v._calib = [];
   S.errEma = null;
@@ -774,7 +777,8 @@ function frameCheck(v, mediaTime, tShow) {
  *    Device clock drift is ~0.01 %, so this has plenty of authority.
  */
 const MAX_TRIM = 0.005;
-const LEAD_MAX = 1.0;     // s: the most play() is started ahead of its moment
+const LEAD_MAX = 1.0;
+const START_FIX = 0.1;   // s: a start this far off is cued again (steady), not trimmed     // s: the most play() is started ahead of its moment
 /*
  * Two ways to keep in step.  Steady (the browser player's way): playing
  * matters most, and it drifts into step – it re-cues (a pause and a seek, a
@@ -786,8 +790,8 @@ const LEAD_MAX = 1.0;     // s: the most play() is started ahead of its moment
  * re-cues past 40 ms.
  */
 const SYNC = {
-  tight:  { recue: 0.040, late: 0.004, dead: 0.0015, zero: 0.0005, fast: 0.02, far: MAX_TRIM, every: 0, step: 0 },
-  steady: { recue: 1.0, late: 1.0, dead: 0.015, zero: 0.005, fast: 0.02, far: 0.03, every: 2, step: 0.001 },
+  tight:  { recue: 0.040, dead: 0.0015, zero: 0.0005, fast: 0.02, far: MAX_TRIM, every: 0, step: 0 },
+  steady: { recue: 1.0, dead: 0.015, zero: 0.005, fast: 0.02, far: 0.03, every: 2, step: 0.001 },
 };
 S.steady = new URLSearchParams(location.search).get('steady') !== '0';
 function audioCheck(v, t) {
@@ -808,16 +812,30 @@ function audioCheck(v, t) {
       const xs = v._calib.sort((a, b) => a - b);
       const med = xs[xs.length >> 1] || 0;
       v._calib = null;
+      // the page's first start: the sound output waking (half a second in
+      // Chromium) – a one-off, not this device's start-up delay: re-cued
+      // below, nothing learned (or the next, warm start is that early)
+      const first = !S.startsMeasured++;
       // learn the start-up delay – a big one too (a viewer far from the
       // server: play() can take half a second to get going), else every
       // start is that late again
-      if (Math.abs(med) < 1.0 && !v._late) {
+      if (Math.abs(med) < 1.0 && !(first && Math.abs(med) > START_FIX)) {
         const lead = v._lead ?? S.playLead;
         v._lead = Math.min(LEAD_MAX, Math.max(0, lead - 0.6 * med));
         S.playLead = Math.min(LEAD_MAX, Math.max(0, S.playLead - 0.3 * med));
         stSet('pytv.playLead', S.playLead.toFixed(4));
       }
       LOG(`start error ${(med * 1000).toFixed(1)} ms → ${v.id} lead ${((v._lead ?? S.playLead) * 1000).toFixed(1)} ms`);
+      // play() took much longer (or shorter) to get going than allowed for
+      // – a first start, a slow phone: not left to the rate for half a
+      // minute (a different moment from the other screens, the pitch
+      // off), cued again now with the lead just learned – once a clip
+      if (S.steady && Math.abs(med) > START_FIX && v._fixedKey !== v.dataset.key) {
+        v._fixedKey = v.dataset.key;
+        LOG(`${v.id} started ${(med * 1000).toFixed(0)} ms off → re-cue`);
+        arm(v, ch, idx, offUs / 1e6 + cueAhead());
+        return;
+      }
     }
     if (since < 0.9) return;
   }
