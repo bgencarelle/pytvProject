@@ -436,6 +436,9 @@ function learnLag(sec, durS = 0, allowDown = true) {
 
 function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   const id = (v._armId = (v._armId || 0) + 1);
+  // a start-fix re-cue (checkSync) is not fixed again; any other fresh
+  // cue – a new clip, a loop, a revisit – may be (retries keep the mark)
+  if (!retry) { v._refix = !!v._fixPending; v._fixPending = false; }
   const t0 = wallNow();
   clearTimeout(v._timer);
   clearTimeout(v._stuckT);
@@ -829,9 +832,9 @@ function audioCheck(v, t) {
       // play() took much longer (or shorter) to get going than allowed for
       // – a first start, a slow phone: not left to the rate for half a
       // minute (a different moment from the other screens, the pitch
-      // off), cued again now with the lead just learned – once a clip
-      if (S.steady && Math.abs(med) > START_FIX && v._fixedKey !== v.dataset.key) {
-        v._fixedKey = v.dataset.key;
+      // off), cued again now with the lead just learned – once a start
+      if (S.steady && Math.abs(med) > START_FIX && !v._refix) {
+        v._fixPending = true;
         LOG(`${v.id} started ${(med * 1000).toFixed(0)} ms off → re-cue`);
         arm(v, ch, idx, offUs / 1e6 + cueAhead());
         return;

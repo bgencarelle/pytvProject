@@ -1082,4 +1082,8 @@ def on_ir_code_received(code):
         EventManager.post(action)
 ```
 
----D
+---
+
+## License
+
+TBD

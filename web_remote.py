@@ -25,6 +25,7 @@ import urllib.parse
 import hmac
 import html
 import json
+import math
 import time
 import os
 import traceback
@@ -319,6 +320,10 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
             try:
                 delta_ms = float(qs.get("ms", ["0"])[0])
             except ValueError:
+                return self.send_error(400, "Invalid ms value")
+            # nan/inf would reach the players as invalid JSON / a broken
+            # clock; more than a minute either way is a mistake
+            if not math.isfinite(delta_ms) or abs(delta_ms) > 60000:
                 return self.send_error(400, "Invalid ms value")
             EventManager.post({"type": "adjust_offset",
                                "delta": delta_ms / 1000.0})
