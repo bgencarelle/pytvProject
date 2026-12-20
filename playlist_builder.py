@@ -32,14 +32,18 @@ SETTINGS_FILE  = "channel.json"
 
 # ── low-level helpers ──────────────────────────────────────────────────────
 def _probe_duration_us(fp: str) -> int:
+    """Length of *fp* in whole µs (truncated), exactly: the video stream's
+    duration × time_base is a Fraction, the container's is in
+    av.time_base units – integer maths either way, never a float, so two
+    machines measuring the same file always get the same number."""
     try:
         with av.open(fp) as c:
-            s   = next((s for s in c.streams if s.type == "video"), None)
-            dur = (
-                s.duration * s.time_base if s and s.duration
-                else c.duration / av.time_base if c.duration else 0
-            )
-            return max(0, int(dur * 1_000_000))
+            s = next((s for s in c.streams if s.type == "video"), None)
+            if s and s.duration and s.time_base:
+                return max(0, int(s.duration * s.time_base * 1_000_000))
+            if c.duration:
+                return max(0, c.duration * 1_000_000 // av.time_base)
+            return 0
     except Exception:
         return 0
 

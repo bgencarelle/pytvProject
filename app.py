@@ -172,15 +172,18 @@ class TVEmulator:
         # core state ------------------------------------------------------
         self.ch_mgr    = ChannelManager(config.MOVIES_PATH)
         self.ref_time  = config.REFERENCE_START_TIME
-        self.curr_ch   = config.START_CHANNEL or self.ch_mgr.min_ch
+        # the start channel if it is one here (as the browser player), else the first
+        start = getattr(config, "START_CHANNEL", None)
+        self.curr_ch   = (start if start is not None and start in self.ch_mgr.all_numbers()
+                          else self.ch_mgr.min_ch)
         self.curr_path = ""
         self.playing = ""              # what curr_path is: "original", "480p copy" … (the i overlay)
         self._orig_of: dict = {}       # a copy playing → the video it stands for
-        self._lf = None                # (video, until, local_file()'s answer) – asked every frame
-        self._cues = None              # (video, until, its caption cues)
+        self._lf = None                # (entry's play, video, local_file()'s answer) – asked every frame
+        self._cues = None              # (entry's play, video, its caption cues)
 
         # static resources ------------------------------------------------
-        self.static_fp  = os.path.join(config.MOVIES_PATH, "static_video.mp4")
+        self.static_fp  = os.path.join(self.ch_mgr.root_dir, "static_video.mp4")
         self.static_len = _probe_len(self.static_fp)
         self.min_static = getattr(config, "STATIC_BURST_SEC", 1.0)
 
@@ -234,7 +237,8 @@ class TVEmulator:
 
     @staticmethod
     def _shape(chan):
-        return (chan.files, chan.durations_us) if chan else None
+        """What decides where the channel is: a change means reopen."""
+        return (chan.files, chan.durations_us, chan.shift_us) if chan else None
 
     def _check_saved(self) -> bool:
         """Every 2 s: after a Save, carry on with the new channels and
@@ -300,14 +304,14 @@ class TVEmulator:
             return chan.path, off
         # config.LOCAL_QUALITY: the original or a copy of that size (a deleted
         # original always plays its copy) – the same timing either way
-        # (the answer kept 2 s: a copy made or an original deleted meanwhile
-        # is still picked up while the video plays)
-        t = time.monotonic()
-        if self._lf and self._lf[0] == chan.path and t < self._lf[1]:
-            fp, self.playing = self._lf[2]
+        # (asked again at each new entry, as the scheduler has it: a copy made
+        # or an original deleted meanwhile counts from the next one)
+        key = (ch, chan.play)
+        if self._lf and self._lf[0] == key:
+            fp, self.playing = self._lf[1]
         else:
             fp, self.playing = local_file(chan.path, config.LOCAL_QUALITY, self.ch_mgr.root_dir)
-            self._lf = (chan.path, t + 2.0, (fp, self.playing))
+            self._lf = (key, (fp, self.playing))
         if fp != chan.path:                  # a copy: its captions are its original's
             if len(self._orig_of) > 4096:
                 self._orig_of.clear()
@@ -417,10 +421,10 @@ class TVEmulator:
         if not self.show_captions or not chan or not chan.captions \
                 or path in (None, PAUSE_SENTINEL, self.static_fp):
             return
-        t = time.monotonic()
-        if not (self._cues and self._cues[0] == path and t < self._cues[1]):
-            self._cues = (path, t + 2.0, captions.cues_for(self._orig_of.get(path, path)))
-        cues = self._cues[2]
+        key = (self.curr_ch, chan.play, path)        # read again at each new entry
+        if not (self._cues and self._cues[0] == key):
+            self._cues = (key, captions.cues_for(self._orig_of.get(path, path)))
+        cues = self._cues[1]
         if not cues:
             return
         text = captions.cue_at(cues, off)

@@ -23,7 +23,6 @@ TICK_HZ = 1_000_000                    # µ-seconds / second
 
 # ── sentinels & constants ─────────────────────────────────────────────────
 PAUSE_SENTINEL = "__PAUSE__"
-PAUSE_BASE_US  = 3_000_000             # nominal 3-second card
 
 # ── regex helpers ────────────────────────────────────────────────────────
 _VIDEO_RE = re.compile(r"\.(?:mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
@@ -591,8 +590,15 @@ class Channel:
 
     # convenience – refreshed by offset()
     path:         Optional[str] = None
+    play:         Optional[tuple] = None    # (time round the loop, entry): changes at each entry
     duration_us:  int          = 0
     duration:     float        = 0.0
+
+
+def _abs_us(chan, now: float, ref: float) -> int:
+    """µs since the reference, the channel's shift added – locate()'s
+    one sum (round the loop: % its length)."""
+    return int((now - ref) * TICK_HZ) + chan.shift_us
 
 
 # ── manager ──────────────────────────────────────────────────────────────
@@ -887,7 +893,7 @@ class ChannelManager:
         chan = self.channels.get(ch)
         if not chan or not chan.total_us:
             return -1, 0
-        rel_us = (int((now - ref) * TICK_HZ) + chan.shift_us) % chan.total_us
+        rel_us = _abs_us(chan, now, ref) % chan.total_us
         idx    = max(0, bisect.bisect_right(chan.start_us, rel_us) - 1)
         return idx, rel_us - chan.start_us[idx]
 
@@ -896,28 +902,21 @@ class ChannelManager:
         """
         Return **seconds** offset inside the current clip (or pause card).
 
-        Side-effects: updates chan.path, chan.duration_us, chan.duration.
+        Side-effects: updates chan.path, chan.duration_us, chan.duration,
+        chan.play.
         """
         idx, off_us = self.locate(ch, now, ref)
         if idx < 0:
             return 0.0
-        chan     = self.channels[ch]
-        rel_us   = chan.start_us[idx] + off_us
-        sel_file = chan.files[idx]
-
-        # ── normal movie ────────────────────────────────────────────────
-        if sel_file != PAUSE_SENTINEL:
-            chan.path        = sel_file
-            chan.duration_us = chan.durations_us[idx]
-            chan.duration    = chan.duration_us / 1_000_000
-            return (rel_us - chan.start_us[idx]) / 1_000_000
-
-        # ── synthetic pause clip ───────────────────────────────────────
-        pad_us = (TICK_HZ - (rel_us % TICK_HZ)) % TICK_HZ   # 0-999 999 µs
-        chan.path        = PAUSE_SENTINEL
-        chan.duration_us = PAUSE_BASE_US + pad_us
+        chan = self.channels[ch]
+        # this play of the entry: which time round the loop, and which entry
+        chan.play        = (_abs_us(chan, now, ref) // chan.total_us, idx)
+        # a video or a card: its length is the playlist's (a card's is its
+        # template's), the one the schedule uses
+        chan.path        = chan.files[idx]
+        chan.duration_us = chan.durations_us[idx]
         chan.duration    = chan.duration_us / 1_000_000
-        return (rel_us - chan.start_us[idx]) / 1_000_000
+        return off_us / 1_000_000
 
     # ------------------------------------------------------------- navigation
     def guide_numbers(self) -> dict:

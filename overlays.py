@@ -212,45 +212,11 @@ def _next_real(index: int, files: list[str]) -> int:
     return index  # fallback – should never reach
 
 
-# ── main entry point ───────────────────────────────────────────────────────
-def draw_overlay(
-    display,
-    ch_num: int,
-    ch_mgr,
-    ref_time: float,
-    static_elapsed: float,
-    transitioning: bool,
-    run_ms: int = 0,
-    playing: str = "",
-) -> None:
-    sw, sh = display.size
-    tiny_pt, small_pt, large_pt = _compute_font_sizes(sh)
-    FT = get_font(tiny_pt)
-    FS = get_font(small_pt)
-    FL = get_font(large_pt)
-
-    # ── channel badge (always) ───────────────────────────────────────────
-    badge_h = draw_badge(display, ch_num, ch_mgr)
-
-    if not config.SHOW_OVERLAYS:
-        return
-
-    now = time.time()
-    effective_ref = ref_time
-
-    # ── wall clock ───────────────────────────────────────────────────────
-    run_m, run_s = divmod(run_ms // 1000, 60)
-    clock_txt    = f"{time.strftime('%H:%M:%S')}  +{run_m:02d}:{run_s:02d}"
-    _, clock_h = _boxed(display, clock_txt, FS, small_pt, YEL, 10, 10)
-
-    # ── CPU load ─────────────────────────────────────────────────────────
-    try:
-        cpu_pct = os.getloadavg()[0] / os.cpu_count() * 100
-    except Exception:
-        cpu_pct = 0.0
-    _boxed(display, f"CPU {cpu_pct:.0f}%", FS, small_pt, RED, 10, 10 + clock_h + 5)
-
-    # ── playlist panel ──────────────────────────────────────────────────
+# ── the "i" panel's words (also the web remote's /overlay) ────────────────
+def info_lines(ch_mgr, ch_num: int, ref_time: float, now: float, playing: str = "",
+               static_elapsed: float = 0.0, transitioning: bool = False) -> list[str]:
+    """Where channel *ch_num* is at *now*, as text lines – all from the
+    scheduler (locate(): no side effects, so another thread may ask too)."""
     lines: list[str] = []
     chan             = ch_mgr.channels.get(ch_num)
 
@@ -260,7 +226,7 @@ def draw_overlay(
         lines.append(f"Total len  {_fmt_hms(total_dur)}  timeline {timeline_id(chan)}")
 
         # where in the loop we are: the video (locate) and how far into it
-        idx, off_us = ch_mgr.locate(ch_num, now, effective_ref)
+        idx, off_us = ch_mgr.locate(ch_num, now, ref_time)
         idx     = max(0, idx)
         off     = off_us / 1_000_000
         pin     = chan.start_us[idx] / 1_000_000 + off
@@ -310,6 +276,50 @@ def draw_overlay(
             f"{_fmt_hms(config.STATIC_BURST_SEC)}"
         )
 
+    return lines
+
+
+# ── main entry point ───────────────────────────────────────────────────────
+def draw_overlay(
+    display,
+    ch_num: int,
+    ch_mgr,
+    ref_time: float,
+    static_elapsed: float,
+    transitioning: bool,
+    run_ms: int = 0,
+    playing: str = "",
+) -> None:
+    sw, sh = display.size
+    tiny_pt, small_pt, large_pt = _compute_font_sizes(sh)
+    FT = get_font(tiny_pt)
+    FS = get_font(small_pt)
+    FL = get_font(large_pt)
+
+    # ── channel badge (always) ───────────────────────────────────────────
+    badge_h = draw_badge(display, ch_num, ch_mgr)
+
+    if not config.SHOW_OVERLAYS:
+        return
+
+    now = time.time()
+    effective_ref = ref_time
+
+    # ── wall clock ───────────────────────────────────────────────────────
+    run_m, run_s = divmod(run_ms // 1000, 60)
+    clock_txt    = f"{time.strftime('%H:%M:%S')}  +{run_m:02d}:{run_s:02d}"
+    _, clock_h = _boxed(display, clock_txt, FS, small_pt, YEL, 10, 10)
+
+    # ── CPU load ─────────────────────────────────────────────────────────
+    try:
+        cpu_pct = os.getloadavg()[0] / os.cpu_count() * 100
+    except Exception:
+        cpu_pct = 0.0
+    _boxed(display, f"CPU {cpu_pct:.0f}%", FS, small_pt, RED, 10, 10 + clock_h + 5)
+
+    lines = info_lines(ch_mgr, ch_num, effective_ref, now, playing,
+                       static_elapsed, transitioning)
+
     # draw the side panel
     key  = ("panel", tuple(lines), tiny_pt)
     make = lambda: text_image(lines, FT, WHITE, BG, pad=(10, 5), line_gap=2)
@@ -320,6 +330,6 @@ def draw_overlay(
     if transitioning:
         ttxt = f"{static_elapsed:04.1f}s"
     else:
-        off = ch_mgr.offset(ch_num, now, effective_ref)
+        off = max(0, ch_mgr.locate(ch_num, now, effective_ref)[1]) / 1_000_000
         ttxt = _fmt_hmsf(off, config.FPS)
     _boxed(display, ttxt, FS, small_pt, WHITE, sw - 10, sh - 10, "br")

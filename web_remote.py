@@ -8,7 +8,7 @@ Endpoints
 /overlay        → JSON array of overlay text lines
 /diag, /data    → JSON object of diagnostic metrics
 /action?cmd=…   → inject control commands (next/up, prev/down, ch&n=<n>,
-                   badge, offset, toggle, captions, vol_up, vol_down,
+                   badge, toggle, captions, vol_up, vol_down,
                    volume&level=<0–100>, mute[&on=1|0]; quit only by POST, so a
                    link or image on another page can't stop the TV).
                    From this machine as they are (remote_bridge.py, the
@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 from events   import EventManager
 import chrony_status
 import web_player
-from overlays import _fmt_hms, _next_real, PAUSE_SENTINEL
+from overlays import info_lines
 import config
 
 if TYPE_CHECKING:                       # avoid circular import at runtime
@@ -126,51 +126,14 @@ LOG_TAIL = 1 << 20      # /log: the last MB at most
 
 # ── overlay text builder (for /overlay endpoint) ───────────────────────────
 def _overlay_lines(tv: "TVEmulator") -> list[str]:
-    ch_mgr, ch_num, ref = tv.ch_mgr, tv.curr_ch, tv.ref_time
-    phase     = tv.phase
-    elapsed   = time.time() - tv.static_start if phase == "static" else 0.0
-
-    lines: list[str] = [f"Channel {ch_num:02d}"]
-    chan = ch_mgr.channels.get(ch_num)
-
-    if chan and chan.files:
-        durs  = [d / 1_000_000 for d in chan.durations_us]
-        total = chan.total_us / 1_000_000
-
-        lines.append(f"Total len  {_fmt_hms(total)}")
-
-        off = ch_mgr.offset(ch_num, time.time(), ref) % total
-        lines.append(f"Position      {_fmt_hms(off)}")
-
-        idx  = chan.files.index(chan.path)
-        cur  = ("PAUSE" if chan.path == PAUSE_SENTINEL
-                else html.escape(os.path.basename(chan.path)))
-        rem  = max(0.0, durs[idx] - (off - chan.start_us[idx] / 1_000_000))
-        nxt  = html.escape(os.path.basename(chan.files[_next_real(idx, chan.files)]))
-
-        lines += [
-            f"Current  {cur}",
-            f"   rem   {_fmt_hms(rem)}",
-            f"Next    {nxt}",
-            "——  upcoming  ——",
-        ]
-        cum = 0.0
-        for fp, dur in zip(chan.files, durs):
-            if fp == PAUSE_SENTINEL:
-                cum += dur
-                continue
-            until = (cum - off) if cum >= off else (total - off + cum)
-            lines.append(f"{html.escape(os.path.basename(fp))}  in {_fmt_hms(until)}")
-            cum += dur
-    else:
-        lines.append("No videos – static loop")
-
-    if phase == "static":
-        lines.append(
-            f"Static burst {_fmt_hms(elapsed)} / {_fmt_hms(config.STATIC_BURST_SEC)}"
-        )
-
-    return lines
+    """The local player's "i" panel, as text (overlays.info_lines: the
+    scheduler's locate(), which changes nothing – this runs on the web
+    server's thread)."""
+    static = tv.phase == "static"
+    ch = tv.next_ch if static and tv.next_ch is not None else tv.curr_ch
+    lines = info_lines(tv.ch_mgr, ch, tv.ref_time, time.time(), tv.playing,
+                       time.time() - tv.static_start if static else 0.0, static)
+    return [f"Channel {ch:02d}"] + [html.escape(x) for x in lines]
 
 
 # ── request handler ────────────────────────────────────────────────────────
