@@ -3,8 +3,8 @@
 test_schedule_conformance.py – the browser player must apply the *same*
 scheduling rule as the local player.
 
-Runs ChannelManager.locate() (Python) and locate() from web/player.js
-(Node) on the same inputs and requires identical (index, µs offset)
+Runs ChannelManager.locate() (Python) and locate() from web/guide_model.js
+(Node – web/player.js uses it) on the same inputs and requires identical (index, µs offset)
 results: random times over decades, times exactly on / around every clip
 boundary, negative and sub-µs time offsets, channels shifted ahead and
 behind, and the real playlists in a
@@ -19,7 +19,6 @@ from __future__ import annotations
 import json
 import os
 import random
-import re
 import subprocess
 import sys
 
@@ -68,19 +67,16 @@ def main() -> int:
 
     py = [list(mgr.locate(ch, now, ref)) for ch, now, ref in cases]
 
-    js_src = open(os.path.join(ROOT, "web", "player.js"), encoding="utf-8").read()
-    m = re.search(r"^function locate\(.*?^}", js_src, re.S | re.M)
-    if not m:
-        print("could not find locate() in web/player.js")
-        return 2
+    js_file = os.path.join(ROOT, "web", "guide_model.js")    # player.js uses its locate()
     chans = {str(ch): {"start_us": c.start_us, "total_us": c.total_us, "shift_us": c.shift_us}
              for ch, c in mgr.channels.items()}
-    script = m.group(0) + """
+    script = """
+const { locate } = require(process.argv[1]);
 const inp = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(
   inp.cases.map(([ch, now, ref]) => locate(inp.chans[ch], now, ref))));
 """
-    out = subprocess.run(["node", "-e", script], input=json.dumps(
+    out = subprocess.run(["node", "-e", script, js_file], input=json.dumps(
         {"chans": chans, "cases": [[str(a), b, c] for a, b, c in cases]}),
         capture_output=True, text=True, check=True).stdout
     js = json.loads(out)

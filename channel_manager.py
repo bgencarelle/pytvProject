@@ -880,7 +880,7 @@ class ChannelManager:
         channel's own time shift (whole µs, so both players add it exactly
         the same way: a channel 6 h ahead plays now what its source plays
         6 h from now).  The browser
-        player (web/player.js, ``locate``) implements exactly this, and
+        player (web/guide_model.js ``locate``, used by web/player.js) implements exactly this, and
         utilities/test_schedule_conformance.py checks they agree.
         Returns (-1, 0) for an unknown/empty channel.
         """
@@ -920,17 +920,58 @@ class ChannelManager:
         return (rel_us - chan.start_us[idx]) / 1_000_000
 
     # ------------------------------------------------------------- navigation
-    def next(self, cur: int) -> int:
-        keys = sorted(self.channels)
+    def guide_numbers(self) -> dict:
+        """{number: "guide" | "today"} – the guide channels there are."""
+        out = {}
+        gn, tn = guide_number(self), today_number(self)
+        if gn is not None:
+            out[gn] = "guide"
+        if tn is not None:
+            out[tn] = "today"
+        return out
+
+    def all_numbers(self) -> list:
+        """Every channel number to tune to: the channels and the guides."""
+        return sorted(set(self.channels) | set(self.guide_numbers()))
+
+    def next(self, cur: int, guides: bool = False) -> int:
+        keys = self.all_numbers() if guides else sorted(self.channels)
         if cur not in keys:
             return keys[0] if keys else cur
         return keys[(keys.index(cur) + 1) % len(keys)]
 
-    def prev(self, cur: int) -> int:
-        keys = sorted(self.channels)
+    def prev(self, cur: int, guides: bool = False) -> int:
+        keys = self.all_numbers() if guides else sorted(self.channels)
         if cur not in keys:
             return keys[-1] if keys else cur
         return keys[(keys.index(cur) - 1) % len(keys)]
+
+
+# ── the guide channels' numbers (both players) ─────────────────────────
+def guide_number(ch_mgr: "ChannelManager") -> int | None:
+    """The guide channel's number (None: no guide): the one set on the setup
+    page, or after the last channel when that is 0 or a channel has it."""
+    g = ch_mgr.guide
+    if not g["on"]:
+        return None
+    if g["number"] and g["number"] not in ch_mgr.channels:
+        return g["number"]
+    return max(ch_mgr.channels, default=0) + 1
+
+
+def today_number(ch_mgr: "ChannelManager") -> int | None:
+    """The day's guide's number (None: none), as guide_number; after the
+    guide too, when that has the number or comes last."""
+    g = getattr(ch_mgr, "today", None)
+    if not g or not g["on"]:
+        return None
+    taken = set(ch_mgr.channels)
+    gn = guide_number(ch_mgr)
+    if gn is not None:
+        taken.add(gn)
+    if g["number"] and g["number"] not in taken:
+        return g["number"]
+    return max(taken, default=0) + 1
 
 
 # ── noticing updated code (web_player.py, configure.py restart on a Save) ──

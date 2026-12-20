@@ -51,8 +51,8 @@ class EventManager:
         if key == "i":
             return {"type": "toggle_overlay"}
         if phase == "normal" and key in ("right", "space", "left"):
-            dest = ch_mgr.next(current_ch) if key in ("right", "space") \
-                  else ch_mgr.prev(current_ch)
+            dest = ch_mgr.next(current_ch, True) if key in ("right", "space") \
+                  else ch_mgr.prev(current_ch, True)
             return {"type": "switch_channel", "to": dest}
         if key == "f":
             return {"type": "toggle_fullscreen"}
@@ -65,15 +65,5 @@ class EventManager:
             return {"type": "adjust_volume", "delta": +0.1}
         if key == "minus":
             return {"type": "adjust_volume", "delta": -0.1}
-
-        # "1"/"2" shift the schedule by ±1 ms, "3"/"4" by ±100 ms
-        if key == "1":
-            return {"type": "adjust_offset", "delta": +0.001}
-        if key == "2":
-            return {"type": "adjust_offset", "delta": -0.001}
-        if key == "3":
-            return {"type": "adjust_offset", "delta": +0.100}
-        if key == "4":
-            return {"type": "adjust_offset", "delta": -0.100}
 
         return None

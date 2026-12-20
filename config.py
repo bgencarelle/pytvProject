@@ -54,6 +54,11 @@ REFERENCE_START_TIME = _REF_WALL.timestamp()
 # Starting channel: None means the lowest channel
 START_CHANNEL = 0x00
 
+# The guide channels (setup page → Guide, Today) list every numbered channel.
+# The browser adds the hidden ones its viewer has opened; this player has no
+# such memory: name hidden channels here to list them too, e.g. ["EMC"].
+GUIDE_HIDDEN: list[str] = []
+
 # Minimum real-time gap (s) between accepted channel-change key presses
 CHANNEL_CHANGE_DEBOUNCE = 0.35
 

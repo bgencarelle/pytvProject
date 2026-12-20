@@ -41,7 +41,6 @@ const S = {
   clockMeasured: null,  // ms, last measured offset to the server
   clockSource: '',
   serverChrony: null,
-  timeOffset: 0,        // s – same meaning as TVEmulator.time_offset
   ch: null,
   phase: 'normal',      // normal | static
   staticEnd: 0,
@@ -181,26 +180,12 @@ async function syncClock(budgetMs = Infinity) {
   }
 }
 
-// ── THE scheduling rule – port of ChannelManager.locate() ───────────────
-//   rel_us = (int((now - ref) * TICK_HZ) + shift_us) % total_us
-//   idx    = max(0, bisect_right(start_us, rel_us) - 1)
-//   return idx, rel_us - start_us[idx]
-function locate(chan, now, ref) {
-  // whole µs: exact in a double (the shift is at most 30 days)
-  let rel = (Math.trunc((now - ref) * 1000000) + (chan.shift_us || 0)) % chan.total_us;
-  if (rel < 0) rel += chan.total_us;          // Python's % is never negative
-  const st = chan.start_us;
-  let lo = 0, hi = st.length;                 // bisect_right
-  while (lo < hi) {
-    const m = (lo + hi) >> 1;
-    if (rel < st[m]) hi = m; else lo = m + 1;
-  }
-  const idx = Math.max(0, lo - 1);
-  return [idx, rel - st[idx]];
-}
+// ── THE scheduling rule – port of ChannelManager.locate(), shared with the
+// guides and the local player in web/guide_model.js
+const locate = PyGuide.locate;
 window.pytvLocate = locate;
 
-const effRef = () => S.sched.ref + S.timeOffset;
+const effRef = () => S.sched.ref;
 const chanOf = (ch) => S.sched.channels[String(ch)];
 // channel up/down cycles through the numbered channels only; a hidden one
 // (opened by its link, /player?ch=<name>) is never in the cycle
@@ -1346,7 +1331,7 @@ function drawOverlays(t) {
   const [idx, offUs] = chan ? locate(chan, t, effRef()) : [0, 0];
   const rate = chan ? clipRate(chan, idx) : null;
   // short lines: the panel is narrow on a phone (longer ones wrap, CSS)
-  const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}  Δ${(S.timeOffset * 1000).toFixed(0)} ms`,
+  const lines = [`Channel ${chanLabel(ch)}${chanName(ch) ? ' · ' + chanName(ch) : ''}`,
                  `${active._feed ? 'wanted' : 'quality'} ${qualityText()}` +
                  (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : ''),           // the viewer's connection
@@ -1403,7 +1388,6 @@ function act(a) {
       break;
     }
     case 'toggle_overlay': S.info = !S.info; infoAt = 0; break;
-    case 'adjust_offset': S.timeOffset += a.delta || 0; S.errEma = null; infoAt = 0; break;
     case 'adjust_audio_bias':
       S.audioBias += a.delta || 0;
       stSet('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
@@ -1443,12 +1427,8 @@ const KEYS = {
   m: { type: 'mute' }, AudioVolumeMute: { type: 'mute' },
   '+': VOL_UP, '=': VOL_UP, '-': VOL_DOWN, _: VOL_DOWN,
 };
-// sync tuning: only with ?debug – on a remote, digits pick a channel
+// audio sync tuning: only with ?debug – on a remote, digits pick a channel
 const TUNE = {
-  1: { type: 'adjust_offset', delta: +0.001 },
-  2: { type: 'adjust_offset', delta: -0.001 },
-  3: { type: 'adjust_offset', delta: +0.100 },
-  4: { type: 'adjust_offset', delta: -0.100 },
   5: { type: 'adjust_audio_bias', delta: +0.001 },
   6: { type: 'adjust_audio_bias', delta: -0.001 },
 };
@@ -1589,18 +1569,26 @@ function styleBadge(el, b, label, name) {
   const text = b.text.split('{n}').join(label).split('{name}').join(name || label);
   if (el.textContent !== text) el.textContent = text;
 }
-function capFont(url) {
+// *faces*: its family's bold, italic and bold italic files ({bold: url, …}),
+// added to the same family so that bold and italic words use them, not
+// strokes and a slant the browser makes up
+const FACE_STYLE = { bold: { weight: '700' }, italic: { style: 'italic' },
+  bold_italic: { weight: '700', style: 'italic' } };
+function capFont(url, faces) {
   if (!url) return null;
-  if (!FONTS.has(url)) {
+  const add = (fam, u, desc) => new FontFace(fam, `url("${u}")`, desc || {}).load().then((f) => {
+    document.fonts.add(f);
+    gWidths.clear();                   // widths measured before it came were the fallback's
+    gKey = '';                         // and the guide drawn again in it
+  }).catch(() => {});
+  const key = url + (faces ? '|' + Object.keys(FACE_STYLE).map((k) => faces[k] || '').join('|') : '');
+  if (!FONTS.has(key)) {
     const fam = 'pytv-caption-' + FONTS.size;
-    FONTS.set(url, fam);
-    new FontFace(fam, `url("${url}")`).load().then((f) => {
-      document.fonts.add(f);
-      gWidths.clear();                 // widths measured before it came were the fallback's
-      gKey = '';                       // and the guide drawn again in it
-    }).catch(() => {});
+    FONTS.set(key, fam);
+    add(fam, url);
+    for (const k in FACE_STYLE) if (faces && faces[k]) add(fam, faces[k], FACE_STYLE[k]);
   }
-  return FONTS.get(url);
+  return FONTS.get(key);
 }
 function loadSubs(url) {
   if (!url || SUBS.has(url)) return;
@@ -1698,39 +1686,17 @@ function guideRows() {
 }
 const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hhmm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-// the videos of *chan* between wall times ws and we: [{i, s, e}]
-function guideBars(chan, ws, we, most = 300) {
-  const out = [];
-  if (!chan.total_us) return out;
-  let [i, off] = locate(chan, ws, effRef());
-  let s = ws - off / 1e6;
-  for (let n = 0; s < we && n < most; n++) {
-    const e = s + chan.durations_us[i] / 1e6;
-    out.push({ i, s, e });
-    s = e;
-    i = (i + 1) % chan.files.length;
-  }
-  return out;
-}
+// which videos fall where, the spans, the box's row, the roll, the day's
+// hours and runs: web/guide_model.js (the local player has its port)
 // how much time the guide shows: as set, or ("fit") about five videos of
-// the usual length across, so their words have room
-const NICE_MIN = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
+// the usual length across, so their words have room (PyGuide.spanOf)
 let gSpan = { sched: null, hidden: null, v: 0 };
 function guideSpan(rows) {
   const set = chanOf(S.ch).span_min;
   if (set) return set * 60;
   if (gSpan.sched === S.sched && gSpan.hidden === S.guideHidden) return gSpan.v;   // the same videos
-  gSpan = { sched: S.sched, hidden: S.guideHidden, v: guideSpanOf(rows) };
+  gSpan = { sched: S.sched, hidden: S.guideHidden, v: PyGuide.spanOf(rows) };
   return gSpan.v;
-}
-function guideSpanOf(rows) {
-  const ds = [];
-  for (const r of rows) {
-    r.chan.durations_us.forEach((d, i) => { if (r.chan.files[i] !== null && ds.length < 5000) ds.push(d / 1e6); });
-  }
-  ds.sort((a, b) => a - b);
-  const med = ds.length ? ds[ds.length >> 1] : 300;
-  return (NICE_MIN.find((m) => m * 60 >= med * 5) || 240) * 60;
 }
 // text widths, for fitting words to their bar (canvas, in the guide's font)
 const gMeasure = document.createElement('canvas').getContext('2d');
@@ -1775,31 +1741,26 @@ const GUIDE_LOOK = { title: 'Guide', size: 100, spotlight: true, font: null, bg:
 // a guide channel's look, set on #guide (its colours, its font)
 function guideLookVars() {
   const L = { ...GUIDE_LOOK, ...(chanOf(S.ch).look || {}) };
-  const ff = capFont(L.font);
+  const ff = capFont(L.font, L.faces);
   const fam = (ff ? `"${ff}", ` : '') + '"DejaVu Sans", Arial, sans-serif';
   const vars = `--g-bg:${L.bg};--g-fg:${L.fg};--g-accent:${L.accent};--g-bar:${L.bar};--g-now:${L.now_bar};--g-bt:${L.bar_text};font-family:${fam.replace(/"/g, "'")}`;
   if (gEl.dataset.vars !== vars) { gEl.style.cssText = vars; gEl.dataset.vars = vars; }
   return { L, fam };
 }
-// a small screen (a phone: a few hundred points tall) reads closer than a
-// TV: the guides' words a little bigger there, up to 30 %
-const smallBoost = (H) => Math.min(1.3, Math.max(1, 480 / H));
-// time columns: about four across what the guide shows
-const SLOTS = [60, 120, 300, 600, 900, 1200, 1800, 3600];
 // A programme guide, as on cable: the title, a box about one programme (each
 // channel in turn), a bar of times, and a grid – a row per channel, a cell
 // per video, its name over its question.  The grid starts at the current
 // time column; with more channels than fit it scrolls up slowly, round and
 // round.  Neighbours that share a line (one person, many questions, or one
 // question, many people) have it once, across them all.
-let gScroll = null, gMinFs = 8;                                  // {el, rowsH, speed}: the rolling grid
+let gScroll = null, gMinFs = 8;                                  // {el, rowH, n}: the rolling grid
 let gKey = '', gSched = null, gHid = null;                       // what the guide shows now (drawGuide)
 function drawGuide(t, show) {
   if (show && chanOf(S.ch).day) return drawToday(t);
   gEl.classList.toggle('on', show);
   if (!show && gEl.dataset.mode) { gEl.dataset.mode = ''; gKey = ''; }   // tuned away: drawn afresh on return
   if (show && gScroll && gScroll.el.isConnected) {   // the roll moves every frame
-    rollTo(gScroll.el, -((t * gScroll.speed) % gScroll.rowsH));
+    rollTo(gScroll.el, -PyGuide.rollY(t, gScroll.rowH, gScroll.n));
   }
   if (!show || t - gLast < 0.5) return;
   gLast = t;
@@ -1807,96 +1768,61 @@ function drawGuide(t, show) {
   const { L, fam } = guideLookVars();
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
-  const k = L.size / 100 * smallBoost(H);
-  const pad = H * 0.025;
+  const k = PyGuide.scale(L.size, H);
   gMinFs = Math.max(H < 480 ? 9 : 7, H * 0.02);
   // the times: columns of a round length, from the one we are in
-  let span = guideSpan(rows);
-  const slot = SLOTS.reduce((best, x) => Math.abs(span / x - 4) < Math.abs(span / best - 4) ? x : best, SLOTS[0]);
-  const cols = Math.max(2, Math.round(span / slot));
-  span = cols * slot;
-  const ws = Math.floor(t / slot) * slot, we = ws + span;
+  const { slot, span, ws, we } = PyGuide.columns(guideSpan(rows), t);
   // drawn again only when what it shows changes – the time columns, the
   // row in the box, the size, the look or the channels – and every 5 s
   // (the line for now, minutes left): not twice a second
-  const pick0 = rows.length ? Math.floor(t / 8) % rows.length : -1;
+  const pick0 = PyGuide.pick(t, rows.length);
   const key = [ws, span, pick0, W, H, gEl.dataset.vars, rows.length, S.ch, Math.floor(t / 5)].join('|');
   if (key === gKey && gSched === S.sched && gHid === S.guideHidden) return;
   gKey = key; gSched = S.sched; gHid = S.guideHidden;
   // heights: title, the box, the times, the grid
   const bp = (chanOf(S.ch).badge || {}).pos || 'tr';
   const room = bp[0] === 't' ? W * (bp === 'tc' ? 0.56 : 0.78) : W;
-  const headMax = H * 0.07 * k;
+  // (too many rows: the grid rolls; few: what they leave goes to the box)
+  const { pad, headMax, headH, timeH, infoH, gridH, rowH, roll, fs } = PyGuide.guideLayout(H, k, rows.length, L.spotlight);
   const titleFs = Math.min(headMax, (room - pad * 2) / (textW(L.title, fam, 100, true) || 1) * 100 * 0.97);
-  const headH = headMax * 1.4, timeH = H * 0.06;
-  let infoH = L.spotlight && rows.length ? H * 0.27 : 0;
-  let gridH = H - pad - headH - infoH - timeH;
-  let rowH = Math.min(H * 0.2, Math.max(H * 0.1, gridH / Math.max(1, rows.length)));
-  const roll = rows.length * rowH > gridH + 1;       // too many: the grid rolls
-  if (!roll) {                                       // few: what the rows leave goes to the box
-    rowH = Math.min(H * 0.2, gridH / Math.max(1, rows.length));
-    const spare = gridH - rows.length * rowH;
-    if (infoH) { const more = Math.min(spare, H * 0.4 - infoH); infoH += more; gridH -= more; }
-  }
-  const fs = Math.min(rowH * 0.3 * k, rowH * 0.4);
   // the channel column: as wide as its longest number or name needs
   const colPx = Math.min(W * 0.26, Math.max(W * 0.1,
     Math.max(...rows.map((r) => Math.max(textW(r.num, fam, fs * 1.2), textW(r.name, fam, fs * 0.85))), textW(hhmm(t), fam, timeH * 0.55)) + fs * 1.2));
   const trackPx = W - colPx - pad * 2;
   const px = (x) => (x - ws) / span * trackPx;
   const pos = (l, w) => `left:${((l - ws) / span * 100).toFixed(3)}%;width:${(w / span * 100).toFixed(3)}%`;
-  const words = (chan, i) => ((chan.listing && chan.listing[i]) || (chan.names && chan.names[i]) || '').split('\n').filter(Boolean);
-  const pick = rows.length ? Math.floor(t / 8) % rows.length : -1;   // the row in the box
+  const words = (chan, i) => PyGuide.words(chan, i, false);
+  const pick = pick0;                                               // the row in the box
   // the times along the top
   let times = '';
   for (let x = ws; x < we - 1; x += slot) times += `<span style="${pos(x, slot)}">${hhmm(x)}</span>`;
   // a row's cells
   const rowHtml = (r, ri) => {
-    const bars = guideBars(r.chan, ws, we).map((b) => ({ ...b, gap: r.chan.files[b.i] === null, w: words(r.chan, b.i) }));
-    const real = bars.filter((b) => !b.gap && b.w.length > 1);
-    let shared = -1;
-    const same = [0, 1].map((n) => real.reduce((c, b, j) => c + (j && b.w[n] === real[j - 1].w[n] ? 1 : 0), 0));
-    if (Math.max(...same) > 0) shared = same[1] > same[0] ? 1 : 0;
+    const { shared, tops, cells: rc } = PyGuide.rowCells(r.chan, ws, we, t, effRef());
     let cs = [];
-    const mark = (s, e, text) => (s < ws ? '◂\u00a0' : '') + text + (e > we ? '\u00a0▸' : '');   // the arrows kept with their words
     const innerH = rowH - 4;
     if (shared >= 0) {
-      const own = 1 - shared, topH = innerH * 0.42, lowH = innerH * 0.58;
-      for (let j = 0; j < real.length;) {
-        let n = j + 1;
-        while (n < real.length && real[n].w[shared] === real[j].w[shared]) n++;
-        const l = Math.max(real[j].s, ws), e = Math.min(real[n - 1].e, we);
-        if (e > l) {
-          const text = mark(real[j].s, real[n - 1].e, real[j].w[shared]);
-          const now = real[j].s <= t && t < real[n - 1].e;
-          cs.push({ text, fit: fitText(text, fam, (px(e) - px(l) - fs * 1.1) * 0.96, topH, fs, true, true), cls: 'gtop' + (now ? ' now' : ''), style: pos(l, e - l), fw: (px(e) - px(l) - fs * 1.1) * 0.96 });
-        }
-        j = n;
+      const topH = innerH * 0.42, lowH = innerH * 0.58;
+      for (const c of tops) {
+        const fw = (px(c.e) - px(c.l) - fs * 1.1) * 0.96;
+        cs.push({ text: c.text, fit: fitText(c.text, fam, fw, topH, fs, true, true), cls: 'gtop' + (c.now ? ' now' : ''), style: pos(c.l, c.e - c.l), fw });
       }
-      for (const b of bars) {
-        const l = Math.max(b.s, ws), w = Math.min(b.e, we) - l;
-        if (w <= 0 || b.gap) continue;
-        const full = b.w.length < 2, text = full ? mark(b.s, b.e, b.w.join('')) : b.w[own];
-        const now = b.s <= t && t < b.e;
-        cs.push({ text, fit: fitText(text, fam, (w / span * trackPx - fs * 1.1) * 0.96, full ? innerH : lowH, fs),
-          cls: (full ? 'gfull' : 'glow') + (now ? ' now' : '') + (now && ri === pick ? ' sel' : ''), style: pos(l, w) });
+      for (const c of rc) {
+        cs.push({ text: c.text, fit: fitText(c.text, fam, (c.w / span * trackPx - fs * 1.1) * 0.96, c.full ? innerH : lowH, fs),
+          cls: (c.full ? 'gfull' : 'glow') + (c.now ? ' now' : '') + (c.now && ri === pick ? ' sel' : ''), style: pos(c.l, c.w) });
       }
     } else {
-      for (const b of bars) {
-        const l = Math.max(b.s, ws), w = Math.min(b.e, we) - l;
-        if (w <= 0 || b.gap) continue;
-        const wPx = (w / span * trackPx - fs * 1.1) * 0.96, now = b.s <= t && t < b.e;
-        const cls = 'gfull' + (now ? ' now' : '') + (now && ri === pick ? ' sel' : '');
-        if (b.w.length > 1) {                          // name over question, each fitted
-          const n0 = mark(b.s, b.e, b.w[0]);
+      for (const c of rc) {
+        const wPx = (c.w / span * trackPx - fs * 1.1) * 0.96;
+        const cls = 'gfull' + (c.now ? ' now' : '') + (c.now && ri === pick ? ' sel' : '');
+        if (c.name !== undefined) {                    // name over question, each fitted
           // the name first: one line, or two if it must; the question in what is left
-          const f0 = fitText(n0, fam, wPx, innerH * 0.55, fs, false, true);
-          const f1 = f0 && fitText(b.w[1], fam, wPx, innerH - f0.fs * (f0.lines * 1.1 + 0.15), fs * 0.85);
-          cs.push({ html: !f0 ? '' : `<span class="gt${f0.two ? ' two' : ''}" style="font-size:${f0.fs.toFixed(1)}px${clampCss(f0)}">${esc(n0)}</span>` +
-            (f1 ? `<span class="gs${f1.two ? ' two' : ''}" style="font-size:${f1.fs.toFixed(1)}px${clampCss(f1)}">${esc(b.w[1])}</span>` : ''), cls, style: pos(l, w) });
+          const f0 = fitText(c.name, fam, wPx, innerH * 0.55, fs, false, true);
+          const f1 = f0 && fitText(c.sub, fam, wPx, innerH - f0.fs * (f0.lines * 1.1 + 0.15), fs * 0.85);
+          cs.push({ html: !f0 ? '' : `<span class="gt${f0.two ? ' two' : ''}" style="font-size:${f0.fs.toFixed(1)}px${clampCss(f0)}">${esc(c.name)}</span>` +
+            (f1 ? `<span class="gs${f1.two ? ' two' : ''}" style="font-size:${f1.fs.toFixed(1)}px${clampCss(f1)}">${esc(c.sub)}</span>` : ''), cls, style: pos(c.l, c.w) });
         } else {
-          const text = mark(b.s, b.e, b.w.join(''));
-          cs.push({ text, fit: fitText(text, fam, wPx, innerH, fs), cls, style: pos(l, w) });
+          cs.push({ text: c.text, fit: fitText(c.text, fam, wPx, innerH, fs), cls, style: pos(c.l, c.w) });
         }
       }
     }
@@ -1929,8 +1855,7 @@ function drawGuide(t, show) {
     const r = rows[pick];
     // a whole round of the channel at most: short clips or a run of gaps
     // never hide what comes next
-    const bs = guideBars(r.chan, t, t + 6 * 3600, r.chan.files.length + 1).filter((b) => r.chan.files[b.i] !== null);
-    const now = bs[0] && bs[0].s <= t ? bs[0] : null, next = bs.find((b) => b.s > t);
+    const { now, next } = PyGuide.nowNext(r.chan, t, effRef());
     const big = Math.min(infoH * 0.2, H * 0.06 * k), mid = big * 0.75;
     const leftW = Math.max(colPx, W * 0.22);
     const room2 = (W - pad * 2 - leftW - big) * 0.96;
@@ -1953,8 +1878,8 @@ function drawGuide(t, show) {
     `<div class="gtrack">${times}</div></div>` +
     `<div class="gbody" style="height:${gridH.toFixed(1)}px"><div class="groll">${body}</div></div>`;
   const rollEl = gEl.querySelector('.groll');
-  gScroll = roll ? { el: rollEl, rowsH: rows.length * rowH, speed: rowH / 3 } : null;   // a row every 3 s
-  if (gScroll) rollEl.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
+  gScroll = roll ? { el: rollEl, rowH, n: rows.length } : null;   // a row every 3 s
+  if (gScroll) rollEl.style.transform = `translateY(${-PyGuide.rollY(t, rowH, rows.length)}px)`;
 }
 
 // ── the Today channel: the whole day's schedule ──────────────────────────
@@ -1966,13 +1891,12 @@ function drawGuide(t, show) {
 // than the screen rolls up, round and round, the same on every screen, and
 // with more channels than fit the columns turn over every 20 s.
 let dScroll = null, dKey = '', dSched = null, dHidden = null;
-const DAY_PAGE_S = 20;
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 // the roll starts where this screen tuned in: at what is on now, still for
 // a moment, then on through the day and round again
 let dEnter = { ch: null, t: 0, top: null, ds: 0 };
-const dRollAt = (t) => ((dEnter.top || 0) + Math.max(0, t - dEnter.t - 4) * dScroll.speed) % dScroll.h;
+const dRollAt = (t) => PyGuide.dayRollAt(t, dEnter.t, dEnter.top, dScroll.entH, dScroll.h);
 // only the hours in sight (and a screenful past them) are in the page, not
 // the whole day twice: the window is drawn afresh as the roll nears its end
 // a roll moved by whole (CSS) pixels, written only when that changes: at
@@ -2002,32 +1926,9 @@ function dRoll(t) {
   }
   rollTo(d.el, -off);
 }
-// a channel's day as runs, not a line per video: the videos in a row that
-// share a line (one person, many questions, or one question, many people)
-// are one entry, that line alone (the questions or people under it would
-// be the same list again and again); a channel with no shared line keeps
-// an entry per video, its two lines
-function dayRuns(chan, bars, words) {
-  const ws = bars.map((b) => words(chan, b.i));
-  const same = [0, 1].map((n) => ws.reduce((c, w, j) => c + (j && w.length > 1 && w[n] === ws[j - 1][n] ? 1 : 0), 0));
-  const shared = Math.max(...same) > 0 ? (same[1] > same[0] ? 1 : 0) : -1;
-  const out = [];
-  for (let j = 0; j < bars.length;) {
-    const w = ws[j];
-    let n = j + 1;
-    if (shared >= 0 && w.length > 1) while (n < bars.length && ws[n].length > 1 && ws[n][shared] === w[shared]) n++;
-    if (n - j === 1) out.push({ s: bars[j].s, e: bars[j].e, top: w[0] || '', sub: w.slice(1).join(' – ') });
-    else {
-      out.push({ s: bars[j].s, e: bars[n - 1].e, top: w[shared], sub: '' });
-    }
-    j = n;
-  }
-  return out;
-}
 let dLast = 0;
 function drawToday(t) {
-  const d0 = new Date(t * 1000); d0.setHours(0, 0, 0, 0);
-  const ds = d0.getTime() / 1000, de = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime() / 1000;
+  const { ds, de } = PyGuide.dayBounds(t);
   // tuned in, or a new day: the roll starts again from what is on now
   if (gEl.dataset.mode !== 'day' || dEnter.ch !== S.ch || dEnter.ds !== ds) dEnter = { ch: S.ch, t, top: null, ds };
   gEl.classList.add('on');
@@ -2039,59 +1940,26 @@ function drawToday(t) {
   const { L, fam } = guideLookVars();
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
-  const k = L.size / 100 * smallBoost(H);
-  const pad = H * 0.025;
+  const k = PyGuide.scale(L.size, H);
   // which channels are across: as many as have room, page by page
   // (a column wide enough for a time and a name: two on a phone, not three cut short)
-  const fs = H * 0.03 * k, entH = fs * 2.45, entH1 = fs * 1.75, hourPad = fs * 0.3;
-  const per = Math.max(1, Math.min(rows.length, Math.floor((W - pad * 2) * 0.86 / Math.max(H * 0.36, fs * 13))));
+  const per = PyGuide.dayPer(W, H, k, rows.length);
   const pages = Math.max(1, Math.ceil(rows.length / per));
-  const page = Math.floor(t / DAY_PAGE_S) % pages;
+  const page = PyGuide.dayPage(t, pages);
   // drawn again each half minute, a new page, a new size or look; the roll moves every frame
   const key = [Math.floor(t / 30), ds, page, W, H, gEl.dataset.vars, rows.length, S.ch].join('|');
   if (key === dKey && dSched === S.sched && dHidden === S.guideHidden && gEl.dataset.mode === 'day') return;
   dKey = key; dSched = S.sched; dHidden = S.guideHidden; gEl.dataset.mode = 'day';
-  const words = (chan, i) => ((chan.day_listing && chan.day_listing[i]) || (chan.listing && chan.listing[i]) ||
-    (chan.names && chan.names[i]) || '').split('\n').filter(Boolean);
-  // each hour: its start and end, the videos of each channel that start in it
-  const hours = [];
-  for (let h = ds; h < de - 1;) {
-    const n = new Date(h * 1000); n.setHours(n.getHours() + 1, 0, 0, 0);
-    hours.push({ s: h, e: Math.min(de, n.getTime() / 1000), per: [] });
-    h = n.getTime() / 1000;
-  }
-  rows.forEach((r, ri) => {
-    const bars = dayRuns(r.chan, guideBars(r.chan, ds, de, 6000).filter((b) => r.chan.files[b.i] !== null), words);
-    let j = 0;
-    for (const hr of hours) {
-      const mine = [];
-      while (j < bars.length && bars[j].e <= hr.s) j++;
-      for (let q = j; q < bars.length && bars[q].s < hr.e; q++) if (bars[q].s >= hr.s) mine.push(bars[q]);
-      // the one still on from before: only at midnight, or where nothing
-      // starts in the hour – else it is just above, said once
-      if (j < bars.length && bars[j].s < hr.s && (hr.s === ds || !mine.length)) mine.unshift(bars[j]);
-      hr.per[ri] = mine;
-    }
-  });
-  // every hour as tall as its busiest channel (all of them, so pages keep the roll)
-  // an entry two lines tall, one with nothing under its line one
-  const hOf = (b) => b.sub ? entH : entH1;
-  let total = 0, nowTop = null;
-  for (const hr of hours) {
-    hr.h = Math.max(entH1, ...hr.per.map((x) => x.reduce((a, b) => a + hOf(b), 0))) + hourPad;
-    // the roll starts at the highest entry on now (it may have started an hour or two up)
-    for (const x of hr.per) {
-      let y = total;
-      for (const b of x) {
-        if (b.s <= t && t < b.e && (nowTop === null || y < nowTop)) nowTop = y;
-        y += hOf(b);
-      }
-    }
-    total += hr.h;
-  }
-  nowTop = nowTop || 0;
-  const headH = H * 0.1 * Math.min(k, 1.4), colH = H * 0.075 * Math.min(k, 1.4);
-  const bodyH = H - pad - headH - colH;
+  // each hour: its start and end, the runs of each channel that start in
+  // it, and the one still on from before (PyGuide.dayTable)
+  const hours = PyGuide.dayHours(ds, de);
+  PyGuide.dayTable(rows, hours, ds, de, effRef()).forEach((per, hi) => { hours[hi].per = per; });
+  // every hour as tall as its busiest channel; an entry two lines tall,
+  // one with nothing under its line one; where the roll starts (PyGuide.dayLayout)
+  const DL = PyGuide.dayLayout(H, k, hours, t);
+  const { pad, fs, entH, nowTop, headH, colH, bodyH } = DL;
+  const hOf = (b) => b.sub ? DL.entH : DL.entH1;
+  hours.forEach((hr, i) => { hr.h = DL.hh[i]; });
   const timeW = textW('00:00', fam, fs * 1.15, true) + fs * 1.4;
   const shown = rows.slice(page * per, page * per + per).map((r) => ({ r, ri: rows.indexOf(r) }));
   // a run: its start (◂: still on from the hour before), its line, what it covers
@@ -2108,7 +1976,7 @@ function drawToday(t) {
       `<div class="dhour" style="flex-basis:${timeW.toFixed(1)}px">${hhmm(hr.s)}</div>` +
       shown.map(({ ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(b, hr)).join('')}</div>`).join('') + '</div>';
   });
-  const roll = total > bodyH + 1;
+  const roll = DL.roll;
   const body = roll ? '' : html.join('');
   const dt = new Date(t * 1000);
   const date = `${DAYS[dt.getDay()]} ${dt.getDate()} ${MONTHS[dt.getMonth()]}`;
@@ -2126,10 +1994,8 @@ function drawToday(t) {
     `</div><div class="gbody" style="height:${bodyH.toFixed(1)}px"><div class="groll" style="font-size:${fs.toFixed(1)}px">${body}</div></div>`;
   const rollEl = gEl.querySelector('.groll');
   if (dEnter.top === null) dEnter.top = nowTop;
-  const tops = [], hs = hours.map((hr) => +hr.h.toFixed(1));
-  hs.reduce((y, h) => (tops.push(y), y + h), 0);
-  dScroll = roll ? { el: rollEl, h: hs.reduce((a, b) => a + b, 0), speed: entH / 2.5,   // a video every 2.5 s
-    view: bodyH, tops, hs, html, win: null } : null;
+  dScroll = roll ? { el: rollEl, h: DL.h, entH,   // a video every 2.5 s
+    view: bodyH, tops: DL.tops, hs: DL.hs, html, win: null } : null;
   if (dScroll) dRoll(t);
   if (!rows.length) gEl.querySelector('.gbody').innerHTML = '<div class="dnone">No channels yet.</div>';
 }

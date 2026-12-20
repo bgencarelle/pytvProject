@@ -58,12 +58,12 @@ def draw_badge(display, ch_num: int, ch_mgr) -> int:
     """The channel badge – words, font, colours and place from the
     channel's settings (the browser player draws the same)."""
     sw, sh = display.size
-    chan = ch_mgr.channels.get(ch_num)
+    chan, name = _badge_chan(ch_mgr, ch_num)
     b = chan.badge if chan else BADGE_DEFAULT
     if not b.get("show", True):                 # the channel has no badge
         return 0
     font_fp = chan.badge_font if chan else None
-    text = badge_text(b, f"{ch_num:02d}", chan.name if chan else None)
+    text = badge_text(b, f"{ch_num:02d}", name)
     px = max(8, int(sh * b["size"] / 100))
     bg = (*_rgb(b["box_color"]), int(round(b["box_alpha"] * 255))) if b["box"] else (0, 0, 0, 0)
     key = ("badge", text, font_fp, px, b["color"], bg)
@@ -81,8 +81,21 @@ def draw_badge(display, ch_num: int, ch_mgr) -> int:
     return h if pos == "tr" else 0              # room it takes top right
 
 
-def badge_always(ch_mgr, ch_num: int) -> bool:
+def _badge_chan(ch_mgr, ch_num: int):
+    """(the channel whose badge it wears, the name in it): a guide channel
+    wears the first channel's, with its own name – as in the browser."""
     chan = ch_mgr.channels.get(ch_num)
+    if chan:
+        return chan, chan.name
+    kind = ch_mgr.guide_numbers().get(ch_num)
+    if kind and ch_mgr.channels:
+        g = ch_mgr.today if kind == "today" else ch_mgr.guide
+        return ch_mgr.channels[ch_mgr.min_ch], g["name"]
+    return None, None
+
+
+def badge_always(ch_mgr, ch_num: int) -> bool:
+    chan, _ = _badge_chan(ch_mgr, ch_num)
     return bool(chan and chan.badge.get("always") and chan.badge.get("show", True))
 
 
@@ -193,7 +206,6 @@ def draw_overlay(
     ref_time: float,
     static_elapsed: float,
     transitioning: bool,
-    offset: float,
     run_ms: int = 0,
 ) -> None:
     sw, sh = display.size
@@ -209,16 +221,11 @@ def draw_overlay(
         return
 
     now = time.time()
-    # fold the dynamic offset into the reference
-    effective_ref = ref_time + offset
+    effective_ref = ref_time
 
     # ── wall clock ───────────────────────────────────────────────────────
     run_m, run_s = divmod(run_ms // 1000, 60)
-    off_ms       = offset * 1000.0
-    clock_txt    = (
-        f"{time.strftime('%H:%M:%S')}  +{run_m:02d}:{run_s:02d}  "
-        f"Δ{off_ms:+.0f} ms"
-    )
+    clock_txt    = f"{time.strftime('%H:%M:%S')}  +{run_m:02d}:{run_s:02d}"
     _, clock_h = _boxed(display, clock_txt, FS, small_pt, YEL, 10, 10)
 
     # ── CPU load ─────────────────────────────────────────────────────────
@@ -238,7 +245,6 @@ def draw_overlay(
 
         lines.append(f"Total len  {_fmt_hms(total_dur)}  timeline {timeline_id(chan)}")
 
-        # use the shifted ref for computing playback offset
         off = ch_mgr.offset(ch_num, now, effective_ref)
         pin = off % total_dur
         lines.append(f"Position      {_fmt_hms(pin)}")
@@ -266,6 +272,12 @@ def draw_overlay(
                 continue
             until = start - pin if start >= pin else total_dur - pin + start
             lines.append(f"{os.path.basename(os.path.realpath(fp))}  in {_fmt_hms(until)}")
+    elif ch_mgr.guide_numbers().get(ch_num):
+        kind = ch_mgr.guide_numbers()[ch_num]
+        g = ch_mgr.today if kind == "today" else ch_mgr.guide
+        lines.append(f"{'TODAY' if kind == 'today' else 'GUIDE'}  {g['name']}  ·  {len(ch_mgr.channels)} channels")
+        lines.append("the whole day, page by page" if kind == "today" else
+                     f"shows {g['span']} min" if g["span"] else "shows: fit to the videos")
     else:
         lines.append("No videos – static loop")
 
@@ -285,7 +297,6 @@ def draw_overlay(
     if transitioning:
         ttxt = f"{static_elapsed:04.1f}s"
     else:
-        # recompute off here to pick up the latest offset immediately
         off = ch_mgr.offset(ch_num, now, effective_ref)
         ttxt = _fmt_hmsf(off, config.FPS)
     _boxed(display, ttxt, FS, small_pt, WHITE, sw - 10, sh - 10, "br")

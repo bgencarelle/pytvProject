@@ -9,7 +9,7 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 
 * **Universal timeline** — anchored to `REFERENCE_START_TIME`, the “birth” of the system.  
 * **Scheduler (`channel_manager.py`)** — pure function  
-  `f(current_wall_time, REFERENCE_START_TIME, user_time_offset) → (file_path, file_offset)`
+  `f(current_wall_time, REFERENCE_START_TIME) → (file_path, file_offset)`
 * **Enforcer (`app.py`)** — main loop that compares the *correct* state to the current player state each frame.  
 * **“Dumb” player (`video_player.py`)** — obeys whatever the Enforcer tells it; its PTS clock is irrelevant.  
 * **Synchronized UI (`overlays.py`)** — queries the Scheduler so overlays always show the mathematically correct time.
@@ -35,9 +35,9 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
   channel names and badges, the screen shape, the channel-change look, fonts –
   on demand or always on next to the player.  
 * **Captions** – `.srt` files shown in both players, font chosen per channel.  
+* **Guide channels** – a programme guide (coming up) and a 24-hour overview, the same in both players (`guide_model.js` / `guide_model.py`, checked against each other).  
 * **Web-based remote control** – `main.py` runs a `web_remote` server.  
 * **Remotes** – TV remotes, HDMI-CEC and IR receivers (`utilities/remote_bridge.py`), channel numbers, swipe on phones.  
-* **Dynamic time-shifting** – `adjust_offset` skews the whole timeline (not just a seek).  
 * **Extensible events** – central `EventManager.post()` API for new inputs.
 
 ---
@@ -418,6 +418,11 @@ rules** as the local player, so instances stay in sync with each other:
 * each browser measures its clock offset to the server (`/api/time`);
 * `web/player.js` computes positions with a line-for-line port of
   `ChannelManager.locate()` (checked by `utilities/test_schedule_conformance.py`);
+* the guide channels (Guide, Today) are worked out by `web/guide_model.js`,
+  which both players use – the browser as is, the local player through its
+  line-for-line port `guide_model.py` (checked by
+  `utilities/test_guide_conformance.py`): which videos fall where, the
+  spans, the row in the box, the pages, the heights and the roll;
 * every displayed frame is checked against the frame the schedule says is
   due; small errors are trimmed with playback rate, large ones re-seek.
   The local player is locked to the wall clock the same way.
@@ -442,67 +447,8 @@ iPhone in low power mode), the start screen asks for one tap.  That start
 screen – the page's only "landing page" – is the `#start` block in
 `web/player.html` (text) and `#start` in `web/player.css` (look).
 
-**Guide channel** (setup page, *Look & fonts*, saved in `movies/pytv.json`
-as `guide`): a channel of its own that shows what is on and coming up.
-It is laid out like a cable programme guide: the words at the top, a
-"now on" box, a bar of times (the clock, then columns of a round length –
-5, 10, 15 minutes … – starting at the one we are in), and a grid with a
-row per public channel and a cell per video, as long as it plays, the one
-on now highlighted and a line at the present moment.  A cell that started
-before the grid has ◂, one that runs past its end ▸.  Its words come from
-the video's file name (*Words for each video*, the same `{person}`,
-`{phrase}`, `{marker}`, `{who}` as a title's second line, from *Names and
-phrases*; the **Put in** buttons add them where the cursor is, and an
-example shows what the first videos would say; a video with none of them
-shows its file name).
-
-- **The grid**: each cell has its first line (the name) in bold over its
-  second (the question); words get as big as their cell allows, on up to
-  three lines, and are cut short (…) only below a size that can be read.
-  Rows share the screen; when they don't all fit, the grid rolls up
-  slowly, round and round, the same on every screen.
-- **Said once**: when videos next to each other share a line (one person
-  asked many questions, or one question put to many people), that line
-  runs once across them all, over each video's own line.
-- **Now on**: a box above the grid takes each channel in turn (every 8 s,
-  its row outlined) – its name and question in full, on now (with the
-  minutes left) and next.  With few channels it gets the room the rows
-  don't need.
-- **Its look**: the words at the top (empty: its name), a font from
-  *Fonts*, a size (every word scales with the screen) and six colours,
-  with ready-made ones (Night blue, Yellow on black, …), shown in a small
-  picture as you change them.
-- **Hidden channels a viewer has opened** (`?ch=<name>`, remembered in
-  that browser) get a row of their own, in italics, for that viewer only.
-- **How much time it shows**: *fit the videos* (the default: about five
-  videos of the usual length across, so the words fit) or 5 minutes to
-  4 hours; cells too thin for words are left plain.
-- **Its number**: as set, or after the last channel (0, or when a channel
-  has that number).  It is silent, has the first channel's badge, and is
-  in channel up/down like any other.  Browser player only: the local
-  player doesn't show it and ignores a remote asking for it.
-
-**Today channel** (setup page, *Look & fonts*, under the guide; saved in
-`movies/pytv.json` as `today`): a second guide channel, for the whole day
-where the guide is for what is coming up soon.  It shows today, midnight
-to midnight on the viewer's clock: the date and the clock at the top, a
-column per channel (the guide's channels, hidden ones the viewer opened
-too) and a row per hour, listing what starts in that hour, its time in
-the accent colour.  Videos in a row that share a line (one person, many
-questions, or one question, many people) are one entry, that line alone;
-a channel whose videos share none has an entry per video, its first line
-in bold and its second under it.  One still playing from before (◂) is
-listed again only at midnight and in an hour where nothing else starts
-on that channel.
-Hours already gone are dimmed, the hour we are in is outlined and the
-video on now is lit.  A day taller than the screen rolls up slowly: it
-starts at what is on now, waits a moment, then goes on through the day
-and round again; with more channels than fit across (about four on a wide
-screen), the columns turn over every 20 seconds (1/2, 2/2 by the date).
-It has its own number (0: after the last channel and the guide), name,
-words for each video, font, size and colours, as the guide.  Only the
-display: the schedule, and what each channel plays when, is the same.
-Browser player only.
+**Guide and Today channels**: see *Guide channels* below – both players
+show them.
 
 **Start screen** (setup page, *Look & fonts*, under the Today channel;
 saved in `movies/pytv.json` as `start`): what a viewer sees when the
@@ -1000,6 +946,156 @@ not divide an hour – e.g. an 86 s playlist by 2 s between UTC and UTC−7).
 
 ---
 
+## Guide channels (both players)
+
+Two channels show the schedule instead of a video: the **Guide** (what is
+on and coming up, as a cable programme guide) and **Today** (the whole
+day, hour by hour).  Both players show them, the same at the same moment:
+the same rows, cells, words, sizes, pages and roll.  Change one on the
+setup page and both players follow; change how one is worked out in the
+code and a test fails until the other player does the same (see *Keeping
+the two the same*).
+
+**Guide channel** (setup page, *Look & fonts*, saved in `movies/pytv.json`
+as `guide`): a channel of its own that shows what is on and coming up.
+It is laid out like a cable programme guide: the words at the top, a
+"now on" box, a bar of times (the clock, then columns of a round length –
+5, 10, 15 minutes … – starting at the one we are in), and a grid with a
+row per public channel and a cell per video, as long as it plays, the one
+on now highlighted and a line at the present moment.  A cell that started
+before the grid has ◂, one that runs past its end ▸.  Its words come from
+the video's file name (*Words for each video*, the same `{person}`,
+`{phrase}`, `{marker}`, `{who}` as a title's second line, from *Names and
+phrases*; the **Put in** buttons add them where the cursor is, and an
+example shows what the first videos would say; a video with none of them
+shows its file name).
+
+- **The grid**: each cell has its first line (the name) in bold over its
+  second (the question); words get as big as their cell allows, on up to
+  three lines, and are cut short (…) only below a size that can be read.
+  Rows share the screen; when they don't all fit, the grid rolls up
+  slowly, round and round, the same on every screen.
+- **Said once**: when videos next to each other share a line (one person
+  asked many questions, or one question put to many people), that line
+  runs once across them all, over each video's own line.
+- **Now on**: a box above the grid takes each channel in turn (every 8 s,
+  its row outlined) – its name and question in full, on now (with the
+  minutes left) and next.  With few channels it gets the room the rows
+  don't need.
+- **Its look**: the words at the top (empty: its name), a font from
+  *Fonts*, a size (every word scales with the screen) and six colours,
+  with ready-made ones (Night blue, Yellow on black, …), shown in a small
+  picture as you change them.  Bold and italic words use the font's own Bold and Italic files (see
+  *Fonts* below).
+- **Hidden channels a viewer has opened** (`?ch=<name>`, remembered in
+  that browser) get a row of their own, in italics, for that viewer only.
+  (The local player: see below.)
+- **How much time it shows**: *fit the videos* (the default: about five
+  videos of the usual length across, so the words fit) or 5 minutes to
+  4 hours; cells too thin for words are left plain.
+- **Its number**: as set, or after the last channel (0, or when a channel
+  has that number).  It is silent, has the first channel's badge, and is
+  in channel up/down like any other – in both players, and from either
+  remote.
+
+**Today channel** (setup page, *Look & fonts*, under the guide; saved in
+`movies/pytv.json` as `today`): a second guide channel, for the whole day
+where the guide is for what is coming up soon.  It shows today, midnight
+to midnight on the viewer's clock: the date and the clock at the top, a
+column per channel (the guide's channels, hidden ones the viewer opened
+too) and a row per hour, listing what starts in that hour, its time in
+the accent colour.  Videos in a row that share a line (one person, many
+questions, or one question, many people) are one entry, that line alone;
+a channel whose videos share none has an entry per video, its first line
+in bold and its second under it.  One still playing from before (◂) is
+listed again only at midnight and in an hour where nothing else starts
+on that channel.
+Hours already gone are dimmed, the hour we are in is outlined and the
+video on now is lit.  A day taller than the screen rolls up slowly: it
+starts at what is on now, waits a moment, then goes on through the day
+and round again; with more channels than fit across (about four on a wide
+screen), the columns turn over every 20 seconds (1/2, 2/2 by the date).
+It has its own number (0: after the last channel and the guide), name,
+words for each video, font, size and colours, as the guide.  Only the
+display: the schedule, and what each channel plays when, is the same.
+Both players show it.
+
+### In the local player
+
+Tune to a guide channel's number, or reach it with channel up/down (the
+arrow keys, the web remote, `/action?cmd=ch&n=23`), as in the browser.
+Static plays on the way in and out as for any channel; the video stops
+and the guide is silent.  It wears the first channel's badge, and the
+`i` overlay says GUIDE or TODAY, how many channels it lists and how much
+time it shows.  Captions and titles are off on it.
+
+- **Hidden channels**: a browser lists the hidden channels its viewer has
+  opened.  The local player can't know those, so it lists the ones named
+  in `config.py`:
+
+  ```python
+  GUIDE_HIDDEN = ["EMC"]          # hidden channels the local guide lists too
+  ```
+
+- **How it is drawn** (`local_guide.py`): with Pillow, in parts – the
+  title, the box, the bar of times, each row of the Guide, each hour of
+  Today.  A part is drawn again only when what it shows changes (the box
+  every 8 s, a row when a video ends), on a thread of its own, the old
+  one staying up meanwhile; each frame only moves the parts (the roll)
+  and the line at the present moment.  The guide is drawn while the
+  static plays, so it is ready when the static ends.  On this machine a
+  frame takes under 1 ms; how smooth it is on a Raspberry Pi can only be
+  told on the Pi.
+- **A Save on the setup page** reaches it as it reaches the channels: the
+  rows, words and look are read again.
+
+### Fonts
+
+The guide's font is the one chosen on the setup page, from `movies/fonts`
+(DejaVu Sans when none is).  Its bold and italic words use the font's own
+**Bold**, **Italic** and **Bold Italic** files when the folder has them:
+they are found by the family name written inside the files, not by their
+file names, so
+
+```
+movies/fonts/CenturySchoolbookRegular.ttf     ← chosen
+movies/fonts/CenturySchoolbookBold.ttf        ← its bold
+movies/fonts/CenturySchoolbookItalic.ttf      ← its italics
+movies/fonts/CenturySchoolbookBoldItalic.ttf  ← both
+```
+
+all count as "Century Schoolbook".  A style the folder hasn't is made up,
+as browsers do it (thicker strokes, a slant), in both players.  A letter
+the font has no shape for (the ◂ ▸ marks, in some fonts) comes from
+DejaVu Sans, as in the browser.
+
+Words are measured the way Chrome measures them (whole-pixel, hinted
+letter widths – Pillow's *basic* layout), so a name fits, wraps or ends
+in "…" at the same place in both players.
+
+### Keeping the two the same
+
+What the guides show is worked out in one place, `web/guide_model.js`:
+which videos fall in which cell, the lines videos share, the time
+columns, the channel in the box, the sizes of every part, the pages and
+the roll, Today's hours and entries.  The browser uses it as it is;
+`guide_model.py` is a line-for-line port of it, with the same names
+(`snake_case`), which the local player uses.  Only the drawing differs
+(HTML in `web/player.js`, Pillow in `local_guide.py`).
+
+```bash
+python3 utilities/test_guide_conformance.py movies     # needs node
+```
+
+runs both on the real schedule and on made-up channels, at many moments
+(midnight, the hour, clock changes in six time zones), screen sizes and
+numbers of channels, and lists every answer that differs (`0 mismatches`
+when they agree).  To change how a guide behaves: change
+`web/guide_model.js`, make the same change in `guide_model.py`, and run
+the test.  A change made to one side only fails it.
+
+---
+
 ## Display
 
 `display.py` opens a GLFW window and draws with ModernGL, as
@@ -1100,7 +1196,9 @@ bash utilities/bench_compare.sh               # origin/main vs. working tree, as
 `bench.py` reports CPU, frame rate, main-thread draw time, channel-switch
 blocking time, sync drift, the error of each displayed frame against the
 schedule, and memory.  `python3 utilities/test_schedule_conformance.py`
-checks the browser and Python schedulers agree (needs `node`).
+checks the browser and Python schedulers agree, and
+`python3 utilities/test_guide_conformance.py movies` the two guides (both
+need `node`).
 `--gl` adds off-screen OpenGL drawing (see above: on a machine without a GPU
 its CPU cost is software rendering, which a real GPU does for free).
 `--cores N` restricts it to N cores to approximate weaker hardware; an ARM
@@ -1126,17 +1224,12 @@ to get ready on this device)
 Enter / Info — browser: show the channel badge
 
 Web remote: `/action?cmd=next|prev|toggle|captions|mute|vol_up|vol_down|quit`,
-`/action?cmd=ch&n=N`, `/action?cmd=volume&level=0–100` and
-`/action?cmd=offset&ms=±N` (see *Remotes*).
+`/action?cmd=ch&n=N` and `/action?cmd=volume&level=0–100` (see *Remotes*).
 
 ### Advanced sync controls
 
-`1 / 2` — adjust time offset ±1 ms  
-`3 / 4` — adjust time offset ±100 ms  
 `5 / 6` — browser only: audio bias ±1 ms (see *Audio sync*)  
-(In the browser these keys need `?debug`; without it digits pick channels.)  
-
-(These modify `self.time_offset` in **app.py**, skewing this instance relative to `REFERENCE_START_TIME`.)
+(These keys need `?debug`; without it digits pick channels.)  
 
 ---
 

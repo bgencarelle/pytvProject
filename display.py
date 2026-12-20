@@ -463,6 +463,10 @@ class Display:
                 old.release()
         return ent
 
+    def has(self, key) -> bool:
+        """Is the image *key* built and kept?"""
+        return key in self._images
+
     def measure(self, key, make):
         """Size (w, h) of the cached image *key* (built if needed)."""
         return self._image(key, make)[1]

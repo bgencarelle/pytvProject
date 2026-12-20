@@ -160,6 +160,44 @@ def font_name(path: str) -> str:
         return os.path.splitext(os.path.basename(path))[0]
 
 
+_FACES: dict = {}
+
+
+def font_faces(path: str) -> dict:
+    """The bold, italic and bold italic of *path*'s family, from its own
+    folder ({"bold": path, …}; a style the folder hasn't is left out).
+    The family is the one the files name inside, not their file names."""
+    from PIL import ImageFont
+    folder = os.path.dirname(path) or "."
+    try:
+        key = (folder, os.stat(folder).st_mtime_ns)
+    except OSError:
+        return {}
+    if key not in _FACES:
+        styles = {}
+        for f in sorted(os.listdir(folder)):
+            if f.lower().endswith((".ttf", ".otf")):
+                try:
+                    fam, style = ImageFont.truetype(os.path.join(folder, f), 12).getname()
+                except Exception:
+                    continue
+                st = (style or "").lower()
+                kind = ("bold_italic" if "bold" in st and ("italic" in st or "oblique" in st)
+                        else "bold" if st == "bold" else "italic" if st in ("italic", "oblique")
+                        else "regular" if st in ("regular", "book", "roman", "normal", "") else None)
+                if kind:
+                    styles.setdefault((fam, kind), os.path.join(folder, f))
+        _FACES.clear()
+        _FACES[key] = styles
+    styles = _FACES[key]
+    try:
+        fam = ImageFont.truetype(path, 12).getname()[0]
+    except Exception:
+        return {}
+    return {k: styles[(fam, k)] for k in ("bold", "italic", "bold_italic")
+            if (fam, k) in styles and os.path.abspath(styles[(fam, k)]) != os.path.abspath(path)}
+
+
 def system_font_dirs() -> list[str]:
     home = os.path.expanduser("~")
     if sys.platform == "darwin":

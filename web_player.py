@@ -61,7 +61,7 @@ import hls
 import cards
 import chrony_status
 import config
-from channel_manager import (timeline_id, CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
+from channel_manager import (timeline_id, guide_number, today_number, CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
                              TITLE_FADE, TITLE_POS, TITLE_DEFAULT, GUIDE_COLOURS,
                              ChannelManager, code_changed, code_files)
 from ordering import copy_path, playable
@@ -331,38 +331,14 @@ def templates_json(ch_mgr: ChannelManager) -> dict:
     return out
 
 
-def guide_number(ch_mgr: ChannelManager) -> int | None:
-    """The guide channel's number (None: no guide): the one set on the setup
-    page, or after the last channel when that is 0 or a channel has it."""
-    g = ch_mgr.guide
-    if not g["on"]:
-        return None
-    if g["number"] and g["number"] not in ch_mgr.channels:
-        return g["number"]
-    return max(ch_mgr.channels, default=0) + 1
-
-
-def today_number(ch_mgr: ChannelManager) -> int | None:
-    """The day's guide's number (None: none), as guide_number; after the
-    guide too, when that has the number or comes last."""
-    g = getattr(ch_mgr, "today", None)
-    if not g or not g["on"]:
-        return None
-    taken = set(ch_mgr.channels)
-    gn = guide_number(ch_mgr)
-    if gn is not None:
-        taken.add(gn)
-    if g["number"] and g["number"] not in taken:
-        return g["number"]
-    return max(taken, default=0) + 1
-
-
 def _guide_json(ch_mgr: ChannelManager, g: dict | None = None) -> dict:
     """The guide as a channel of the schedule: no videos, one long empty
     stretch; the player draws the guide in its place.  *g*: which guide
     (the coming-up one, or ch_mgr.today – "day": the whole day's)."""
     day = g is not None
     g = g if day else ch_mgr.guide
+    gf = os.path.join(ch_mgr.root_dir, "fonts", g["font"]) if g["font"] else None
+    gf = gf if gf and os.path.isfile(gf) else None
     first = ch_mgr.channels.get(ch_mgr.min_ch) if ch_mgr.channels else None
     hour = 3600 * TICK_HZ
     return {
@@ -378,9 +354,9 @@ def _guide_json(ch_mgr: ChannelManager, g: dict | None = None) -> dict:
         "span_min": g["span"],
         # its look: words at the top, font, size and colours
         "look": {"title": g["title"] or g["name"], "size": g["size"], "spotlight": g["spotlight"],
-                 "font": (f"/fonts/{urllib.parse.quote(g['font'])}"
-                          if g["font"] and os.path.isfile(os.path.join(ch_mgr.root_dir, "fonts", g["font"]))
-                          else None),
+                 "font": _font_url(gf),
+                 # its bold and italics, when the font folder has them (else the browser makes them up)
+                 "faces": {k: _font_url(v) for k, v in captions.font_faces(gf).items()} if gf else {},
                  **{k: g[k] for k in GUIDE_COLOURS}},
     }
 
@@ -986,16 +962,6 @@ def action_from_query(qs: dict) -> dict | None:
     if cmd == "mute":                   # &on=1|0, none: switched
         on = qs.get("on", [""])[0].strip().lower()
         return {"type": "mute", "on": None if on == "" else on in ("1", "true", "on", "yes")}
-    if cmd == "offset":
-        try:
-            ms = float(qs.get("ms", ["0"])[0])
-        except ValueError:
-            return None
-        # nan/inf would reach the players as invalid JSON / a broken clock;
-        # more than a minute either way is a mistake
-        if not math.isfinite(ms) or abs(ms) > 60000:
-            return None
-        return {"type": "adjust_offset", "delta": ms / 1000.0}
     return None
 
 

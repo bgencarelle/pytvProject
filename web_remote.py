@@ -26,7 +26,6 @@ import urllib.parse
 import hmac
 import html
 import json
-import math
 import time
 import os
 import traceback
@@ -127,12 +126,11 @@ LOG_TAIL = 1 << 20      # /log: the last MB at most
 
 # ── overlay text builder (for /overlay endpoint) ───────────────────────────
 def _overlay_lines(tv: "TVEmulator") -> list[str]:
-    ch_mgr, ch_num, ref = tv.ch_mgr, tv.curr_ch, tv.ref_time + tv.time_offset
+    ch_mgr, ch_num, ref = tv.ch_mgr, tv.curr_ch, tv.ref_time
     phase     = tv.phase
     elapsed   = time.time() - tv.static_start if phase == "static" else 0.0
-    off_ms    = tv.time_offset * 1000.0
 
-    lines: list[str] = [f"Channel {ch_num:02d}  Δ{off_ms:+.0f} ms"]  # ← NEW header
+    lines: list[str] = [f"Channel {ch_num:02d}"]
     chan = ch_mgr.channels.get(ch_num)
 
     if chan and chan.files:
@@ -322,19 +320,6 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         elif cmd == "quit":               # POST only (do_POST)
             return self.send_error(405, "Quit needs POST")
 
-        elif cmd == "offset":
-            # offset in *milliseconds* (can be ±)
-            try:
-                delta_ms = float(qs.get("ms", ["0"])[0])
-            except ValueError:
-                return self.send_error(400, "Invalid ms value")
-            # nan/inf would reach the players as invalid JSON / a broken
-            # clock; more than a minute either way is a mistake
-            if not math.isfinite(delta_ms) or abs(delta_ms) > 60000:
-                return self.send_error(400, "Invalid ms value")
-            EventManager.post({"type": "adjust_offset",
-                               "delta": delta_ms / 1000.0})
-
         else:
             return self.send_error(400, "Unknown cmd")
 
@@ -357,12 +342,6 @@ HTML_PAGE = """
 <!-- channel controls -->
 <a class="button" href="/action?cmd=prev">◀ Channel −</a>
 <a class="button" href="/action?cmd=next">Channel + ▶</a>
-
-<!-- live offset nudge controls -->
-<a class="button" href="/action?cmd=offset&ms=-3">−3 ms</a>
-<a class="button" href="/action?cmd=offset&ms=3">+3 ms</a>
-<a class="button" href="/action?cmd=offset&ms=-100">−100 ms</a>
-<a class="button" href="/action?cmd=offset&ms=100">+100 ms</a>
 
 <!-- misc -->
 <a class="button" href="/action?cmd=vol_down">Vol −</a>

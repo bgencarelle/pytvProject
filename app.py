@@ -25,6 +25,10 @@ import cards
 from renderer         import render_frame
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
+from local_guide      import LocalGuide, guide_rows
+
+
+GUIDE_PATH = "<guide>"            # what "plays" on a guide channel: nothing, it is drawn
 
 
 CODE_AT_START = code_files()      # to notice updated code (a Save then restarts)
@@ -168,7 +172,6 @@ class TVEmulator:
         # core state ------------------------------------------------------
         self.ch_mgr    = ChannelManager(config.MOVIES_PATH)
         self.ref_time  = config.REFERENCE_START_TIME
-        self.time_offset = 0.0  # <— your new, mutable offset
         self.curr_ch   = config.START_CHANNEL or self.ch_mgr.min_ch
         self.curr_path = ""
 
@@ -194,6 +197,8 @@ class TVEmulator:
         self._overlay_shown = False
         self._pause_key     = None
         self._sound_len: dict = {}             # cards' sounds: their length
+        self.guide          = LocalGuide()                    # the Guide and Today channels
+        self._guide_rows    = None                            # (ch_mgr, its rows)
         if not hasattr(config, "SHOW_OVERLAYS"):
             config.SHOW_OVERLAYS = False
 
@@ -250,10 +255,10 @@ class TVEmulator:
         print(f"Channels reloaded ({len(new.channels)} channels)", flush=True)
         if new.captions_default != old.captions_default:
             self.show_captions = new.captions_default
-        if self.phase == "static" and self.next_ch not in new.channels:
+        if self.phase == "static" and self.next_ch not in new.all_numbers():
             self.next_ch = new.min_ch           # where it was going is gone
         if self.phase == "normal":
-            if self.curr_ch not in new.channels:
+            if self.curr_ch not in new.all_numbers():
                 self.curr_ch = new.min_ch
                 self._open_channel(self.curr_ch)
             elif self._shape(new.channels.get(self.curr_ch)) != \
@@ -274,16 +279,17 @@ class TVEmulator:
     def _path_off(self, ch: int, when: float):
         """
         Return (path, offset-in-seconds) for channel *ch* at wall-clock
-        time *when*, honouring the runtime-adjustable self.time_offset.
+        time *when*.
         """
-        effective_ref = self.ref_time + self.time_offset      # ← updated each call
+        effective_ref = self.ref_time
 
+        if ch in self.ch_mgr.guide_numbers():                 # drawn: nothing plays
+            return GUIDE_PATH, 0.0
         chan = self.ch_mgr.channels.get(ch)
         if not chan or not chan.files:                        # static loop
             off = ((when - effective_ref) % self.static_len) if self.static_len else 0.0
             return self.static_fp, off
 
-        # NORMAL CHANNEL: use the shifted reference here too
         off = self.ch_mgr.offset(ch, when, effective_ref)
         # an original deleted after web_copies.py copied it plays its copy
         return playable(chan.path) if chan.path != PAUSE_SENTINEL else chan.path, off
@@ -302,7 +308,10 @@ class TVEmulator:
         # clock from there, so open/seek latency doesn't become drift.
         now = time.time()
         path, off = self._path_off(ch, now)
-        if path not in (PAUSE_SENTINEL, self.static_fp):
+        if path == GUIDE_PATH:                  # a guide: silent, as in the browser
+            self.player.close()
+            self.guide.tuned()
+        elif path not in (PAUSE_SENTINEL, self.static_fp):
             self._set_vol(1.0)
             self.player.open(path, off, at=now)
         elif path == PAUSE_SENTINEL:
@@ -317,7 +326,7 @@ class TVEmulator:
     def _card_sound(self, ch: int, now: float) -> None:
         """A card's sound (its template's, movies/sounds), from the card's
         place in the schedule – none: silence."""
-        card = _card_now(self.ch_mgr, ch, self.ref_time + self.time_offset, now)
+        card = _card_now(self.ch_mgr, ch, self.ref_time, now)
         fp = None
         if card and card[3]["sound"]:
             fp = os.path.join(self.ch_mgr.root_dir, cards.CARD_SOUND_DIR, card[3]["sound"])
@@ -345,6 +354,10 @@ class TVEmulator:
         off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
         self.player.open(self.static_fp, off, accurate=False)
         self._set_vol(1.0)
+
+        args = self._guide_args(dest)            # a guide: drawn while the static plays
+        if args:
+            self.guide.prepare(self.display.size, *args)
 
         self.phase        = "static"
         self.static_start = time.time()
@@ -398,6 +411,26 @@ class TVEmulator:
         cw, chh = self.display.measure(key, make)
         self.display.draw_image(key, make, (w - cw) // 2, h - chh - int(h * 0.06))
 
+    def _guide_args(self, ch: int):
+        """What the guide channel *ch* is drawn from (None: not a guide)."""
+        kind = self.ch_mgr.guide_numbers().get(ch)
+        if not kind:
+            return None
+        if not self._guide_rows or self._guide_rows[0] is not self.ch_mgr:
+            self._guide_rows = (self.ch_mgr, guide_rows(self.ch_mgr, PAUSE_SENTINEL,
+                                                        getattr(config, "GUIDE_HIDDEN", [])))
+        g = self.ch_mgr.today if kind == "today" else self.ch_mgr.guide
+        first = self.ch_mgr.channels.get(self.ch_mgr.min_ch)
+        return (g, kind == "today", self._guide_rows[1], time.time(), self.ref_time,
+                self.ch_mgr.root_dir, (first.badge.get("pos") if first else None) or "tr", ch)
+
+    def _draw_guide(self) -> None:
+        """The Guide or Today channel (local_guide.py: as the browser's)."""
+        args = self._guide_args(self.curr_ch)
+        if args:
+            self.display.begin()
+            self.guide.draw(self.display, *args)
+
     def run(self):
         running = True
         restart = False
@@ -434,37 +467,16 @@ class TVEmulator:
                 elif t == "switch_channel":
                     dest = act["to"]
                     if dest == "next":
-                        dest = self.ch_mgr.next(self.curr_ch)
+                        dest = self.ch_mgr.next(self.curr_ch, True)
                     elif dest == "prev":
-                        dest = self.ch_mgr.prev(self.curr_ch)
-                    if dest in self.ch_mgr.channels:      # not the browser's guide
+                        dest = self.ch_mgr.prev(self.curr_ch, True)
+                    if dest in self.ch_mgr.all_numbers():  # a channel, or a guide
                         self._begin_static(dest)
                 elif t == "toggle_fullscreen":
                     if getattr(config, "HEADLESS", False):
                         continue                # no real display to toggle
                     self.display.toggle_fullscreen()
                     config.FULLSCREEN = self.display.fullscreen
-                    self._dirty = True
-                elif t == "adjust_offset":
-                    # 1) bump the global skew
-                    self.time_offset += act.get("delta", 0.0)
-
-                    # 2) recompute where the play-head should sit *now*
-                    now = time.time()
-                    path, off = self._path_off(self.curr_ch, now)
-
-                    # 3) if we crossed into another file, open it; otherwise just seek
-                    if path != self.curr_path:
-                        self.curr_path = path
-                        if path not in (PAUSE_SENTINEL, self.static_fp):
-                            self._set_vol(1.0)
-                            self.player.open(path, off, at=now)
-                        elif path == PAUSE_SENTINEL:
-                            self._card_sound(self.curr_ch, now)   # a card: its sound
-                        else:
-                            self.player.close()  # static
-                    else:
-                        self.player.seek_to(off, at=now)  # same file → re-lock
                     self._dirty = True
 
             if self.phase == "normal":
@@ -491,13 +503,16 @@ class TVEmulator:
 
             # (during a static burst the static video plays, even if the
             # channel we left was on a pause card)
-            if self.phase == "normal" and self.curr_path == PAUSE_SENTINEL:
+            if self.phase == "normal" and self.curr_path == GUIDE_PATH:
+                self._draw_guide()              # it rolls: every frame
+                redraw = True
+            elif self.phase == "normal" and self.curr_path == PAUSE_SENTINEL:
                 key = _pause_card_key(self.ch_mgr, self.curr_ch,
-                                      self.ref_time + self.time_offset)
+                                      self.ref_time)
                 if key != self._pause_key or self._dirty or show or titling or self._overlay_shown:
                     self._pause_key = key
                     _draw_pause_card(self.display, self.ch_mgr, self.curr_ch,
-                                     self.ref_time + self.time_offset)
+                                     self.ref_time)
                     redraw = True
                 else:
                     redraw = False
@@ -520,7 +535,6 @@ class TVEmulator:
                     self.ref_time,
                     time.time() - self.static_start if self.phase == "static" else 0.0,
                     self.phase == "static",
-                    self.time_offset,
                     self.clock.ms(),
                 )
             elif redraw and badge_always(self.ch_mgr, badge_ch):
