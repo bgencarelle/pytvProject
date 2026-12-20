@@ -11,11 +11,19 @@
  *   persist, vignette, tint – the snow, as utilities/make_static.py renders
  *   it for the local player; sizes in px are for a 1080-line screen
  *   hiss, tone, audio_fade – the sound;  fade_in – for "fade"
+ *   standard  "" | pal | ntsc – the raster (one field: 288 / 240 lines),
+ *             the frame rate (25 / 29.97) and the hum's pitch (50 / 60 Hz)
+ *   chroma    colour speckle 0–1 (PAL snow is nearly grey, NTSC's rainbow);
+ *             drawn at a quarter of the width, as a TV's colour signal is
+ *   hum       mains hum under the hiss, 0–1
  */
 'use strict';
 (function () {
-  const FPS = 30;                        // like the rendered loop
-  const SD_ROWS = 240;                   // old-TV SD raster ceiling (320x240 on 4:3)
+  // per TV standard: raster lines (one field), frames a second, hum (Hz)
+  // – utilities/make_static.py renders the local player's loop the same way
+  const STD = { '': [240, 30, 60], pal: [288, 25, 50], ntsc: [240, 30000 / 1001, 60] };
+  const std = (l) => STD[l && l.standard] || STD[''];
+  const CHROMA_X = 4;                    // colour is a quarter of the width
 
   // xorshift32: much quicker than Math.random for a million pixels a frame
   let seed = (Math.random() * 0xffffffff) >>> 0 || 1;
@@ -53,7 +61,7 @@
     host.append(cv, fx);
     const cx = cv.getContext('2d', { alpha: false });
     let look = null, w = 0, h = 0, img = null, px = null, noise = null, blur = null, blurAcc = null, prev = null;
-    let blurKey = '', blurTaps = [], blurWts = [];
+    let blurKey = '', blurTaps = [], blurWts = [], cw = 0, cu = null, cvv = null;
     let last = 0, endTimer = null;
     const gainLut = new Uint8Array(256), colLut = new Uint32Array(256);
 
@@ -69,7 +77,7 @@
       const r = host.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
       const sw = Math.max(1, r.width * dpr), sh = Math.max(1, r.height * dpr);
       // fixed old-TV SD raster (~240 lines; 320x240 on 4:3), coarser if block > 4
-      let rows = Math.min(sh, SD_ROWS, 1080 / look.block), cols = rows * sw / sh;
+      let rows = Math.min(sh, std(look)[0], 1080 / look.block), cols = rows * sw / sh;
       rows = Math.max(1, Math.round(rows)); cols = Math.max(1, Math.round(cols));
       if (rows !== h || cols !== w) {
         w = cols; h = rows; cv.width = w; cv.height = h;
@@ -79,6 +87,8 @@
         blur = new Uint8Array(w * h);
         blurAcc = new Uint32Array(w);
         prev = new Uint8Array(w * h);
+        cw = Math.ceil(w / CHROMA_X);
+        cu = new Int8Array((cw * h + 3) & ~3); cvv = new Int8Array(cu.length);
         blurKey = '';
       }
       syncBlur(look.blur);
@@ -92,7 +102,8 @@
     }
 
     function frame(now, fps = 0) {      // fps: fewer than FPS (a slow device's wait)
-      if (!look || look.type !== 'static' || now - last < 1000 / (fps || FPS) - 2) return;
+      const rate = Math.min(fps || Infinity, std(look)[1]);
+      if (!look || look.type !== 'static' || now - last < 1000 / rate - 2) return;
       last = now;
       const L = look, scale = h / 1080;
       for (let i = 0; i < noise.length; i += 4) {
@@ -129,6 +140,18 @@
         colLut[v] = 0xff000000 | ((v * tb / 255) << 16) | ((v * tg / 255) << 8) | (v * tr / 255);
       }
       const pi = Math.round(L.persist * 256), qi = 256 - pi;
+      // colour speckle: signed noise for U and V, at a quarter of the width,
+      // as strong as the luma under it (L.chroma 1: about fully saturated)
+      const kc = (L.chroma || 0) * 0.5 / 128;
+      if (kc) {
+        for (let i = 0; i < cu.length; i += 4) {
+          const a = rnd(), b = rnd();
+          cu[i] = a; cu[i + 1] = a >>> 8; cu[i + 2] = a >>> 16; cu[i + 3] = a >>> 24;
+          cvv[i] = b; cvv[i + 1] = b >>> 8; cvv[i + 2] = b >>> 16; cvv[i + 3] = b >>> 24;
+        }
+      }
+      const r1 = tr / 255, g1 = tg / 255, b1 = tb / 255;
+      const c8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
       for (let y = 0; y < h; y++) {
         let s = J ? rint(-J, J) : 0;
         if (y >= y0 && y < y0 + band) s += dx;
@@ -137,9 +160,12 @@
         // the row rolled right by s: x < s comes from the row's end
         for (let x = 0; x < w; x++) {
           const i = o + x;
-          let v = gainLut[src[x < s ? o + x - s + w : o + x - s]];
+          const sx = x < s ? x - s + w : x - s;
+          let v = gainLut[src[o + sx]];
           if (pi) { v = (v * qi + prev[i] * pi) >> 8; prev[i] = v; }
-          px[i] = colLut[v];
+          if (!kc) { px[i] = colLut[v]; continue; }
+          const ci = y * cw + (sx / CHROMA_X | 0), q = v * kc, U = cu[ci] * q, V = cvv[ci] * q;
+          px[i] = 0xff000000 | (c8(v * b1 + 2.032 * U) << 16) | (c8(v * g1 - 0.395 * U - 0.581 * V) << 8) | c8(v * r1 + 1.14 * V);
         }
       }
       cx.putImageData(img, 0, 0);
@@ -189,15 +215,28 @@
     gain.gain.value = 0;
     src.connect(lp).connect(gain).connect(actx.destination);
     src.start();
-    const ramp = (to, sec) => {
+    // mains hum: the mains frequency and two harmonics (a bare 50 Hz is
+    // lost on small speakers); peak 1.8, so its gain is hum / 1.8
+    const osc = actx.createOscillator();
+    osc.setPeriodicWave(actx.createPeriodicWave(new Float32Array([0, 0, 0, 0]),
+      new Float32Array([0, 1, 0.5, 0.3]), { disableNormalization: true }));
+    const humGain = actx.createGain();
+    humGain.gain.value = 0;
+    osc.connect(humGain).connect(actx.destination);
+    osc.start();
+    const ramp = (g, to, sec) => {
       const t = actx.currentTime;
-      gain.gain.cancelScheduledValues(t);
-      gain.gain.setValueAtTime(gain.gain.value, t);
-      gain.gain.linearRampToValueAtTime(to, t + Math.max(0.005, sec));
+      g.gain.cancelScheduledValues(t);
+      g.gain.setValueAtTime(g.gain.value, t);
+      g.gain.linearRampToValueAtTime(to, t + Math.max(0.005, sec));
     };
     return {
-      on(l) { lp.frequency.value = l.tone; ramp(l.type === 'static' ? l.hiss : 0, l.audio_fade); },
-      off(l) { ramp(0, l ? l.audio_fade : 0.1); },
+      on(l) {
+        lp.frequency.value = l.tone; osc.frequency.value = std(l)[2];
+        ramp(gain, l.type === 'static' ? l.hiss : 0, l.audio_fade);
+        ramp(humGain, l.type === 'static' ? (l.hum || 0) / 1.8 : 0, l.audio_fade);
+      },
+      off(l) { const s = l ? l.audio_fade : 0.1; ramp(gain, 0, s); ramp(humGain, 0, s); },
     };
   }
 

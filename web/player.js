@@ -1014,7 +1014,8 @@ function initAudio() {
 }
 
 // the static's hiss at the viewer's volume (nothing while muted)
-const hissLook = () => ({ ...S.look, hiss: (S.look.hiss || 0) * (S.muted || S.userMute ? 0 : S.volume) });
+const hissLook = () => { const k = S.muted || S.userMute ? 0 : S.volume;
+  return { ...S.look, hiss: (S.look.hiss || 0) * k, hum: (S.look.hum || 0) * k }; };
 // volume and mute, on everything that sounds: the videos, a card's sound,
 // the static's hiss.  (An iPhone ignores a page's volume – its own buttons
 // set it – mute works there too.)

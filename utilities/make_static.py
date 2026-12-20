@@ -39,6 +39,19 @@ import config  # noqa: E402
 
 SD_WIDTH = 320
 SD_HEIGHT = 240
+# per TV standard, as web/static.js: raster lines (one field), frame rate
+# (ffmpeg's form), hum (Hz)
+STANDARDS = {"": (240, "30", 60), "pal": (288, "25", 50), "ntsc": (240, "30000/1001", 60)}
+CHROMA_X = 4                     # colour noise at a quarter of the width
+
+
+def std(look: dict) -> tuple[int, str, int]:
+    return STANDARDS.get(look.get("standard") or "", STANDARDS[""])
+
+
+def fps_value(rate: str) -> float:
+    n, _, d = rate.partition("/")
+    return float(n) / float(d or 1)
 OUTPUT_NAME = "static_video.mp4"
 
 
@@ -85,10 +98,13 @@ def vignette_mask(width: int, height: int, strength: float):
     return (1.0 - strength * np.clip(d, 0.0, 1.0)).astype(np.float32)
 
 
-def raster(look: dict, width: int, height: int) -> tuple[int, int]:
-    """The raster web/static.js draws on a width:height screen: at most
-    SD_HEIGHT lines, fewer for a block above 4 (1080/block), even (yuv420p)."""
-    rows = min(float(height), 1080.0 / max(1, look["block"]))
+def raster(look: dict, width: int, height: int | None = None) -> tuple[int, int]:
+    """The raster web/static.js draws on a width:height screen: the
+    standard's lines (or *height*), fewer for a coarse block (1080/block),
+    even (yuv420p)."""
+    lines = height or std(look)[0]
+    rows = min(float(lines), 1080.0 / max(1, look["block"]))
+    height = height or SD_HEIGHT
     cols = rows * width / height
     even = lambda v: max(2, int(round(v / 2)) * 2)
     return even(cols), even(rows)
@@ -128,6 +144,7 @@ class StaticRenderer:
         # the browser darkens every other line of a 1080-line screen: far
         # finer than this raster, so here it is their average
         self.scan = 1.0 - float(look["scanlines"]) / 2.0
+        self.kc = float(look.get("chroma", 0.0)) * 0.5 / 128.0
         self.vmask = vignette_mask(width, height, float(look["vignette"]))
         self.blur = vertical_blur_weights(int(look["blur"]), height)
         self.prev = None
@@ -153,8 +170,9 @@ class StaticRenderer:
             y0 = int(rng.integers(0, h - band_h + 1))
             if self.tear_shift:
                 shifts[y0:y0 + band_h] += int(rng.integers(-self.tear_shift, self.tear_shift + 1))
+        src_x = (self._cols - shifts) % w
         if self.jitter or band_h:
-            f = f[self._rows, (self._cols - shifts) % w]
+            f = f[self._rows, src_x]
 
         flick = float(rng.uniform(*self.flicker))
         f = np.minimum(f * (flick * self.gain), 255.0)
@@ -163,15 +181,29 @@ class StaticRenderer:
             f = f * (1.0 - self.persist) + self.prev * self.persist
         self.prev = f                                   # afterglow: before the overlay
 
-        out = f * self.scan
+        rgb = f[:, :, None] * self.tint
+        if self.kc:
+            # colour speckle: U, V noise a quarter of the width, as strong as
+            # the luma under it, carried along with the row's roll
+            cw = (w + CHROMA_X - 1) // CHROMA_X
+            cu = rng.integers(-128, 128, (h, cw)).astype(np.float32)
+            cv = rng.integers(-128, 128, (h, cw)).astype(np.float32)
+            ci = np.broadcast_to(src_x // CHROMA_X, (h, w))
+            q = f * self.kc
+            U = cu[self._rows, ci] * q
+            V = cv[self._rows, ci] * q
+            rgb = rgb + np.stack([1.14 * V, -0.395 * U - 0.581 * V, 2.032 * U], axis=2)
+            rgb = np.clip(rgb, 0.0, 255.0)
+        rgb = rgb * self.scan
         if self.vmask is not None:
-            out = out * self.vmask
-        return out[:, :, None] * self.tint
+            rgb = rgb * self.vmask[:, :, None]
+        return rgb
 
 
-def encode_args(width: int, height: int, fps: int, duration: float,
+def encode_args(width: int, height: int, fps: str, duration: float,
                 codec: str, crf: int, preset: str, out: str,
-                hiss: float = 1.0, tone: float = 2000.0) -> list[str]:
+                hiss: float = 1.0, tone: float = 2000.0,
+                hum: float = 0.0, hum_hz: int = 50) -> list[str]:
     if codec == "h264":
         video_codec = "libx264"
         video_opts = ["-preset", preset, "-tune", "zerolatency",
@@ -181,6 +213,21 @@ def encode_args(width: int, height: int, fps: int, duration: float,
         video_opts = ["-preset", preset, "-crf", str(crf),
                       "-x265-params", "log-level=error"]
     audio_bitrate = _cfg("STATIC_GEN_AUDIO_BITRATE", "320k")
+    # as the browser's: a two-pole low-pass with Web Audio's default Q (1 dB),
+    # and the mono sound on both speakers at full level (ffmpeg's own
+    # mono → stereo is 3 dB down)
+    lp = f"lowpass=f={tone:g}:p=2:t=q:w=1.122"
+    both = "pan=stereo|c0=c0|c1=c0"
+    if hum > 0:
+        # mains hum and two harmonics, as web/static.js (peak 1.8 → / 1.8)
+        a = max(0.0, min(1.0, hum)) / 1.8
+        expr = (f"{a:.5f}*(sin(2*PI*{hum_hz}*t)+0.5*sin(4*PI*{hum_hz}*t)"
+                f"+0.3*sin(6*PI*{hum_hz}*t))")
+        audio = ["-f", "lavfi", "-i", f"aevalsrc='{expr}':s=48000:d={duration:.6f}",
+                 "-filter_complex", f"[1:a]{lp}[n];[n][2:a]amix=inputs=2:normalize=0,{both}[a]",
+                 "-map", "[a]"]
+    else:
+        audio = ["-filter_complex", f"[1:a]{lp},{both}[a]", "-map", "[a]"]
     return [
         "ffmpeg", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -188,11 +235,11 @@ def encode_args(width: int, height: int, fps: int, duration: float,
         "-f", "lavfi",
         # the browser's hiss: white noise at the look's volume, low-passed
         "-i", f"anoisesrc=color=white:amplitude={max(0.0, min(1.0, hiss)):.4f}:duration={duration:.6f}",
-        "-af", f"lowpass=f={tone:g}:p=1",
-        "-map", "0:v:0", "-map", "1:a:0",
+        *audio,
+        "-map", "0:v:0",
         "-c:v", video_codec, *video_opts,
         "-pix_fmt", "yuv420p",
-        "-g", str(max(1, fps * 2)),
+        "-g", str(max(1, round(fps_value(fps) * 2))),
         "-c:a", "aac", "-b:a", audio_bitrate, "-ar", "48000", "-ac", "2",
         "-shortest", "-movflags", "+faststart",
         out,
@@ -210,15 +257,17 @@ def parse_args() -> argparse.Namespace:
                     help="movies folder with pytv.json (default config's MOVIES_PATH)")
     ap.add_argument("--width", type=int, default=SD_WIDTH,
                     help=f"screen shape, width (default {SD_WIDTH})")
-    ap.add_argument("--height", type=int, default=SD_HEIGHT,
-                    help=f"most raster lines (default {SD_HEIGHT}); fewer for a block "
-                         "above 4, as in the browser")
+    ap.add_argument("--height", type=int, default=None,
+                    help="most raster lines (default: the look's TV standard – 240, "
+                         "PAL 288); fewer for a coarse block, as in the browser")
+    ap.add_argument("--standard", choices=("none", "pal", "ntsc"), default=None,
+                    help="TV standard (default: the look's): lines, frame rate, hum")
     ap.add_argument("--duration", type=float,
                     default=float(_cfg("STATIC_GEN_DURATION", 120.0)),
                     help="loop length in seconds")
-    ap.add_argument("--fps", type=int,
-                    default=min(30, int(_cfg("STATIC_GEN_FPS", 30))),
-                    help="frame rate (default from config, capped at 30)")
+    ap.add_argument("--fps", default=None,
+                    help="frame rate, e.g. 25 or 30000/1001 (default: the TV standard's – "
+                         "25 PAL, 29.97 NTSC, else config's STATIC_GEN_FPS, at most 30)")
     ap.add_argument("--codec", choices=("h264", "h265"), default="h264",
                     help="video codec (default h264)")
     ap.add_argument("--out",
@@ -237,14 +286,16 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    if args.width <= 0 or args.height <= 0:
+    if args.width <= 0 or (args.height is not None and args.height <= 0):
         sys.exit("width and height must be positive")
-    if args.width % 2 or args.height % 2:
-        sys.exit("width and height must be even for yuv420p")
     if args.duration <= 0:
         sys.exit("duration must be positive")
-    if args.fps <= 0:
-        sys.exit("fps must be positive")
+    if args.fps is not None:
+        try:
+            if fps_value(args.fps) <= 0:
+                raise ValueError
+        except (ValueError, ZeroDivisionError):
+            sys.exit("fps must be positive, e.g. 25 or 30000/1001")
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg not found (install ffmpeg)")
 
@@ -256,24 +307,34 @@ def main() -> None:
     look = site_look(movies) if args.look == "site" else normalize_transition(TRANSITION_DEFAULT)
     if args.gain is not None:
         look["gain"] = args.gain
+    if args.standard is not None:
+        look["standard"] = "" if args.standard == "none" else args.standard
     if look["type"] != "static":
         print(f"(the site's change-over is \"{look['type']}\" – the browser shows no "
               "snow; the local player still plays this loop)")
     width, height = raster(look, args.width, args.height)
     gain = look["gain"]
 
-    fps = args.fps
-    total = max(1, int(round(args.duration * fps)))
-    duration = total / fps
+    lines, std_fps, hum_hz = std(look)
+    if args.fps:
+        fps = args.fps
+    elif look.get("standard"):
+        fps = std_fps
+    else:
+        fps = str(min(30, int(_cfg("STATIC_GEN_FPS", 30))))
+    total = max(1, int(round(args.duration * fps_value(fps))))
+    duration = total / fps_value(fps)
     out = (os.path.abspath(args.out) if args.out
            else os.path.join(movies if args.movies else output_folder(), OUTPUT_NAME))
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     cmd = encode_args(width, height, fps, duration,
-                      args.codec, args.crf, args.preset, out, look["hiss"], look["tone"])
+                      args.codec, args.crf, args.preset, out, look["hiss"], look["tone"],
+                      look.get("hum", 0.0), hum_hz)
     print(f"Rendering {width}x{height} @ {fps} fps, {duration:g}s, "
-          f"look: {args.look} (block {look['block']}, blur {look['blur']}, gain {gain:.3f}, "
-          f"tint {look['tint']}, hiss {look['hiss']:g}) -> {out}")
+          f"look: {args.look} ({(look.get('standard') or 'no').upper()} standard, block {look['block']}, "
+          f"blur {look['blur']}, gain {gain:.3f}, tint {look['tint']}, colour {look.get('chroma', 0):g}, "
+          f"hiss {look['hiss']:g}, hum {look.get('hum', 0):g}) -> {out}")
     print("  $", " ".join(shlex.quote(a) for a in cmd))
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)

@@ -1066,9 +1066,18 @@ const TRANSITION_PRESETS = () => [
   { name: 'Coarse blocks', look: { ...S.tdef, type: 'static', block: 6, blur: 1, scanlines: 0.15, jitter: 0, tear: 0.1, tear_shift: 40, persist: 0 } },
   { name: 'Old set (rolling, dark edges)', look: { ...S.tdef, type: 'static', block: 2, blur: 5, scanlines: 0.3, jitter: 14, tear: 0.2, tear_shift: 120, flicker: [0.8, 1.2], persist: 0.3, vignette: 0.5 } },
   { name: 'Blue snow', look: { ...S.tdef, type: 'static', tint: '#8fb8ff' } },
+  { name: 'PAL set (25 fps, grey, 50 Hz hum)', look: { ...S.tdef, type: 'static', ...TV_STD.pal.look, tint: '#ffffff' } },
+  { name: 'NTSC set (29.97 fps, rainbow, 60 Hz hum)', look: { ...S.tdef, type: 'static', ...TV_STD.ntsc.look, tint: '#ffffff' } },
   { name: 'Fade from black', look: { ...S.tdef, type: 'fade', sec: 0.5, fade_in: 0.6 } },
   { name: 'Hard cut', look: { ...S.tdef, type: 'cut', sec: 0 } },
 ];
+// TV standards (web/static.js, utilities/make_static.py): picking one also
+// sets its usual colour speckle and hum, which can then be changed
+const TV_STD = {
+  '': { name: 'none – 240 lines, 30 fps', look: { standard: '', chroma: 0, hum: 0 } },
+  pal: { name: 'PAL – 288 lines, 25 fps, 50 Hz', look: { standard: 'pal', chroma: 0.06, hum: 0.05 } },
+  ntsc: { name: 'NTSC – 240 lines, 29.97 fps, 60 Hz', look: { standard: 'ntsc', chroma: 0.75, hum: 0.05 } },
+};
 const T_FIELDS = [   // key, label, min, max, step, which types, hint
   ['sec', 'Length', 0, 5, 0.05, 'all', 's – at least; it also waits for the next channel'],
   ['block', 'Grain', 1, 32, 1, 'static', 'px – 1 is the finest'],
@@ -1080,8 +1089,10 @@ const T_FIELDS = [   // key, label, min, max, step, which types, hint
   ['gain', 'Brightness', 0.1, 4, 0.05, 'static', ''],
   ['persist', 'Afterglow', 0, 0.95, 0.01, 'static', 'ghost of the last frame'],
   ['vignette', 'Dark edges', 0, 1, 0.01, 'static', ''],
+  ['chroma', 'Colour speckle', 0, 1, 0.01, 'static', 'PAL snow is nearly grey, NTSC\'s a rainbow'],
   ['hiss', 'Hiss volume', 0, 1, 0.01, 'static', ''],
   ['tone', 'Hiss tone', 100, 16000, 50, 'static', 'Hz – lower is more muffled'],
+  ['hum', 'Mains hum', 0, 1, 0.01, 'static', '50 Hz (PAL) or 60 Hz under the hiss'],
   ['audio_fade', 'Hiss fade', 0, 2, 0.01, 'static', 's in and out'],
   ['fade_in', 'Fade in', 0, 5, 0.05, 'fade', 's – the new channel appearing'],
 ];
@@ -1113,6 +1124,13 @@ function transitionEditor(L, changed, title) {
   type.value = L.type;
   function rebuild() {
     const rows = [el('span', { textContent: 'Kind' }), type, el('span')];
+    if (L.type === 'static') {
+      const tv = el('select', { title: 'The raster, frame rate and hum of a TV standard', onchange: e => {
+          Object.assign(L, TV_STD[e.target.value].look); changed(); rebuild(); } },
+        ...Object.entries(TV_STD).map(([v, d]) => el('option', { value: v, textContent: d.name })));
+      tv.value = L.standard || '';
+      rows.push(el('span', { textContent: 'TV standard' }), el('div', {}, tv, el('div', { className: 'hint', textContent: 'also sets its colour speckle and hum (change them below)' })), el('span'));
+    }
     for (const [k, lbl, min, max, step, kinds, hint] of T_FIELDS) {
       if (kinds !== 'all' && kinds !== L.type) continue;
       const out = el('input', { type: 'number', min, max, step, value: L[k], style: 'width:4.5em' });

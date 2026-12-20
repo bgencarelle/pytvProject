@@ -369,6 +369,13 @@ to change channels.  It closes itself after 30 idle minutes too.
     `python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;
     `--look config` for config.py's settings only).  Per-channel looks are
     the browser's only.
+    **TV standard**: *PAL* (288 lines, 25 fps, 50 Hz hum, nearly grey snow)
+    or *NTSC* (240 lines, 29.97 fps, 60 Hz hum, rainbow speckles), each one
+    field of the real picture so it stays cheap; picking one also sets its
+    usual **Colour speckle** and **Mains hum**, which can be changed after
+    (also as presets).  The local loop is rendered at the same lines and
+    frame rate (`make_static.py --standard pal|ntsc|none` to try one
+    without the setup page).
   * **Fonts** – add fonts (drop them on the page; `.ttf`/`.otf`, up to
     32 MB, into `movies/fonts/`), see each in a sample line and where it is
     used, delete one (what used it gets the default font).  On a server set

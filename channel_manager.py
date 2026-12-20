@@ -411,6 +411,7 @@ def badge_text(badge: dict, label: str, name: str | None = None) -> str:
 # plays movies/static_video.mp4, rendered by utilities/make_static.py from
 # the same site look (not the per-channel ones).
 TRANSITION_TYPES = ("static", "fade", "cut")   # snow+hiss · black, fade in · black
+TV_STANDARDS = ("", "pal", "ntsc")      # "": the plain old-TV raster (240 lines, 30 fps)
 LEGACY_GAIN = 85.0 / 127.5            # config.py STATIC_BRIGHTNESS_GAIN → a look's gain
 
 
@@ -435,6 +436,9 @@ TRANSITION_DEFAULT = {
     "persist": float(_cfg("STATIC_PERSISTENCE", 0.0)),
     "vignette": float(_cfg("STATIC_VIGNETTE_STRENGTH", 0.0)),
     "tint": "#ffffff",                                     # colour of the snow
+    "standard": str(_cfg("STATIC_STANDARD", "")).lower(),  # "" | pal | ntsc: lines, fps, hum
+    "chroma": float(_cfg("STATIC_CHROMA", 0.0)),           # colour speckle 0–1
+    "hum": float(_cfg("STATIC_HUM", 0.0)),                 # mains hum volume 0–1
     "hiss": 0.35,                                          # volume 0–1
     "tone": float(_cfg("STATIC_CUTOFF_HZ", 2000.0)),       # hiss low-pass, Hz
     "audio_fade": float(_cfg("STATIC_AUDIO_CROSSFADE", 0.1)),
@@ -444,7 +448,7 @@ _T_RANGES = {"sec": (0.0, 5.0), "block": (1, 32), "blur": (1, 15), "scanlines": 
              "jitter": (0, 100), "tear": (0.0, 0.5), "tear_shift": (0, 400),
              "gain": (0.1, 4.0), "persist": (0.0, 0.95), "vignette": (0.0, 1.0),
              "hiss": (0.0, 1.0), "tone": (100.0, 16000.0), "audio_fade": (0.0, 2.0),
-             "fade_in": (0.0, 5.0)}
+             "fade_in": (0.0, 5.0), "chroma": (0.0, 1.0), "hum": (0.0, 1.0)}
 
 
 _ASPECT_RE = re.compile(r"^\s*(\d{1,3}(?:\.\d{1,3})?)\s*[:/x]\s*(\d{1,3}(?:\.\d{1,3})?)\s*$")
@@ -481,6 +485,10 @@ def normalize_transition(t) -> dict:
     out = json.loads(json.dumps(TRANSITION_DEFAULT))
     if t.get("type") in TRANSITION_TYPES:
         out["type"] = t["type"]
+    if out["standard"] not in TV_STANDARDS:
+        out["standard"] = ""
+    if isinstance(t.get("standard"), str) and t["standard"].lower() in TV_STANDARDS:
+        out["standard"] = t["standard"].lower()
     for k, (lo, hi) in _T_RANGES.items():
         try:
             v = min(hi, max(lo, float(t.get(k, out[k]))))
