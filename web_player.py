@@ -304,6 +304,13 @@ def _chan_json(chan, media_prefix: str, memo: dict | None = None) -> dict:
     }
 
 
+def _start_json(ch_mgr: ChannelManager) -> dict:
+    """The start screen's look, its font as a URL (None: gone, or none)."""
+    s = ch_mgr.start_screen
+    fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, s["font"]) if s["font"] else None
+    return {**s, "font": _font_url(fp) if fp and os.path.isfile(fp) else None}
+
+
 def _font_url(fp: str | None) -> str | None:
     return f"/fonts/{urllib.parse.quote(os.path.basename(fp))}" if fp else None
 
@@ -431,6 +438,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
         "overlay_duration": config.OVERLAY_DURATION,
         "captions_default": ch_mgr.captions_default,
         "caption_style": ch_mgr.caption_style,    # colour and outline, every channel
+        "start_screen": _start_json(ch_mgr),      # before the first tap: words, font, colours
         "title_pos": TITLE_POS, "title_fade": TITLE_FADE,
         "card_templates": templates_json(ch_mgr),  # the cards between videos
         # lighter copies the browser can ask for (?q=720 on a clip's URL)

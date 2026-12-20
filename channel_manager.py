@@ -362,6 +362,40 @@ def normalize_caption_style(c) -> dict:
     return out
 
 
+# ── the start screen, browser player (movies/pytv.json "start") ──────────
+# What a viewer sees before the first tap, when the browser needs one (an
+# iPhone; any browser that refuses to play by itself): big words, a hint
+# under them, on a background of one colour or a top-to-bottom gradient.
+START_DEFAULT = {"title": "PyTV",
+                 "hint": "tap, click or press any key to start",
+                 "font": None,         # a file in movies/fonts; None = monospace
+                 "size": 100,          # the words' size, % of the usual
+                 "bg": "#000000",
+                 "bg2": "",            # the gradient's bottom colour; "" = none
+                 "fg": "#00ff00", "hint_color": "#88ff88"}
+
+
+def normalize_start(s) -> dict:
+    s = s if isinstance(s, dict) else {}
+    out = dict(START_DEFAULT)
+    if isinstance(s.get("title"), str):
+        out["title"] = "\n".join(" ".join(x.split()) for x in s["title"].replace("\r", "").split("\n")[:3]).strip()[:120]
+    if isinstance(s.get("hint"), str):
+        out["hint"] = " ".join(s["hint"].split())[:120]
+    if isinstance(s.get("font"), str) and s["font"]:
+        out["font"] = os.path.basename(s["font"])
+    try:
+        out["size"] = int(min(200, max(50, float(s.get("size", 100)))))
+    except (TypeError, ValueError):
+        pass
+    for k in ("bg", "fg", "hint_color"):
+        if isinstance(s.get(k), str) and _HEX.match(s[k]):
+            out[k] = s[k].lower()
+    if isinstance(s.get("bg2"), str) and _HEX.match(s["bg2"]):
+        out["bg2"] = s["bg2"].lower()
+    return out
+
+
 def badge_text(badge: dict, label: str, name: str | None = None) -> str:
     """The badge's (or title's) words for a channel labelled *label* ("01",
     or a hidden channel's name); {name} is the channel's own name, else the
@@ -589,6 +623,11 @@ class ChannelManager:
     def caption_style(self) -> dict:
         """Captions' colour and outline, the same on every channel."""
         return normalize_caption_style(self.settings.get("caption_style"))
+
+    @property
+    def start_screen(self) -> dict:
+        """The browser player's start screen (movies/pytv.json "start")."""
+        return normalize_start(self.settings.get("start"))
 
     @property
     def max_quality(self) -> str:

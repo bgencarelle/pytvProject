@@ -192,11 +192,15 @@ body.overL #edgeL, body.overR #edgeR { opacity: .55; }
 .edge.flash { animation: pytv-edge .6s ease-out; }
 @keyframes pytv-edge { 0% { opacity: .9; } 100% { opacity: 0; } }
 
+/* the start screen: its words, font, size and colours from the setup page
+   (Look & fonts → Start screen; player.js applyStart sets the --s-…) */
 #start {
   display: none; align-items: center; justify-content: center;
-  text-align: center; font-size: calc(var(--h) * 8); background: #000; cursor: pointer;
+  text-align: center; font-size: calc(var(--h) * 8 * var(--s-k, 1)); cursor: pointer;
+  background: var(--s-bg, #000); color: var(--s-fg, #0f0); font-family: var(--s-font, monospace);
 }
-#start small { font-size: calc(var(--h) * 2.5); color: #8f8; }
+#start > div { white-space: pre-line; padding: 0 4%; }
+#start small { display: block; margin-top: .4em; font-size: calc(var(--h) * 2.5 * var(--s-k, 1)); color: var(--s-hint, #8f8); }
 #start.on { display: flex; }
 
 /* the Today channel (player.js drawToday): the whole day, an hour a row,

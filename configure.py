@@ -102,7 +102,7 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              TRANSITION_DEFAULT, normalize_transition, normalize_shift,
                              TITLE_DEFAULT, TITLE_POS, normalize_title, normalize_caption_style,
                              normalize_screen, file_words, normalize_file_text,
-                             FILE_TEXT_HELP, normalize_guide, GUIDE_SPANS, TODAY_DEFAULT,
+                             FILE_TEXT_HELP, normalize_guide, GUIDE_SPANS, TODAY_DEFAULT, normalize_start,
                              normalize_meta, meta_table, video_key)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
@@ -523,6 +523,7 @@ def _site(lib: Library) -> dict:
     st["file_text"] = normalize_file_text(st.get("file_text"))
     st["guide"] = normalize_guide(st.get("guide"))
     st["today"] = normalize_guide(st.get("today"), TODAY_DEFAULT)
+    st["start"] = normalize_start(st.get("start"))
     st["meta_presets"] = _meta_presets(st.get("meta_presets"))
     tp = st.get("card_templates")
     st["card_templates"] = [t for t in (cards.normalize_template(x, TITLE_POS) for x in
@@ -636,6 +637,9 @@ def _write_site(lib: Library, new: dict) -> None:
     if isinstance(new.get("today"), dict):             # the day's guide channel
         g = new["today"]
         st["today"] = normalize_guide({**g, "font": _font_choice(lib, g.get("font"))}, TODAY_DEFAULT)
+    if isinstance(new.get("start"), dict):             # the player's start screen
+        s = new["start"]
+        st["start"] = normalize_start({**s, "font": _font_choice(lib, s.get("font"))})
     if isinstance(new.get("meta_presets"), list):      # saved metadata blocks
         st["meta_presets"] = _meta_presets(new["meta_presets"])
     if isinstance(new.get("remote_key"), str):         # "" = remotes off

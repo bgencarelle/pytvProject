@@ -170,6 +170,9 @@
   <h2>Today channel – browser player</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">A second guide channel, for the whole day rather than what is coming up soon: midnight to midnight on the viewer's clock, a row for each hour and a column for each channel (the same channels as the guide), listing every video that starts in that hour, with its time and its words. Hours already gone are dimmed; what is on now is lit. When the day is longer than the screen it rolls up slowly, round and round; with more channels than fit across, the columns turn over every 20 seconds. Only the display – the schedule is the same. Silent; the local player doesn't show it.</p>
   <div id="todayset"></div>
+  <h2>Start screen – browser player</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">What a viewer sees when the browser wants a tap before it will play – an iPhone, or a browser that won't play by itself: big words with a hint under them. Its words, font, size and colours; the background one colour or a gradient from top to bottom. The local player doesn't show it.</p>
+  <div id="startset"></div>
   <h2>Captions – every channel</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channel looks tab); the default font is Century Schoolbook.</p>
   <div id="capstyle"></div>
@@ -272,6 +275,8 @@ function loadState(st) {
   S.guide.font = S.guide.font ? { folder: S.guide.font } : null;
   S.today = { on: false, number: 0, name: 'Today', span: 0, text: '{person}\n{phrase}', ...GUIDE_LOOKS[0].look, ...(st.site && st.site.today || {}) };
   S.today.font = S.today.font ? { folder: S.today.font } : null;
+  S.start = { ...START_DEFAULT, ...(st.site && st.site.start || {}) };
+  S.start.font = S.start.font ? { folder: S.start.font } : null;
   S.guideSpans = st.guide_spans || [0, 5, 10, 15, 30, 60, 120, 240];
   S.metaPresets = JSON.parse(JSON.stringify((st.site && st.site.meta_presets) || []));
   if (st.title_default) TITLE_DEFAULT = { ...st.title_default };
@@ -335,7 +340,7 @@ function loadWordsFont() {
 }
 // the font the players use for words when none is picked
 const wordsCss = () => (S.wordsFont && S.wordsFont.found ? `"${WORDS_FAM}",` : '') + '"DejaVu Sans",Arial,sans-serif';
-function redrawPreviews() { drawPreview(); if (S.tab === 'cards') drawCard(); if (S.tab === 'look') renderCapStyle(); }
+function redrawPreviews() { drawPreview(); if (S.tab === 'cards') drawCard(); if (S.tab === 'look') { renderCapStyle(); renderStart(); } }
 // an outline of pct % of the font size, as the players draw it
 function outlineCss(pct, color) {
   if (!(pct > 0)) return 'none';
@@ -361,14 +366,14 @@ const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringif
 // rename and delete beside them; "+ save" keeps what is set now.
 const rerender = () => S.tab === 'look' ? renderLook() : S.tab === 'cards' ? renderCards() : render();
 function snapshot() {             // all a preset can change, to undo it
-  return JSON.stringify({ settings: S.settings, siteLook: S.siteLook, guide: S.guide, today: S.today });
+  return JSON.stringify({ settings: S.settings, siteLook: S.siteLook, guide: S.guide, today: S.today, start: S.start });
 }
 function undoBar(msg, snap) {
   const bar = $('undo');
   bar.replaceChildren(el('span', { textContent: msg }),
     el('button', { textContent: 'Undo', onclick: () => {
       const v = JSON.parse(snap);
-      S.settings = v.settings; S.siteLook = v.siteLook; S.guide = v.guide; S.today = v.today;
+      S.settings = v.settings; S.siteLook = v.siteLook; S.guide = v.guide; S.today = v.today; S.start = v.start;
       bar.classList.remove('on'); markDirty(); rerender(); status('Undone.'); } }),
     el('button', { textContent: '×', title: 'Close', onclick: () => bar.classList.remove('on') }));
   bar.classList.add('on');
@@ -979,6 +984,53 @@ function renderCapStyle() {
       el('button', { textContent: 'default (yellow, black outline)', onclick: () => { Object.assign(c, CAP_STYLE_DEFAULT); markDirty(); renderCapStyle(); } }))));
 }
 
+// ── the start screen (browser player): before the first tap ────────────
+const START_DEFAULT = { title: 'PyTV', hint: 'tap, click or press any key to start', font: null, size: 100,
+  bg: '#000000', bg2: '', fg: '#00ff00', hint_color: '#88ff88' };
+const START_LOOKS = [
+  { name: 'Green on black', look: { bg: '#000000', bg2: '', fg: '#00ff00', hint_color: '#88ff88' } },
+  { name: 'Night blue', look: { bg: '#0b1630', bg2: '#2f5fc4', fg: '#ffd34d', hint_color: '#e8eefc' } },
+  { name: 'White on grey', look: { bg: '#444444', bg2: '#111111', fg: '#ffffff', hint_color: '#bbbbbb' } },
+  { name: 'Black on yellow', look: { bg: '#ffd400', bg2: '', fg: '#000000', hint_color: '#333333' } },
+];
+function renderStart() {
+  const s = S.start, fam = previewFont(s.font);
+  const title = el('div', { style: 'white-space:pre-line' }), hint = el('div', { style: 'margin-top:.4em' });
+  const pic = el('div', { style: `width:min(24rem,100%);aspect-ratio:${shapeCss()};container-type:size;box-sizing:border-box;padding:0 4%;` +
+    'display:flex;align-items:center;justify-content:center;text-align:center;overflow:hidden;border-radius:.3rem;border:1px solid var(--line)' },
+    el('div', {}, title, hint));
+  const paint = () => {
+    const k = s.size / 100;
+    pic.style.background = s.bg2 ? `linear-gradient(${s.bg}, ${s.bg2})` : s.bg;
+    pic.style.color = s.fg;
+    pic.style.fontFamily = (fam ? `"${fam}",` : '') + 'monospace';
+    title.style.fontSize = `${8 * k}cqh`; title.textContent = s.title;
+    hint.style.fontSize = `${2.5 * k}cqh`; hint.style.color = s.hint_color; hint.textContent = s.hint;
+  };
+  paint();
+  const ch = () => { markDirty(); paint(); };
+  const colour = (key, name) => [el('span', { textContent: name }),
+    el('input', { type: 'color', value: s[key] || '#000000', oninput: e => { s[key] = e.target.value; ch(); }, onchange: () => renderStart() })];
+  $('startset').replaceChildren(el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start' }, pic,
+    el('div', { style: 'display:flex;flex-direction:column;gap:.45rem;min-width:16rem;flex:1' },
+      el('label', { title: 'Up to three lines' }, 'Words ', el('textarea', { rows: 2, maxLength: 120, value: s.title, style: 'width:100%;vertical-align:top',
+        oninput: e => { s.title = e.target.value.split('\n').slice(0, 3).join('\n'); ch(); } })),
+      el('label', { title: 'Empty: none' }, 'Hint under them ', el('input', { type: 'text', maxLength: 120, value: s.hint, style: 'width:100%',
+        oninput: e => { s.hint = e.target.value; ch(); } })),
+      el('label', {}, 'Font ', (sel => { sel.options[0].textContent = 'Default font (monospace)'; return sel; })(fontSelect(s, () => renderStart()))),
+      el('label', { title: 'The words scale with the screen; this makes them bigger or smaller' }, `Size ${s.size}% `,
+        el('input', { type: 'range', min: 50, max: 200, step: 5, value: s.size, onchange: e => { s.size = Number(e.target.value); markDirty(); renderStart(); } })),
+      presetPicker({ label: 'Start screen colours', ready: START_LOOKS, hint: 'Ready-made colours', inUse: p => sameAs(s, p.look),
+        apply: p => { Object.assign(s, p.look); markDirty(); renderStart(); } }),
+      el('div', { style: 'display:grid;grid-template-columns:auto auto;gap:.25rem .6rem;align-items:center;justify-content:start' },
+        ...colour('fg', 'Words'), ...colour('hint_color', 'Hint'), ...colour('bg', s.bg2 ? 'Background, top' : 'Background'),
+        el('label', { title: 'A gradient from the top colour to this one' },
+          el('input', { type: 'checkbox', checked: !!s.bg2, onchange: e => { s.bg2 = e.target.checked ? (s.bg2 || '#333333') : ''; markDirty(); renderStart(); } }), ' gradient to'),
+        s.bg2 ? el('input', { type: 'color', value: s.bg2, oninput: e => { s.bg2 = e.target.value; ch(); } }) : el('span')),
+      el('button', { textContent: 'default (green on black)', style: 'align-self:flex-start',
+        onclick: () => { Object.assign(s, START_DEFAULT); markDirty(); renderStart(); } }))));
+}
+
 // ── the best picture the browser player sends (movies/pytv.json max_quality)
 function renderMaxQuality() {
   const R = S.renders, n = R.with_copies;
@@ -1098,6 +1150,7 @@ function fontUsers(file) {
   for (const p of S.titlePresets || []) if (p.style.font && p.style.font.folder === file) out.push(`title preset “${p.name}”`);
   if (S.guide.font && S.guide.font.folder === file) out.push('the guide');
   if (S.today.font && S.today.font.folder === file) out.push('the Today channel');
+  if (S.start.font && S.start.font.folder === file) out.push('the start screen');
   return out;
 }
 const SHAPES = [['4:3', '4:3 – classic TV'], ['16:9', '16:9 – widescreen'], ['3:2', '3:2'], ['1:1', '1:1 – square'], ['auto', 'the whole window']];
@@ -1156,6 +1209,7 @@ function renderLook() {
   renderCapStyle();
   renderFileText();
   renderGuide();
+  renderStart();
   renderRemote();
   $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
@@ -2228,7 +2282,7 @@ function planBody() {
   }
   return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked,
                                                   card_templates: S.cardTpls.filter(t => !t.builtin || t.changed).map(({ builtin, changed, ...t }) => t),
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, meta_presets: S.metaPresets,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, start: S.start, meta_presets: S.metaPresets,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })),
                                                   channel_presets: (S.chPresets || []).map(p => ({ name: p.name, settings: {

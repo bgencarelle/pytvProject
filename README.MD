@@ -493,6 +493,15 @@ words for each video, font, size and colours, as the guide.  Only the
 display: the schedule, and what each channel plays when, is the same.
 Browser player only.
 
+**Start screen** (setup page, *Look & fonts*, under the Today channel;
+saved in `movies/pytv.json` as `start`): what a viewer sees when the
+browser wants a tap before it will play (an iPhone, or any browser that
+refuses to play by itself, e.g. in Low Power Mode).  Its words (up to
+three lines, "PyTV" by default), the hint under them, font, size and
+colours (words, hint, background), the background one colour or a
+gradient from top to bottom, with a few ready-made colour sets.  A
+change reaches open players without a reload.  Browser player only.
+
 Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
 channel (the address bar follows channel changes, so a reload or a copied
 link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480|360|180` fixed picture

@@ -267,6 +267,10 @@ const HLS = HLS_ARG !== '0' && (APPLE || HLS_ARG === '1')
 // (iPhone logs: 170–240 ms late at a 30 ms lead) – begun with that, not
 // 30 ms (a start well off, a re-cue, the rest trimmed for seconds)
 if (APPLE && stGet('pytv.playLead') === null) S.playLead = 0.2;
+// …and an iPhone's HLS element, paused and untapped, never answers a seek
+// before its first play (every iPhone log): the warm-up goes first from
+// the start – not found out by a PRESEEK_S wait each first visit
+if (APPLE && HLS) S.noPreSeek = true;
 S.noHls = new Set();                   // clips whose playlist failed: whole
 function clipUrl(base) {
   const q = S.q && S.q !== 'source' ? S.q : '';
@@ -629,8 +633,24 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
         v.muted = wantMuted(v);
         setTimeout(cue, 0);
       };
-      if (p) p.then(() => setTimeout(done, 120), done); else done();
-      setTimeout(done, 2000);          // a play() that never settles (an iPhone) holds up nothing
+      // refused (an iPhone's Low Power Mode, or no muted autoplay): no
+      // play before a tap – a seek after it never answers either (the
+      // element loads nothing), and the reloads loop on "tuning" for ever.
+      // The start screen instead: the tap (soundOn) starts it all again
+      const refused = () => {
+        if (over || v._armId !== id) return;
+        over = true;
+        v._warm = false;
+        LOG(`${v.id} warm-up play refused → tap to start`);
+        needTap();
+      };
+      if (p) {
+        p.then(() => setTimeout(done, 120),
+          (e) => (e && e.name === 'NotAllowedError' ? refused() : done()));
+      } else done();
+      // a play() that never settles (an iPhone) holds up nothing – unless
+      // it never began (paused again: refused without a word)
+      setTimeout(() => (v.paused && v.readyState < 3 ? refused() : done()), 2000);
       return;
     }
     if (Math.abs(v.currentTime - pos) < 0.0005 && !v.seeking) return fire();
@@ -787,7 +807,12 @@ function upgrade(chan, idx, offUs, left) {
     if (standby.readyState < 2 || wallNow() - standby._startWall < 1) return;
     const err = standby.currentTime - offUs / 1e6 - S.audioBias;
     if (Math.abs(err) > START_FIX) {
-      LOG(`${standby.id} step-up ${(err * 1000).toFixed(0)} ms off → cued again`);
+      // a second into it, at rate 1: the error is its start-up delay – the
+      // next try allows for it (else it misses again by as much: an
+      // iPhone's probe, its first real start, ~0.1–0.25 s late twice over)
+      const lead = standby._lead ?? S.playLead;
+      standby._lead = Math.min(LEAD_MAX, Math.max(0, lead - err));
+      LOG(`${standby.id} step-up ${(err * 1000).toFixed(0)} ms off → cued again, lead ${(standby._lead * 1000).toFixed(0)} ms`);
       stop(standby);
       return;
     }
@@ -2330,6 +2355,7 @@ async function newSettings(v) {
     const before = JSON.stringify(chanOf(S.ch) || null);
     S.sched = s;
     applyScreen(s.screen);
+    applyStart(s.start_screen);
     S.cards = Object.values(s.channels)
       .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
     const qBefore = S.q;
@@ -2380,6 +2406,17 @@ function soundOn() {
   vids.forEach((v) => { v.muted = wantMuted(v); });
   $('sound').classList.remove('on');
   if (!S.started) start();
+}
+// the start screen's look (the setup page: Look & fonts → Start screen)
+function applyStart(s) {
+  if (!s) return;
+  const st = $('start'), ff = capFont(s.font);
+  const bg = s.bg2 ? `linear-gradient(${s.bg}, ${s.bg2})` : s.bg;
+  st.style.cssText = `--s-bg:${bg};--s-fg:${s.fg};--s-hint:${s.hint_color};--s-k:${(s.size || 100) / 100};` +
+    (ff ? `--s-font:'${ff}', monospace;` : '');
+  const box = st.firstElementChild;
+  box.replaceChildren(document.createTextNode(s.title || ''));
+  if (s.hint) box.append(Object.assign(document.createElement('small'), { textContent: s.hint }));
 }
 function startMuted() {
   S.muted = true;
@@ -2443,6 +2480,7 @@ async function main() {
   pickQuality(qs);
   logPath(qs);
   applyScreen(S.sched.screen);
+  applyStart(S.sched.start_screen);
 
   const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
   // captions shown?  ?cc=1/0 in the link, else this viewer's last choice
