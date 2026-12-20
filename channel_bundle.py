@@ -482,6 +482,9 @@ def read_bundle(data: bytes) -> tuple[dict, zipfile.ZipFile]:
         d = str(c.get("dir", ""))
         if not (CHAN_RE.match(d) or re.fullmatch(rf"{HIDDEN_DIR}/[^/\\.][^/\\]*", d)):
             raise ValueError(f"bad channel folder in the export: {d!r}")
+        card = c.get("card")
+        if card is not None and not CARD_RE.match(str(card)):
+            raise ValueError(f"bad card name in the export: {card!r}")
         for e in c.get("entries") or []:
             n = str(e.get("name", ""))
             if not n or "/" in n or "\\" in n or n.startswith("."):
@@ -594,12 +597,14 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
         os.makedirs(d, exist_ok=True)
         kept = _clear(d, notes)
         sizes = {}
+        linked = 0                          # entries put in place (found or copy only)
         for e in c["entries"]:
             p = found[c["dir"]].get(e["name"])
             if not p and e["name"] in only[c["dir"]]:
                 if e["name"] not in kept:          # where it was: inside this movies folder, or its old path
                     os.symlink(os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"],
                                os.path.join(d, e["name"]))
+                    linked += 1
                 continue
             if not p:
                 continue
@@ -607,6 +612,7 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
                 notes.append(f"{c['dir']}: {e['name']} is a real file here – left as it is")
                 continue
             _link(p, os.path.join(d, e["name"]), root)
+            linked += 1
             if not e["dir"]:
                 sizes[e["name"]] = e.get("size")
         if c.get("card"):
@@ -622,7 +628,9 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
             with open(os.path.join(d, SETTINGS), "w", encoding="utf-8") as fh:
                 json.dump(c["settings"], fh, indent=2)
         pl = c.get("playlist")
-        if pl:
+        # nothing of it here: no playlist – the builder writes none for an
+        # empty folder, so the export's would stay and look the same
+        if pl and (linked or any(e["name"] in kept for e in c["entries"])):
             # the other machine's lengths, kept: a file of the same size is
             # taken as the same file, so the builder doesn't measure it again
             probe = {}
@@ -655,7 +663,7 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
     ids = timeline_ids(root)
     for c in plan["channels"]:
         c["tl_here"] = ids.get(c["dir"])
-        c["same"] = bool(c["tl"]) and c["tl"] == c["tl_here"]
+        c["same"] = bool(c["tl"]) and c["tl"] == c["tl_here"] and not c["missing"]
     with open(os.path.join(root, CHANGED_STAMP), "w") as fh:   # running players reload
         fh.write(f"{time.time()}\n")
     plan["notes"] = notes
@@ -669,7 +677,9 @@ def report(plan: dict) -> str:
         n, m, o = len(c["found"]), len(c["missing"]), len(c.get("copy_only", []))
         state = ""
         if "same" in c:
-            state = "  ✓ same timeline" if c["same"] else f"  ✗ timeline differs ({c.get('tl_here')} here, {c['tl']} there)"
+            state = ("  ✓ same timeline" if c["same"] else
+                     f"  ✗ not the same timeline: {m} missing" if m else
+                     f"  ✗ timeline differs ({c.get('tl_here')} here, {c['tl']} there)")
         what = (f"follows {c['follow']}" if c.get("follow") else
                 f"{n} of {n + m + o} found" + (f", {o} copy only" if o else ""))
         lines.append(f"{c['dir']:<24} {what}{' (new here)' if not c['exists'] else ''}{state}")
@@ -704,6 +714,13 @@ def read_source(src: str) -> tuple[bytes, str | None, dict | None]:
         cj = _read_json(os.path.join(src, COPIES_JSON))
         if cj and cj.get("format") != COPIES_FORMAT:
             raise ValueError(f"{COPIES_JSON} in {src} is not a PyTV copies list")
+        for k, ent in ((cj or {}).get("videos") or {}).items():   # nothing outside its folders
+            if not isinstance(ent, dict):
+                raise ValueError(f"bad entry in {COPIES_JSON}: {k!r}")
+            names = [e.get("file") for e in (ent.get("rungs") or {}).values() if isinstance(e, dict)]
+            for n in [ent.get("original")] + names + [ent.get("srt")]:
+                if n is not None and not _in("x", n):
+                    raise ValueError(f"bad file name in {COPIES_JSON}: {n!r}")
         return data, src, cj
     with open(src, "rb") as f:
         return f.read(), None, None
@@ -782,8 +799,9 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
                     _put(s, d, tally)
                 if ent.get("original") and not originals_in_place:
                     s = _in(os.path.join(folder, ORIGINALS_DIR), ent["original"])
-                    if s and os.path.isfile(s):
-                        _put(s, os.path.join(lib_to, ent["original"]), tally)
+                    d = _in(lib_to, ent["original"])
+                    if s and d and os.path.isfile(s):
+                        _put(s, d, tally)
 
     def merge(plan, man, notes):
         if not vids:
@@ -853,7 +871,7 @@ def _incoming(root: str, folder: str | None, vids: dict, lib_to: str) -> dict:
                  for n in [e.get("file") for e in (ent.get("rungs") or {}).values()] + [ent.get("srt")] if n]
         if ent.get("original") and lib_to:
             pairs.append((_in(os.path.join(folder, ORIGINALS_DIR), ent["original"]),
-                          os.path.join(lib_to, ent["original"])))
+                          _in(lib_to, ent["original"])))
         for s, d in pairs:
             if not (s and d and os.path.isfile(s)):
                 continue
@@ -905,7 +923,7 @@ def plays_report(rows: list[dict]) -> str:
     """plays() as text: chan_01: 595 × 480p copy here (original there)."""
     lines = []
     for r in rows:
-        same = "✓ same timeline" if r["tl"] and r["tl"] == r["tl_here"] else (
+        same = "✓ same timeline" if r["tl"] and r["tl"] == r["tl_here"] and not r["missing"] else (
             f"✗ timeline differs ({r['tl_here'] or 'none'} here, {r['tl'] or 'none'} there)")
         what = ", ".join(f"{n} × {h} here ({t} there)" if h != t else f"{n} × {h} both"
                          for (h, t), n in r["pairs"]) or "no videos"
