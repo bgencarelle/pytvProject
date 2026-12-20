@@ -32,15 +32,11 @@ CODE_AT_START = code_files()      # to notice updated code (a Save then restarts
 
 # ── helpers ────────────────────────────────────────────────────────────────
 def _probe_len(fp: str) -> float:
-    """Best-effort clip length in seconds (0.0 on failure)."""
-    try:
-        import av
-        with av.open(fp) as c:
-            v  = next((s for s in c.streams if s.type == "video"), None)
-            tb = v.time_base if v else c.streams[0].time_base
-            return float((v.duration or c.duration or 0) * tb)
-    except Exception:
-        return 0.0
+    """Best-effort clip length in seconds (0.0 on failure) – the playlist
+    builder's own measure (a container's length is in AV_TIME_BASE, not
+    the stream's time base: a card's sound was cut at the wrong place)."""
+    from playlist_builder import _probe_duration_us
+    return _probe_duration_us(fp) / 1_000_000
 
 
 def _card_now(ch_mgr: ChannelManager, ch: int, ref_time: float, when: float | None = None):
@@ -190,6 +186,10 @@ class TVEmulator:
         self.force_overlay  = False
         self.show_captions  = self.ch_mgr.captions_default   # "c" switches
         self._cc_toast      = 0.0                             # "Captions on/off" until
+        self._toast_msg     = ""                              # what it says
+        self.volume         = 1.0                             # the remote's (or +/−) volume, 0–1
+        self.muted          = False                           # m / the remote's mute
+        self._base_vol      = 1.0                             # what is playing wants (a card's sound: less)
         self.title_at       = time.time()                     # tuned in: the title shows
         self._overlay_shown = False
         self._pause_key     = None
@@ -288,13 +288,22 @@ class TVEmulator:
         # an original deleted after web_copies.py copied it plays its copy
         return playable(chan.path) if chan.path != PAUSE_SENTINEL else chan.path, off
 
+    def _set_vol(self, base: float) -> None:
+        """What is playing wants *base* (1.0; a card's sound its own), at
+        the viewer's volume, nothing while muted."""
+        self._base_vol = base
+        self.player.set_volume(0.0 if self.muted else base * self.volume)
+
+    def _sound_toast(self, msg: str) -> None:
+        self._toast_msg, self._cc_toast, self._dirty = msg, time.time() + 1.5, True
+
     def _open_channel(self, ch: int, overlay: bool = True):
         # The player is told *when* this offset is due and locks to the wall
         # clock from there, so open/seek latency doesn't become drift.
         now = time.time()
         path, off = self._path_off(ch, now)
         if path not in (PAUSE_SENTINEL, self.static_fp):
-            self.player.set_volume(1.0)
+            self._set_vol(1.0)
             self.player.open(path, off, at=now)
         elif path == PAUSE_SENTINEL:
             self._card_sound(ch, now)
@@ -321,7 +330,7 @@ class TVEmulator:
         if self._sound_len[fp] and t >= self._sound_len[fp] - 0.05:
             self.player.close()                 # it is over already
             return
-        self.player.set_volume(card[3]["volume"])
+        self._set_vol(card[3]["volume"])
         self.player.open(fp, t, at=now)
 
     # ── static-masked transition -----------------------------------------
@@ -330,7 +339,7 @@ class TVEmulator:
         # keyframe seek is fine here
         off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
         self.player.open(self.static_fp, off, accurate=False)
-        self.player.set_volume(1.0)
+        self._set_vol(1.0)
 
         self.phase        = "static"
         self.static_start = time.time()
@@ -359,7 +368,7 @@ class TVEmulator:
         path = self.curr_path
         w, h = self.display.size
         if time.time() < self._cc_toast:            # brief "Captions on/off"
-            msg = f"Captions {'on' if self.show_captions else 'off'}"
+            msg = self._toast_msg
             size = h // 24
             key = ("cctoast", msg, size)
             make = lambda: text_image(msg, get_font(size), (0, 255, 0),
@@ -403,8 +412,20 @@ class TVEmulator:
                     self.force_overlay ^= True
                 elif t == "toggle_captions":
                     self.show_captions = not self.show_captions
-                    self._cc_toast = time.time() + 1.5
-                    self._dirty = True
+                    self._sound_toast(f"Captions {'on' if self.show_captions else 'off'}")
+                elif t in ("set_volume", "adjust_volume"):
+                    v = act.get("level") if t == "set_volume" else self.volume + act.get("delta", 0.0)
+                    if isinstance(v, (int, float)) and math.isfinite(v):
+                        self.volume = round(min(1.0, max(0.0, v)), 2)
+                        self.muted = False          # turning it up or down brings the sound back
+                        self._set_vol(self._base_vol)
+                        self._sound_toast(f"Volume {round(self.volume * 100)} %")
+                elif t == "mute":
+                    on = act.get("on")
+                    self.muted = (not self.muted) if on is None else bool(on)
+                    self._set_vol(self._base_vol)
+                    self._sound_toast("Sound off" if self.muted
+                                      else f"Sound on · {round(self.volume * 100)} %")
                 elif t == "switch_channel":
                     dest = act["to"]
                     if dest == "next":
@@ -431,7 +452,7 @@ class TVEmulator:
                     if path != self.curr_path:
                         self.curr_path = path
                         if path not in (PAUSE_SENTINEL, self.static_fp):
-                            self.player.set_volume(1.0)
+                            self._set_vol(1.0)
                             self.player.open(path, off, at=now)
                         elif path == PAUSE_SENTINEL:
                             self._card_sound(self.curr_ch, now)   # a card: its sound

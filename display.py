@@ -291,6 +291,8 @@ class Display:
                 glfw.KEY_ESCAPE: "escape", glfw.KEY_SPACE: "space",
                 glfw.KEY_LEFT: "left", glfw.KEY_RIGHT: "right",
                 glfw.KEY_UP: "up", glfw.KEY_DOWN: "down",
+                glfw.KEY_EQUAL: "equal", glfw.KEY_KP_ADD: "plus",
+                glfw.KEY_MINUS: "minus", glfw.KEY_KP_SUBTRACT: "minus",
             }
         name = Display._KEYNAMES.get(key)
         if name is None and (glfw.KEY_A <= key <= glfw.KEY_Z):

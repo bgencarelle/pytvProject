@@ -63,6 +63,7 @@ KEYS = {
     163: "next", 165: "prev",                     # KEY_NEXTSONG / PREVIOUSSONG
     352: "badge", 28: "badge", 358: "badge",      # KEY_OK, KEY_ENTER, KEY_INFO
     370: "captions",                              # KEY_SUBTITLE
+    115: "vol_up", 114: "vol_down", 113: "mute",  # KEY_VOLUMEUP / DOWN, KEY_MUTE
 }
 DIGITS = {11: "0", **{c: str(c - 1) for c in range(2, 11)},        # KEY_0..9
           **{0x200 + d: str(d) for d in range(10)},                # KEY_NUMERIC_0..9
@@ -72,7 +73,10 @@ DIGITS = {11: "0", **{c: str(c - 1) for c in range(2, 11)},        # KEY_0..9
 CEC = {"channel up": "next", "channel down": "prev", "up": "next", "down": "prev",
        "right": "next", "left": "prev", "forward": "next", "backward": "prev",
        "select": "badge", "enter": "badge", "display information": "badge",
-       "electronic program guide": "badge", "sub picture": "captions"}
+       "electronic program guide": "badge", "sub picture": "captions",
+       # most TVs keep their volume buttons; one set to pass them on (an
+       # audio system over CEC) sends these
+       "volume up": "vol_up", "volume down": "vol_down", "mute": "mute"}
 CEC_RE = re.compile(r"key pressed:\s*([a-z0-9 ()+-]+?)\s*\(\s*[0-9a-f]+", re.I)
 
 EV_KEY = 1

@@ -89,7 +89,7 @@ def run_browser(sink: str, a, secs: float) -> threading.Thread:
                 env=dict(os.environ, PULSE_SINK=sink))
             p = b.new_page(viewport={"width": 640, "height": 360})
             p.goto(f"http://localhost:{a.port}/player?ch={a.channel}"
-                   f"&audio_bias_ms={a.bias}&steady=0")
+                   f"&audio_bias_ms={a.bias}&steady={'1' if a.steady else '0'}")
             p.wait_for_timeout(secs * 1000)
             b.close()
     t = threading.Thread(target=go, daemon=True)
@@ -108,6 +108,8 @@ def main() -> int:
     ap.add_argument("--stagger", type=float, default=3,
                     help="start B this many seconds after A")
     ap.add_argument("--bias", type=float, default=0, help="browser audio_bias_ms")
+    ap.add_argument("--steady", action="store_true",
+                    help="browser in its default (public site) sync mode, not tight ?steady=0")
     ap.add_argument("--repo-a", default=ROOT)
     ap.add_argument("--repo-b", default=ROOT)
     ap.add_argument("--port", type=int, default=8097)

@@ -47,6 +47,8 @@
   button { font: inherit; padding: .25rem .6rem; border-radius: .35rem; border: 1px solid var(--line); background: transparent; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .4; cursor: default; }
+  .btn { display: inline-block; font: inherit; padding: .25rem .6rem; border-radius: .35rem; border: 1px solid var(--line); cursor: pointer; color: inherit; text-decoration: none; margin-right: .4rem; }
+  #xfer > label:not(.btn) { display: block; margin: .3rem 0; }
   .chips button.sel { background: var(--accent); color: #fff; border-color: var(--accent); }
   .crumbs a { cursor: pointer; text-decoration: underline; }
   #status { padding: .4rem 1rem; border-top: 1px solid var(--line); min-height: 2em; white-space: pre-wrap; }
@@ -183,6 +185,14 @@
   <h2>Remote control</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">Lets a TV remote, an IR remote on a Raspberry Pi (utilities/remote_bridge.py) or any script change channels on one screen of the site. Open that screen with <code>?remote=&lt;name&gt;</code>; the remote sends to that name with this key. Keep the key to yourself – whoever has it can change channels on your screens (only on screens opened with ?remote=). A kiosk's own player (runKiosk.sh) needs no key.</p>
   <div id="remotekey"></div>
+  <h2>Copy channels – to and from another machine</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">For the web server and a local player (or two players) to show the same channel at the same moment, they need the same channels. <b>Export</b> saves them all as one small file – channels, order, lengths, cards, settings, fonts and sounds, but not the videos. Copy the videos to the other machine yourself (rsync, a disk), then <b>Import</b> the file there: each video is found again in the library folders (same path, or same name and size) and every channel is checked. “Same timeline” means it plays in step with the machine it came from. On a machine without a browser: <code>utilities/channels_sync.py</code>.</p>
+  <div id="xfer"><a id="xexport" class="btn" href="api/export" download>Export channels</a>
+    <label class="btn">Import… <input type="file" id="ximport" accept=".zip" hidden></label>
+    <label><input type="checkbox" id="xsite" checked> with the site's settings (looks, Guide, start screen – not the remote key)</label>
+    <label><input type="checkbox" id="xothers"> empty channels here that the file doesn't have</label>
+    <pre id="xreport" class="muted" style="white-space:pre-wrap;max-height:22rem;overflow:auto"></pre>
+    <button id="xapply" hidden>Import these channels</button></div>
   <h2>Trying it out</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">While this page is open, the player in this browser has one extra key (viewers don't): <b>q</b> steps through the picture versions – auto, original, then each size of copy there is – and says which file this clip really plays. <b>i</b> shows the info, with the quality in use.</p>
   <div id="tryplayer"></div>
@@ -2308,6 +2318,41 @@ async function save(finish) {
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
 }
+// ── copy channels: import (a look first, then for real) ───────────────
+let XFILE = null;
+async function xImport(apply) {
+  const f = XFILE; if (!f) return;
+  const q = `apply=${apply ? 1 : 0}&site=${$('xsite').checked ? 1 : 0}&others=${$('xothers').checked ? 1 : 0}`;
+  status(apply ? 'Importing (rebuilding playlists)…' : `Reading ${f.name}…`);
+  $('xapply').disabled = true;
+  try {
+    const r = await fetch('api/import?' + q, { method: 'POST', body: f,
+      headers: { 'X-Token': TOKEN, 'Content-Type': 'application/zip' } });
+    const j = await r.json().catch(() => ({ error: r.status === 413 ? 'too big for the web server' : r.statusText }));
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    $('xreport').textContent = j.text;
+    const miss = j.channels.reduce((n, c) => n + c.missing.length, 0);
+    if (!apply) {
+      $('xapply').hidden = false; $('xapply').disabled = false;
+      status(miss ? `${miss} video(s) not found here – those channels will differ. Copy them over (or add their folder with --library) and pick the file again.`
+                  : 'Every video found. Import replaces these channels here (real files in them stay).');
+      return;
+    }
+    XFILE = null; $('ximport').value = ''; $('xapply').hidden = true;
+    loadState(j.state); rerender(); markDirty(false);
+    api('api/fonts').then(f => { FONTS = f; rerender(); }).catch(() => {});   // it may have brought fonts
+    const bad = j.channels.filter(c => !c.same).map(c => c.dir);
+    status((bad.length ? `Imported – ${bad.join(', ')} not the same timeline.` : 'Imported – every channel on the same timeline.')
+           + (j.player && j.player.length ? '\n' + j.player.join('\n') : ''));
+  } catch (e) { status('⚠ ' + e.message); $('xapply').disabled = false; }
+}
+$('ximport').onchange = e => {
+  XFILE = e.target.files[0] || null; $('xapply').hidden = true; $('xreport').textContent = '';
+  if (XFILE && S.dirty && !confirm('There are unsaved changes – an import replaces them. Go on?')) { XFILE = null; e.target.value = ''; return; }
+  xImport(false);
+};
+$('xapply').onclick = () => xImport(true);
+$('xothers').onchange = () => XFILE && xImport(false);
 $('ccdefault').onchange = () => markDirty();
 $('save').onclick = () => save(false);
 $('finish').onclick = () => save(true);

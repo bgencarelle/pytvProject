@@ -61,7 +61,7 @@ import hls
 import cards
 import chrony_status
 import config
-from channel_manager import (CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
+from channel_manager import (timeline_id, CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
                              TITLE_FADE, TITLE_POS, TITLE_DEFAULT, GUIDE_COLOURS,
                              ChannelManager, code_changed, code_files)
 from ordering import copy_path, playable
@@ -281,6 +281,7 @@ def _chan_json(chan, media_prefix: str, memo: dict | None = None) -> dict:
         "start_us": chan.start_us,
         "total_us": chan.total_us,
         "shift_us": chan.shift_us,        # runs this far ahead of the clock
+        "tl": timeline_id(chan),          # the same on every machine playing it in step
         "up_next": chan.up_next,
         "subs": subs,                     # 1 per file with captions (None: none)
         "caption_font": _font_url(chan.caption_font),
@@ -940,6 +941,18 @@ def _events(h, ch_mgr: ChannelManager) -> bool:
     return True
 
 
+def _num(qs: dict, key: str, default: float | None) -> float | None:
+    """A finite number from the query (*default* when absent), else None."""
+    raw = qs.get(key, [""])[0].strip()
+    if not raw:
+        return default
+    try:
+        x = float(raw)
+    except ValueError:
+        return None
+    return x if math.isfinite(x) else None
+
+
 def action_from_query(qs: dict) -> dict | None:
     """Same /action?cmd=… vocabulary as web_remote.py."""
     cmd = qs.get("cmd", [""])[0]
@@ -960,6 +973,19 @@ def action_from_query(qs: dict) -> dict | None:
         return {"type": "toggle_overlay"}
     if cmd == "captions":
         return {"type": "toggle_captions"}
+    if cmd in ("vol_up", "vol_down"):   # a step, 10 % unless &step=<1–100>
+        step = _num(qs, "step", 10)
+        if step is None or not 0 < step <= 100:
+            return None
+        return {"type": "adjust_volume", "delta": (step if cmd == "vol_up" else -step) / 100.0}
+    if cmd == "volume":                 # &level=<0–100>
+        level = _num(qs, "level", None)
+        if level is None or not 0 <= level <= 100:
+            return None
+        return {"type": "set_volume", "level": level / 100.0}
+    if cmd == "mute":                   # &on=1|0, none: switched
+        on = qs.get("on", [""])[0].strip().lower()
+        return {"type": "mute", "on": None if on == "" else on in ("1", "true", "on", "yes")}
     if cmd == "offset":
         try:
             ms = float(qs.get("ms", ["0"])[0])

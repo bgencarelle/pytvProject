@@ -58,6 +58,13 @@ class EventManager:
             return {"type": "toggle_fullscreen"}
         if key == "c":
             return {"type": "toggle_captions"}
+        # m: sound off/on; +/−: volume, 10 % a press (as the browser player)
+        if key == "m":
+            return {"type": "mute", "on": None}
+        if key in ("plus", "equal"):
+            return {"type": "adjust_volume", "delta": +0.1}
+        if key == "minus":
+            return {"type": "adjust_volume", "delta": -0.1}
 
         # "1"/"2" shift the schedule by ±1 ms, "3"/"4" by ±100 ms
         if key == "1":

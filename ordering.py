@@ -19,15 +19,19 @@ import json
 import os
 import re
 import threading
+import unicodedata
 
 VIDEO_RE = re.compile(r"\.(?:mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
 _NUM = re.compile(r"(\d+)")
 
 
 def natural_key(name: str) -> tuple:
-    """Sort key: text parts case-blind, digit runs by value."""
-    parts = _NUM.split(name.casefold())
-    return (tuple(int(p) if i % 2 else p for i, p in enumerate(parts)), name)
+    """Sort key: text parts case-blind, digit runs by value.  Names are
+    compared in one Unicode form (NFC): a Mac writes "é" as e + accent, Linux
+    as one letter – the same folder must play in the same order on both."""
+    norm = unicodedata.normalize("NFC", name)
+    parts = _NUM.split(norm.casefold())
+    return (tuple(int(p) if i % 2 else p for i, p in enumerate(parts)), norm)
 
 
 def natural_sorted(names) -> list:

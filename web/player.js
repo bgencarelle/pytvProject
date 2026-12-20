@@ -79,6 +79,9 @@ const S = {
   loads: 0,             // loads finished this visit (the first is often slow)
   startsMeasured: 0,    // starts whose error was measured this visit (audioCheck)
   muted: false,         // playing without sound until the first tap
+  // the viewer's (or a remote's) volume and mute – kept for the next visit
+  volume: Math.max(0, Math.min(1, Number(stGet('pytv.volume') ?? 1) || 0)),
+  userMute: stGet('pytv.mute') === '1',
   busySince: 0,         // when the screen began waiting for a video
   stalls: [],           // wall times the playing video ran out of data
 };
@@ -462,7 +465,7 @@ function learnLag(sec, durS = 0, allowDown = true) {
 // muted: until the first tap, and a hidden step-up probe until it takes
 // over – an iPhone pauses the picture on screen when another element
 // starts playing with sound
-const wantMuted = (v) => S.muted || !!v._probe;
+const wantMuted = (v) => S.muted || S.userMute || !!v._probe;
 function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   const id = (v._armId = (v._armId || 0) + 1);
   v._probe = quiet;
@@ -1010,6 +1013,35 @@ function initAudio() {
   return actx;
 }
 
+// the static's hiss at the viewer's volume (nothing while muted)
+const hissLook = () => ({ ...S.look, hiss: (S.look.hiss || 0) * (S.muted || S.userMute ? 0 : S.volume) });
+// volume and mute, on everything that sounds: the videos, a card's sound,
+// the static's hiss.  (An iPhone ignores a page's volume – its own buttons
+// set it – mute works there too.)
+function applySound() {
+  vids.forEach((v) => { v.muted = wantMuted(v); v.volume = S.volume; });
+  cardAudio.muted = S.muted || S.userMute;
+  if (cardAudio.src && !cardAudio.paused) {
+    const tpl = cardAudio._tpl;
+    cardAudio.volume = Math.max(0, Math.min(1, tpl ? tpl.volume ?? 0.8 : 0.8)) * S.volume;
+  }
+  if (hiss && S.phase === 'static') hiss.on(hissLook());
+}
+function setVolume(v) {
+  S.volume = Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
+  S.userMute = false;                 // turning it up (or down) brings the sound back, as on a TV
+  stSet('pytv.volume', String(S.volume));
+  stSet('pytv.mute', '0');
+  applySound();
+  toast(`Volume ${Math.round(S.volume * 100)} %`);
+}
+function setMute(on) {
+  S.userMute = on == null ? !S.userMute : !!on;
+  stSet('pytv.mute', S.userMute ? '1' : '0');
+  applySound();
+  toast(S.userMute ? 'Sound off' : `Sound on · ${Math.round(S.volume * 100)} %`);
+}
+
 function beginStatic(dest) {
   const t = wallNow();
   S.phase = 'static';
@@ -1022,7 +1054,7 @@ function beginStatic(dest) {
   hidePause();
   cv.classList.add('on');                 // shown first: it is sized to the screen
   fxStatic.start(S.look);
-  if (hiss) hiss.on(S.look);
+  if (hiss) hiss.on(hissLook());
   // cue the destination to start exactly when the burst ends – or, where
   // loading takes longer than the burst (a phone), as soon as it can be
   // ready; the static runs on until then
@@ -1153,8 +1185,9 @@ function cardSound(tpl, t, fresh) {
   if (!tpl.sound) { if (!cardAudio.paused) cardAudio.pause(); return; }
   const url = new URL(tpl.sound, location.href).href;
   if (cardAudio.src !== url) cardAudio.src = url;
-  cardAudio.volume = Math.max(0, Math.min(1, tpl.volume ?? 0.8));
-  cardAudio.muted = S.muted;
+  cardAudio._tpl = tpl;
+  cardAudio.volume = Math.max(0, Math.min(1, tpl.volume ?? 0.8)) * S.volume;
+  cardAudio.muted = S.muted || S.userMute;
   const dur = cardAudio.duration;
   if (Number.isFinite(dur) && t >= dur) { if (!cardAudio.paused) cardAudio.pause(); return; }
   // paused (not loaded yet, or play() refused): tried again once a second,
@@ -1321,7 +1354,7 @@ function drawOverlays(t) {
   if (chan) {
     const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
-    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)} (${chan.files.length})` + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : '') +
+    lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)} (${chan.files.length})` + (chan.tl ? `  timeline ${chan.tl}` : '') + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : '') +
                  (chan.follow ? `  follows ${/^\d+$/.test(chan.follow) ? 'channel ' + chan.follow : chan.follow.slice(1)}` : ''),
       `Current    ${name}  ${fmtHMS(offUs / 1e6)} / ${fmtHMS(chan.durations_us[idx] / 1e6)}`,
       `Next       ${chan.names[nextReal(chan, idx, +1)]}`);
@@ -1381,6 +1414,10 @@ function act(a) {
       stSet('pytv.captions', S.cc ? '1' : '0');   // this viewer's choice
       toast(`Captions ${S.cc ? 'on' : 'off'}`);
       break;
+    // volume: level 0–1, or a step (±); mute: on true/false, or none: switched
+    case 'set_volume': if (Number.isFinite(a.level)) setVolume(a.level); break;
+    case 'adjust_volume': if (Number.isFinite(a.delta)) setVolume(S.volume + a.delta); break;
+    case 'mute': setMute(a.on); break;
     case 'toggle_fullscreen':
       if (document.fullscreenElement) document.exitFullscreen();
       else document.documentElement.requestFullscreen().catch(() => {});
@@ -1393,6 +1430,7 @@ window.pytvAct = act;
 // – they arrive as these keys) and media buttons all change channel.
 const NEXT = { type: 'switch_channel', to: 'next' }, PREV = { type: 'switch_channel', to: 'prev' };
 const BADGE = { type: 'show_badge' }, CC = { type: 'toggle_captions' };
+const VOL_UP = { type: 'adjust_volume', delta: +0.1 }, VOL_DOWN = { type: 'adjust_volume', delta: -0.1 };
 const KEYS = {
   ArrowRight: NEXT, ' ': NEXT, ArrowLeft: PREV,
   ArrowUp: NEXT, ArrowDown: PREV, PageUp: NEXT, PageDown: PREV,         // CH+ / CH−
@@ -1401,6 +1439,8 @@ const KEYS = {
   i: { type: 'toggle_overlay' },
   f: { type: 'toggle_fullscreen' },
   c: CC,
+  m: { type: 'mute' }, AudioVolumeMute: { type: 'mute' },
+  '+': VOL_UP, '=': VOL_UP, '-': VOL_DOWN, _: VOL_DOWN,
 };
 // sync tuning: only with ?debug – on a remote, digits pick a channel
 const TUNE = {
@@ -1412,7 +1452,8 @@ const TUNE = {
   6: { type: 'adjust_audio_bias', delta: -0.001 },
 };
 // some TV browsers send CH+/CH− only as key codes (Samsung, LG: 427/428)
-const KEYCODES = { 427: NEXT, 428: PREV, 33: NEXT, 34: PREV, 457: BADGE, 460: CC };
+const KEYCODES = { 427: NEXT, 428: PREV, 33: NEXT, 34: PREV, 457: BADGE, 460: CC,
+  447: VOL_UP, 448: VOL_DOWN, 449: { type: 'mute' } };   // volume keys, where the TV passes them on
 let digits = '', digitTimer = 0;
 function typeDigit(d) {                 // "1", "2" → channel 12, like a TV
   digits = (digits + d).slice(-3);
@@ -2496,6 +2537,7 @@ async function main() {
   S.overlayUntil = wallNow() + S.sched.overlay_duration;
   vids.forEach((v) => {
     v.preservesPitch = false;          // tiny rate trims: resample, don't stretch
+    v.volume = S.volume;               // the viewer's last volume
     v._state = 'idle';
     v.addEventListener('waiting', () => stalled(v));
     v.addEventListener('progress', () => { v._prog = performance.now(); });   // data arriving (arm: not stuck)

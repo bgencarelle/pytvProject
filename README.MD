@@ -527,7 +527,18 @@ Channels are changed by GET requests to the player's server:
 /action?cmd=ch&n=12                       channel 12 (or n=<hidden name>)
 /action?cmd=badge                         show the channel badge
 /action?cmd=captions | info               captions on/off, info overlay
+/action?cmd=vol_up | vol_down             volume ± 10 % (&step=1–100 for another step)
+/action?cmd=volume&level=40               volume 40 % (0–100)
+/action?cmd=mute                          sound off / on (&on=1 or &on=0 to set it)
 ```
+
+Volume and mute are each screen's own (a browser keeps them for the next
+visit); a volume change brings a muted screen's sound back, as on a TV.
+They act on the videos, the cards' sounds and the static's hiss.  An
+iPhone ignores a page's volume (its own buttons set it); mute works there.
+A script on a kiosk's page can call `pytvAct({type: 'set_volume', level: 0.4})`,
+`{type: 'adjust_volume', delta: -0.1}` or `{type: 'mute', on: true}`
+(`on` left out: switched) – the same actions the commands send.
 
 The answer is `{"ok": true, "screens": N}` – how many screens got it.
 
@@ -548,7 +559,8 @@ The answer is `{"ok": true, "screens": N}` – how many screens got it.
 TV boxes and HDMI-CEC already send as keys: arrows, Page Up/Down, Channel
 Up/Down, next/previous track (also as media-session buttons), digits (`1`
 then `2` → channel 12, as on a TV), OK/Enter/Info (badge), Subtitle
-(captions).  So on many TVs and boxes the remote works with nothing set up.
+(captions), and Volume Up/Down/Mute where the TV passes them on to the
+page (most keep them for their own volume).  So on many TVs and boxes the remote works with nothing set up.
 With `?debug`, keys `1`–`6` keep their sync-tuning meaning (see *Controls*).
 
 **`utilities/remote_bridge.py`** reads a remote on the Pi and sends the
@@ -566,7 +578,7 @@ python3 utilities/remote_bridge.py --input auto --url https://tv.example.com/act
   to `/boot/firmware/config.txt`, reboot, then `sudo ir-keytable -p all -t`
   shows the remote's codes; load a keymap with `ir-keytable -w` (package
   `ir-keytable`).  The bridge reads the keys the kernel makes
-  (`KEY_CHANNELUP`, `KEY_1`, …).  You need to be in the `input` group (or use sudo).
+  (`KEY_CHANNELUP`, `KEY_1`, `KEY_VOLUMEUP`, `KEY_MUTE`, …).  You need to be in the `input` group (or use sudo).
 * `--grab` keeps the presses away from the browser, so the kiosk doesn't
   change channel twice (once from the bridge, once as a key).
 * HDMI-CEC: the Pi's HDMI port takes the TV's remote when the TV's CEC
@@ -864,6 +876,40 @@ built for that and measured with real audio (`utilities/audio_sync_test.py`):
   in the URL or keys **5/6** (±1 ms, remembered by the browser).  Measure
   it with `audio_sync_test.py local browser --bias 0` (the median is your
   bias) or adjust by ear against a local player, like the original 1/2 keys.
+* **Kiosks** (`runKiosk.sh`) open the player in *tight* sync with a 20 ms
+  bias – measured on Linux Chromium (PulseAudio): browser vs local player
+  0.2 ms median, 1.2 ms p95; with no bias the browser is ~19 ms late.
+  Measure your own kiosk's and set it with `AUDIO_BIAS_MS=… bash runKiosk.sh`
+  (`STEADY=1` for steady sync).
+
+#### The same channels on both (copy channels)
+
+In step also means the *same channels*: the same videos, in the same order,
+with the same lengths and cards.  The setup page (Look & fonts → **Copy
+channels**) exports them all as one small zip – the channels and their
+settings, each video's length, cards, the site's settings (not the remote
+key), the fonts and sounds they use – but not the videos: copy those to the
+other machine yourself (rsync, a disk).  **Import** the zip there: each
+video is found again in the library folders (at the same path, or the same
+path under another folder, or by name and size), linked in as the setup
+page would, and every channel is checked – "same timeline" means it plays
+in step with the machine it came from.  The import shows what it found
+first and changes nothing until you press *Import these channels*; real
+files in a channel folder are never removed.  Without a browser (a Pi):
+
+```bash
+python3 utilities/channels_sync.py export channels.zip                    # on the server
+python3 utilities/channels_sync.py import channels.zip --library /media/videos          # a look
+python3 utilities/channels_sync.py import channels.zip --library /media/videos --apply
+python3 utilities/channels_sync.py ids          # each channel's timeline id, to compare
+```
+
+The timeline id is also in each player's info (**i**): the local player's
+overlay shows `timeline …` next to the total length, the browser's info
+panel too.  Same id, same reference time (`config.py`) and clocks kept
+together (chrony, below) = the same frame on both.  File names sort the
+same way on every machine (Unicode-normalised), and a channel folder
+without a `playlist.json` is built with the same rules as the web server's.
 
 ```bash
 sudo apt install pulseaudio pulseaudio-utils gstreamer1.0-pulseaudio
@@ -1059,6 +1105,8 @@ playing, `clip` – that video's own rate – and `line` – the viewer's
 connection, measured at the start – and `load`, how long a video takes
 to get ready on this device)  
 `c` — captions on / off  
+`m` — sound off / on  
+`+` / `−` — volume up / down, 10 % a press  
 `f` — toggle fullscreen  
 `q / Esc` — quit (local player)
 
@@ -1066,8 +1114,9 @@ to get ready on this device)
 `0`–`9` — browser: type a channel number  
 Enter / Info — browser: show the channel badge
 
-Web remote: `/action?cmd=next|prev|toggle|captions|quit`,
-`/action?cmd=ch&n=N` and `/action?cmd=offset&ms=±N` (see *Remotes*).
+Web remote: `/action?cmd=next|prev|toggle|captions|mute|vol_up|vol_down|quit`,
+`/action?cmd=ch&n=N`, `/action?cmd=volume&level=0–100` and
+`/action?cmd=offset&ms=±N` (see *Remotes*).
 
 ### Advanced sync controls
 

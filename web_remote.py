@@ -8,7 +8,8 @@ Endpoints
 /overlay        → JSON array of overlay text lines
 /diag, /data    → JSON object of diagnostic metrics
 /action?cmd=…   → inject control commands (next/up, prev/down, ch&n=<n>,
-                   badge, offset, toggle, captions; quit only by POST, so a
+                   badge, offset, toggle, captions, vol_up, vol_down,
+                   volume&level=<0–100>, mute[&on=1|0]; quit only by POST, so a
                    link or image on another page can't stop the TV).
                    From this machine as they are (remote_bridge.py, the
                    kiosk); from another device only with &key=<remote key>
@@ -312,6 +313,12 @@ class RemoteHandler(http.server.BaseHTTPRequestHandler):
         elif cmd == "captions":
             EventManager.post({"type": "toggle_captions"})
 
+        elif cmd in ("vol_up", "vol_down", "volume", "mute"):   # the same words as web_player
+            act = web_player.action_from_query(qs)
+            if not act:
+                return self.send_error(400, "Invalid volume value")
+            EventManager.post(act)
+
         elif cmd == "quit":               # POST only (do_POST)
             return self.send_error(405, "Quit needs POST")
 
@@ -358,6 +365,9 @@ HTML_PAGE = """
 <a class="button" href="/action?cmd=offset&ms=100">+100 ms</a>
 
 <!-- misc -->
+<a class="button" href="/action?cmd=vol_down">Vol −</a>
+<a class="button" href="/action?cmd=vol_up">Vol +</a>
+<a class="button" href="/action?cmd=mute">Mute</a>
 <a class="button" href="/action?cmd=toggle">Toggle overlay</a>
 <a class="button" href="#" onclick="if(confirm('Quit the TV player?'))fetch('/action?cmd=quit',{method:'POST'});return false">Quit</a>
 <a class="button" href="/log">View log</a>

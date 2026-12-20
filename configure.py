@@ -1522,6 +1522,19 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                                           ctype="text/javascript; charset=utf-8")
                 if u.path == "/api/state":
                     return self._send(200, state(lib))
+                if u.path == "/api/export":          # the channels, for another machine
+                    import channel_bundle
+                    with lock:
+                        body = channel_bundle.export_bundle(lib.movies)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Disposition", "attachment; filename="
+                                     f"pytv-channels-{time.strftime('%Y%m%d-%H%M')}.zip")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if u.path == "/api/fonts":
                     return self._send(200, lib.fonts())
                 if u.path == "/api/fontfile":       # for the badge preview
@@ -1628,6 +1641,31 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                         lib.remove_font(str(body.get("file", "")))
                     return self._send(200, {"fonts": lib.fonts()})
                 except (ValueError, OSError) as e:
+                    return self._send(400, {"error": str(e)})
+            if path == "/api/import":                # an export of another machine (zip)
+                import channel_bundle
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < n <= channel_bundle.MAX_ZIP:
+                        raise ValueError("not a channel export (empty or too big)")
+                    data = self.rfile.read(n)
+                    qq = urllib.parse.parse_qs(u.query)
+                    flag = lambda k: qq.get(k, ["0"])[0] == "1"
+                    libs = [r for r in lib.roots if r != "/"]     # not the whole disk
+                    with lock:
+                        if flag("apply"):
+                            res = channel_bundle.apply_import(lib.movies, data, libs, site=flag("site"),
+                                                              remove_others=flag("others"))
+                        else:
+                            res = channel_bundle.plan_import(lib.movies, data, libs, flag("others"))
+                        res["text"] = channel_bundle.report(res)
+                        if flag("apply"):
+                            res["state"] = state(lib)
+                    if flag("apply"):
+                        res["player"] = after_save(lib)
+                    return self._send(200, res)
+                except (ValueError, KeyError, TypeError, OSError) as e:
+                    self.close_connection = True
                     return self._send(400, {"error": str(e)})
             if path not in ("/api/save", "/api/finish") or (path == "/api/finish" and lib.stay):
                 return self._send(404, {"error": "not found"})

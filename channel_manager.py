@@ -13,7 +13,6 @@ import sys
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-import av  # PyAV – thin FFmpeg bindings
 import captions
 import cards
 import config
@@ -520,19 +519,27 @@ def _real_near(files: list, i: int, step: int) -> int:
     return i
 
 
-# ── duration probe ───────────────────────────────────────────────────────
-def _probe_duration_us(fp: str) -> int:
-    try:
-        with av.open(fp) as c:
-            s = next((s for s in c.streams if s.type == "video"), c.streams[0])
-            dur = (
-                s.duration * s.time_base
-                if s.duration
-                else c.duration / av.time_base if c.duration else 0.0
-            )
-            return max(0, int(dur * 1_000_000))
-    except Exception:
-        return 0
+# ── a channel's timeline, in 8 characters ───────────────────────────────
+def timeline_id(chan) -> str:
+    """What decides where a channel is at any moment – its entries' names
+    (Unicode NFC), lengths and cards, and its time shift – as a short hash.
+    Two machines (a local player, the web server) whose ids match play the
+    channel at the same place at the same time (with the same clock and
+    reference time); channel_bundle.py checks an import with it."""
+    import hashlib
+    import unicodedata
+    key = (id(chan.files), len(chan.files), chan.total_us, getattr(chan, "shift_us", 0))
+    got = getattr(chan, "_tl", None)
+    if got and got[0] == key:                 # the overlay asks every frame
+        return got[1]
+    names = [f if f == PAUSE_SENTINEL else unicodedata.normalize("NFC", os.path.basename(f))
+             for f in chan.files]
+    blob = json.dumps([int(chan.total_us), int(getattr(chan, "shift_us", 0) or 0),
+                       [int(d) for d in chan.durations_us], names,
+                       list(getattr(chan, "cards", None) or [])], separators=(",", ":"))
+    tl = hashlib.sha1(blob.encode()).hexdigest()[:8]
+    chan._tl = (key, tl)
+    return tl
 
 
 # ── dataclass ────────────────────────────────────────────────────────────
@@ -828,41 +835,27 @@ class ChannelManager:
             except Exception:
                 pass  # fall through to probe
 
-        # 2. probe directory
-        files, durs = [], []
-        for rel in channel_videos(dir_path):
-            fp = os.path.join(dir_path, rel)
-            dur = (_probe_duration_us(fp) if os.path.isfile(fp)       # deleted original:
-                   else int(copy_info(fp).get("dur_us") or 0)          # its length back then
-                   or _probe_duration_us(stand_in(fp) or fp))
-            if dur:
-                files.append(fp)
-                durs.append(dur)
-
-        if not files:
+        # 2. none yet: built by the playlist builder itself – the same rules
+        # (pause cards, their templates, lengths) as every other machine's
+        # build, never a simpler local version of them
+        if not channel_videos(dir_path):           # an empty channel folder
             return Channel()
-
-        start_us = [0]
-        for d in durs[:-1]:
-            start_us.append(start_us[-1] + d)
-        total_us = start_us[-1] + durs[-1]
-
-        # write cache for next run
-        try:
-            with open(cache_fp, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "files":        [os.path.relpath(p, dir_path) for p in files],
-                        "durations_us": durs,
-                        "start_us":     start_us,
-                        "total_us":     total_us,
-                    },
-                    f, indent=2,
-                )
-        except Exception:
-            pass
-
-        return Channel(files, durs, start_us, total_us)
+        from playlist_builder import build_channel_playlist
+        build_channel_playlist(dir_path, self.root_dir)
+        if os.path.isfile(cache_fp):
+            try:
+                with open(cache_fp, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                files = [PAUSE_SENTINEL if fn == PAUSE_SENTINEL else os.path.join(dir_path, fn)
+                         for fn in data["files"]]
+                cs = data.get("cards")
+                return Channel(files=files, durations_us=data["durations_us"], start_us=data["start_us"],
+                               total_us=data["total_us"],
+                               cards=([str(c or "") for c in cs]
+                                      if isinstance(cs, list) and len(cs) == len(files) else []))
+            except Exception:
+                pass
+        return Channel()
 
     # ---------------------------------------------------------------- locate
     def locate(self, ch: int, now: float, ref: float) -> tuple[int, int]:

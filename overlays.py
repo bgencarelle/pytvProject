@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import time
 import config
-from channel_manager import (BADGE_DEFAULT, PAUSE_SENTINEL, TITLE_FADE, TITLE_POS,
+from channel_manager import (timeline_id, BADGE_DEFAULT, PAUSE_SENTINEL, TITLE_FADE, TITLE_POS,
                              badge_text)
 import captions
 
@@ -236,7 +236,7 @@ def draw_overlay(
         durations = [d / 1_000_000 for d in chan.durations_us]
         total_dur = chan.total_us / 1_000_000
 
-        lines.append(f"Total len  {_fmt_hms(total_dur)}")
+        lines.append(f"Total len  {_fmt_hms(total_dur)}  timeline {timeline_id(chan)}")
 
         # use the shifted ref for computing playback offset
         off = ch_mgr.offset(ch_num, now, effective_ref)
