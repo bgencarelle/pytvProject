@@ -91,8 +91,8 @@
       fx.style.background = [vg, sl].filter(Boolean).join(',') || 'none';
     }
 
-    function frame(now) {
-      if (!look || look.type !== 'static' || now - last < 1000 / FPS - 2) return;
+    function frame(now, fps = 0) {      // fps: fewer than FPS (a slow device's wait)
+      if (!look || look.type !== 'static' || now - last < 1000 / (fps || FPS) - 2) return;
       last = now;
       const L = look, scale = h / 1080;
       for (let i = 0; i < noise.length; i += 4) {

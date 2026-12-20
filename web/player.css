@@ -229,3 +229,4 @@ body.overL #edgeL, body.overR #edgeR { opacity: .55; }
 #guide .dent.now { background: var(--g-now); box-shadow: inset 0 0 0 2px var(--g-accent); }
 #guide .dent.gone { opacity: .7; }
 #guide .dnone { padding: 2em; opacity: .7; }
+#guide .gtrack b.gbold { font-weight: bold; }

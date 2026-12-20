@@ -75,15 +75,20 @@ const S = {
     } catch (_) {}
     return [];
   })(),
+  noPreSeek: stGet('pytv.noPreSeek') === '1',   // this browser: no seek before the first play
   loads: 0,             // loads finished this visit (the first is often slow)
   startsMeasured: 0,    // starts whose error was measured this visit (audioCheck)
   muted: false,         // playing without sound until the first tap
   busySince: 0,         // when the screen began waiting for a video
   stalls: [],           // wall times the playing video ran out of data
 };
+// remembered loads held to the same cap as loadLag: one stale slow visit
+// (up to 12 s) would else set every first cue far ahead – and the first
+// start waits it out
+S.lagSamps = S.lagSamps.map((x) => Math.min(1.5, x));
 if (S.lagSamps.length) {
   const a = S.lagSamps.slice().sort((x, y) => x - y);
-  S.loadLag = a[(a.length - 1) >> 1];
+  S.loadLag = Math.min(S.loadLag, a[(a.length - 1) >> 1]);
 }
 window.PYTV = S;        // for debugging and the automated sync test
 
@@ -258,6 +263,10 @@ const APPLE = /AppleWebKit/.test(UA) && !/Chrome\/|Chromium|Edg\/|OPR\/|Android/
 const HLS_ARG = new URLSearchParams(location.search).get('hls');
 const HLS = HLS_ARG !== '0' && (APPLE || HLS_ARG === '1')
   && !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
+// Safari: play() takes about 0.2 s to get going after a seek, every start
+// (iPhone logs: 170–240 ms late at a 30 ms lead) – begun with that, not
+// 30 ms (a start well off, a re-cue, the rest trimmed for seconds)
+if (APPLE && stGet('pytv.playLead') === null) S.playLead = 0.2;
 S.noHls = new Set();                   // clips whose playlist failed: whole
 function clipUrl(base) {
   const q = S.q && S.q !== 'source' ? S.q : '';
@@ -322,6 +331,7 @@ function stop(v) {
   v._armId = (v._armId || 0) + 1;            // cancels pending cue/fire
   clearTimeout(v._timer);
   clearTimeout(v._stuckT);
+  clearTimeout(v._seekT);
   v._state = 'idle';
   v.pause();
   v.classList.remove('on');
@@ -336,7 +346,9 @@ function stop(v) {
  * lands unpredictably (±50 ms); this lands within a few ms.
  */
 const STATIC_MAX = 8;     // s: the static waits this long past its burst, then the tuning sign
+const PRESEEK_S = 1.5;   // s: a seek before the first play with no answer by then (an iPhone)
 const STUCK = 10;         // s: a load with no answer by then is dropped and made again
+const SEEK_STUCK = 3;      // s: a seek with no answer by then: the source loaded afresh, the same size (an iPhone)
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
@@ -410,14 +422,23 @@ const lineBps = () => (S.mbps ? S.mbps * 1e6 : 1e6);
 const indexSecs = (durS) => (durS || 0) * INDEX_BPS * 8 / lineBps() * 1.5;
 const clipSecs = (ch, idx) => (chanOf(ch)?.durations_us[idx] || 0) / 1e6;
 // how far ahead to cue a mid-clip start: the learned load time and a margin
+// before this visit's first load: the shortest lead – a slow line misses it
+// once and is re-cued with the load time just measured (fire); a lead from
+// a past visit would make every fresh start wait it out
+const firstAhead = () => (S.loads ? cueAhead() : CUE_AHEAD);
 const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2, S.playLead + 0.2));
 // one more load time measured (cue → ready): the median of the last three;
 // a single slow load is ignored, a fast one counts at once
 function learnLag(sec, durS = 0, allowDown = true) {
-  // what the clip's length adds (its index) is not the line's usual load
-  // time: left out, or one long clip would slow every start after it
-  sec = Math.max(0.05, sec - indexSecs(durS) / 1.5);
-  if (!S.lagSamps.length) S.lagSamps = [S.loadLag];
+  // what a whole original's index adds (*durS*: its length; 0 for copies,
+  // HLS and pieces – their index is small) is not the line's usual load
+  // time: left out, or one long clip would slow every start after it.
+  // Only once the line's speed is measured: guessed (1 Mbit/s), it took
+  // most real loads for nothing, and the cue stayed at its minimum
+  if (durS && S.mbps) sec -= indexSecs(durS) / 1.5;
+  sec = Math.max(0.05, sec);
+  // a first visit (no loads remembered): this one counts at once – too
+  // far ahead is a little more "tuning", too little is late every time
   S.lagSamps.push(sec);
   if (S.lagSamps.length > 3) S.lagSamps.shift();
   const sorted = S.lagSamps.slice().sort((a, b) => a - b);
@@ -434,12 +455,17 @@ function learnLag(sec, durS = 0, allowDown = true) {
   if (sec > 4 && !first && allowDown) slowLine(`a load took ${sec.toFixed(1)} s`, false);
 }
 
+// muted: until the first tap, and a hidden step-up probe until it takes
+// over – an iPhone pauses the picture on screen when another element
+// starts playing with sound
+const wantMuted = (v) => S.muted || !!v._probe;
 function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   const id = (v._armId = (v._armId || 0) + 1);
+  v._probe = quiet;
   // a start-fix re-cue (checkSync) is not fixed again; any other fresh
   // cue – a new clip, a loop, a revisit – may be (retries keep the mark)
   if (!retry) { v._refix = !!v._fixPending; v._fixPending = false; }
-  const t0 = wallNow();
+  let t0 = wallNow();
   clearTimeout(v._timer);
   clearTimeout(v._stuckT);
   v._state = 'cueing';
@@ -509,7 +535,8 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     const now = wallNow();
     // a retry re-cues in the element already open and warmed: that is a seek;
     // a hidden upgrade probe is no measure of a channel start either
-    if (!retry && !quiet) learnLag(now - t0, clipSecs(ch, idx), v === active && S.phase === 'normal');
+    const whole = S.q === 'source' && !v._feed && !(v.dataset.url || '').startsWith('/hls/');
+    if (!retry && !quiet) learnLag(now - t0, whole ? clipSecs(ch, idx) : 0, v === active && S.phase === 'normal');
     const [i, o] = locate(chan, now, effRef());
     // wall time when the channel timeline reaches (entry idx, pos)
     const T = chan.total_us;
@@ -530,7 +557,7 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
         const ahead = Math.min(Math.max(4, cueAhead()),
           Math.max(CUE_AHEAD, (retry ? now - t0 : 0) + lead + S.audioBias + 0.1));
         LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
-        return arm(v, ch, idx, o / 1e6 + ahead, retry + 1);
+        return arm(v, ch, idx, o / 1e6 + ahead, retry + 1, quiet);
       }
       // still late, or the schedule moved on to another clip: nothing
       // shown from the wrong moment – enforce (or the change-over) cues
@@ -562,8 +589,27 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     }
     // …and to the place before the warm-up, so it plays from there (else
     // the clip's start is fetched for nothing – whole files too)
-    if (!v._warm && Math.abs(v.currentTime - pos) > 0.25) {
-      v.addEventListener('seeked', cue, { once: true });
+    // An iPhone without a tap yet loads nothing for a paused element: that
+    // seek never ends – after PRESEEK_S the warm-up play goes first (muted,
+    // allowed, and it loads), the seek after it; this visit from then on
+    if (!v._warm && !S.noPreSeek && Math.abs(v.currentTime - pos) > 0.25) {
+      let went = false;
+      const go = () => {
+        if (went) return;
+        went = true;
+        v.removeEventListener('seeked', go);
+        clearTimeout(t);
+        if (v._armId === id) cue();
+      };
+      const t = setTimeout(() => {
+        if (went || v._armId !== id) return;
+        LOG(`${v.id} seek before playing: no answer in ${PRESEEK_S} s → warm-up first`);
+        S.noPreSeek = true;
+        stSet('pytv.noPreSeek', '1');   // the next visit: warm-up first at once
+        t0 = wallNow();     // the wait for nothing is no load time
+        go();
+      }, PRESEEK_S * 1000);
+      v.addEventListener('seeked', go);
       v.currentTime = pos;
       return;
     }
@@ -573,19 +619,35 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
       v._warm = true;
       v.muted = true;
       const p = v.play();
+      let over = false;
       const done = () => {
         // cued again meanwhile (a quick channel change): that cue has the
         // element now – it is not paused or muted from here
-        if (v._armId !== id) return;
+        if (over || v._armId !== id) return;
+        over = true;
         v.pause();
-        v.muted = S.muted;
+        v.muted = wantMuted(v);
         setTimeout(cue, 0);
       };
       if (p) p.then(() => setTimeout(done, 120), done); else done();
+      setTimeout(done, 2000);          // a play() that never settles (an iPhone) holds up nothing
       return;
     }
     if (Math.abs(v.currentTime - pos) < 0.0005 && !v.seeking) return fire();
     v.addEventListener('seeked', fire, { once: true });
+    // An iPhone's HLS: after a first seek that went unanswered (the warm-up
+    // went first), the next seek can hang too – 5 to 20 s, data still
+    // arriving (so no 'no answer'), until the 'slow to load' drop to a
+    // smaller size, which only works because it is a fresh load.  So: no
+    // answer in SEEK_STUCK s – this source loaded afresh at the same size
+    // (enforce cues it), once per source; after that the usual waits
+    const url = v.dataset.url || '';
+    clearTimeout(v._seekT);
+    v._seekT = setTimeout(() => {
+      if (v._armId !== id || v._state !== 'cueing' || !v.seeking || v._seekFresh === url) return;
+      v._seekFresh = url;
+      stuck(`seek: no answer in ${SEEK_STUCK} s`);
+    }, Math.max(SEEK_STUCK, S.loadLag * 4) * 1000);
     v.currentTime = pos;
   };
   if (v.readyState === 0) v.addEventListener('loadedmetadata', cue, { once: true });
@@ -595,11 +657,12 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
 function startPlay(v, id) {
   if (v._armId !== id || !S.started) return;
   v._state = 'playing';
+  v._seekFresh = null;                 // it played: a later hung seek may be loaded afresh again
   v._startWall = wallNow();
   v._calib = [];
   S.errEma = null;
   S.settleUntil = wallNow() + 1.0;
-  v.muted = S.muted;
+  v.muted = wantMuted(v);
   const p = v.play();
   // not even a muted start is allowed here (e.g. an iPhone in low power
   // mode): the start screen, one tap
@@ -665,14 +728,18 @@ function enforce(t) {
     else if (!(active.dataset.key === key && active._state !== 'idle')) {
       // too little of this clip left to load in time: wait for the next
       // (armNext cues it now); the "tuning" sign shows meanwhile
-      const ahead = cueAhead();
+      const ahead = firstAhead();
       if ((chan.durations_us[idx] - offUs) / 1e6 > ahead + 0.5) arm(active, S.ch, idx, offUs / 1e6 + ahead);
     }
   }
   if (active._state === 'playing') {
     if (active.readyState >= 2) active.classList.add('on');
     if (active.ended || (active.paused && !active.seeking)) {
-      arm(active, S.ch, idx, offUs / 1e6 + cueAhead());  // stalled → re-cue
+      // the step-up probe playing this clip (the browser paused the one on
+      // screen for it): it takes over, the picture isn't cued again
+      if (standby._probe && standby._state === 'playing' && standby.dataset.key === key &&
+          !standby.paused && standby.readyState >= 2) takeOver('the other paused');
+      else arm(active, S.ch, idx, offUs / 1e6 + cueAhead());  // stalled → re-cue
     } else {
       frozenCheck(active, t);
       audioCheck(active, t);
@@ -690,6 +757,21 @@ function enforce(t) {
  * cues this clip's bigger copy a few seconds ahead, on schedule; once it
  * plays it takes over (the picture changes, nothing stops).  Only for a
  * step up (a slow line waits for the next clip), with time enough left. */
+// the step-up probe (hidden, muted, on schedule) becomes the picture:
+// its sound on, its start not measured again (a muted start says nothing
+// of this device's start-up delay, and a re-cue now would be the hitch
+// the step-up avoids)
+function takeOver(why) {
+  const v = standby;
+  v._probe = false;
+  v.muted = wantMuted(v);
+  v._calib = null;
+  v._refix = true;
+  v.classList.add('on');                          // no blank frame between
+  swap();
+  S.upNow = null;
+  LOG(`picture → ${S.q} mid-clip (${why})`);
+}
 function upgrade(chan, idx, offUs, left) {
   // piece by piece: the feed changes size by itself (or at the next clip)
   if (active._feed) { S.upNow = null; return; }
@@ -700,16 +782,16 @@ function upgrade(chan, idx, offUs, left) {
   }
   const key = keyOf(S.ch, idx);
   if (standby.dataset.key === key && standby._state === 'playing') {
-    if (standby.readyState < 2) return;
-    // takes over if it is as close to the schedule as the one playing (a
-    // jump of a frame or two at most), or closer (a step towards it)
-    const off = standby.currentTime - active.currentTime, at = offUs / 1e6;
-    const errS = Math.abs(standby.currentTime - at), errA = Math.abs(active.currentTime - at);
-    if (Math.abs(off) > 0.25 && errS > errA) { stop(standby); return; }  // late: cue it again
-    standby.classList.add('on');                          // no blank frame between
-    swap();
-    S.upNow = null;
-    LOG(`picture → ${S.q} mid-clip (${(off * 1000).toFixed(0)} ms)`);
+    // its start settled first (a second, hidden and muted), then it takes
+    // over only on schedule – off by more: cued again, still hidden
+    if (standby.readyState < 2 || wallNow() - standby._startWall < 1) return;
+    const err = standby.currentTime - offUs / 1e6 - S.audioBias;
+    if (Math.abs(err) > START_FIX) {
+      LOG(`${standby.id} step-up ${(err * 1000).toFixed(0)} ms off → cued again`);
+      stop(standby);
+      return;
+    }
+    takeOver(`${((standby.currentTime - active.currentTime) * 1000).toFixed(0)} ms`);
     return;
   }
   const ahead = Math.max(3, cueAhead() * 2);
@@ -815,14 +897,17 @@ function audioCheck(v, t) {
       const xs = v._calib.sort((a, b) => a - b);
       const med = xs[xs.length >> 1] || 0;
       v._calib = null;
-      // the page's first start: the sound output waking (half a second in
-      // Chromium) – a one-off, not this device's start-up delay: re-cued
-      // below, nothing learned (or the next, warm start is that early)
+      // the page's first start late: the sound output waking (half a
+      // second in Chromium) – a one-off, not this device's start-up delay:
+      // re-cued below, nothing learned (or the next, warm start is that
+      // early).  Early is learned: a lead remembered from before, too big
       const first = !S.startsMeasured++;
       // learn the start-up delay – a big one too (a viewer far from the
       // server: play() can take half a second to get going), else every
       // start is that late again
-      if (Math.abs(med) < 1.0 && !(first && Math.abs(med) > START_FIX)) {
+      // (Safari: no sound to wake – its first start is its usual one)
+      const learn = Math.abs(med) < 1.0 && !(first && med < -START_FIX && !APPLE);
+      if (learn) {
         const lead = v._lead ?? S.playLead;
         v._lead = Math.min(LEAD_MAX, Math.max(0, lead - 0.6 * med));
         S.playLead = Math.min(LEAD_MAX, Math.max(0, S.playLead - 0.3 * med));
@@ -834,9 +919,14 @@ function audioCheck(v, t) {
       // minute (a different moment from the other screens, the pitch
       // off), cued again now with the lead just learned – once a start
       if (S.steady && Math.abs(med) > START_FIX && !v._refix) {
-        v._fixPending = true;
         LOG(`${v.id} started ${(med * 1000).toFixed(0)} ms off → re-cue`);
-        arm(v, ch, idx, offUs / 1e6 + cueAhead());
+        // a seek in the element already open: as a retry (no load time to
+        // learn – a fresh cue would learn the seek's few ms as the line's),
+        // marked as fixed by hand (a retry keeps the mark: not fixed again)
+        // – unless nothing was learned (the first start's one-off): the
+        // next start, with a lead learned, may be cued again once more
+        v._refix = learn;
+        arm(v, ch, idx, offUs / 1e6 + cueAhead(), 1);
         return;
       }
     }
@@ -884,7 +974,8 @@ const OLD_LOOK = { type: 'static', block: 1, blur: 3, scanlines: 0.05, jitter: 0
 const lookFor = (ch) => chanOf(ch)?.transition || S.sched.transition ||
   { ...OLD_LOOK, sec: S.sched.static_burst_sec, tone: S.sched.static_cutoff_hz,
     audio_fade: S.sched.static_audio_crossfade || 0.1 };
-const drawStatic = () => fxStatic.frame(performance.now());
+// past its burst (a slow load: a phone): half the frames – the load needs the CPU
+const drawStatic = () => fxStatic.frame(performance.now(), wallNow() > S.staticEnd + 1 ? 15 : 0);
 
 let actx = null, hiss = null;
 function initAudio() {
@@ -912,7 +1003,7 @@ function beginStatic(dest) {
   // ready; the static runs on until then
   const chan = chanOf(dest);
   if (chan) {
-    const [idx, offUs] = locate(chan, Math.max(S.staticEnd, t + cueAhead()), effRef());
+    const [idx, offUs] = locate(chan, Math.max(S.staticEnd, t + firstAhead()), effRef());
     if (chan.files[idx] !== null) arm(standby, dest, idx, offUs / 1e6);
   }
 }
@@ -1641,7 +1732,7 @@ function drawGuide(t, show) {
   gEl.classList.toggle('on', show);
   if (!show && gEl.dataset.mode) { gEl.dataset.mode = ''; gKey = ''; }   // tuned away: drawn afresh on return
   if (show && gScroll && gScroll.el.isConnected) {   // the roll moves every frame
-    gScroll.el.style.transform = `translateY(${-((t * gScroll.speed) % gScroll.rowsH)}px)`;
+    rollTo(gScroll.el, -((t * gScroll.speed) % gScroll.rowsH));
   }
   if (!show || t - gLast < 0.5) return;
   gLast = t;
@@ -1699,8 +1790,8 @@ function drawGuide(t, show) {
     let shared = -1;
     const same = [0, 1].map((n) => real.reduce((c, b, j) => c + (j && b.w[n] === real[j - 1].w[n] ? 1 : 0), 0));
     if (Math.max(...same) > 0) shared = same[1] > same[0] ? 1 : 0;
-    const cs = [];
-    const mark = (s, e, text) => (s < ws ? '◂ ' : '') + text + (e > we ? ' ▸' : '');
+    let cs = [];
+    const mark = (s, e, text) => (s < ws ? '◂\u00a0' : '') + text + (e > we ? '\u00a0▸' : '');   // the arrows kept with their words
     const innerH = rowH - 4;
     if (shared >= 0) {
       const own = 1 - shared, topH = innerH * 0.42, lowH = innerH * 0.58;
@@ -1711,7 +1802,7 @@ function drawGuide(t, show) {
         if (e > l) {
           const text = mark(real[j].s, real[n - 1].e, real[j].w[shared]);
           const now = real[j].s <= t && t < real[n - 1].e;
-          cs.push({ text, fit: fitText(text, fam, (px(e) - px(l) - fs * 1.1) * 0.96, topH, fs, true, true), cls: 'gtop' + (now ? ' now' : ''), style: pos(l, e - l) });
+          cs.push({ text, fit: fitText(text, fam, (px(e) - px(l) - fs * 1.1) * 0.96, topH, fs, true, true), cls: 'gtop' + (now ? ' now' : ''), style: pos(l, e - l), fw: (px(e) - px(l) - fs * 1.1) * 0.96 });
         }
         j = n;
       }
@@ -1740,6 +1831,17 @@ function drawGuide(t, show) {
           const text = mark(b.s, b.e, b.w.join(''));
           cs.push({ text, fit: fitText(text, fam, wPx, innerH, fs), cls, style: pos(l, w) });
         }
+      }
+    }
+    // the videos under the shared lines mostly too narrow for words (short
+    // videos, an hour across): not a sliver each, cut to "Q…" – only the
+    // shared lines, each the row's height, said once (the box above has
+    // the one on now in full)
+    if (shared >= 0) {
+      const lows = cs.filter((c) => !c.cls.startsWith('gtop'));
+      if (lows.filter((c) => c.html !== undefined ? c.html : c.fit).length < lows.length / 2) {
+        cs = cs.filter((c) => c.cls.startsWith('gtop')).map((c) => ({ ...c, cls: c.cls.replace('gtop', 'gfull gbold') + (c.cls.includes('now') && ri === pick ? ' sel' : ''),
+          fit: fitText(c.text, fam, c.fw, innerH, fs * 1.15, false, true) }));
       }
     }
     // one size along a row's tier, where it fits: no cell bigger than the middling one
@@ -1806,6 +1908,16 @@ let dEnter = { ch: null, t: 0, top: null, ds: 0 };
 const dRollAt = (t) => ((dEnter.top || 0) + Math.max(0, t - dEnter.t - 4) * dScroll.speed) % dScroll.h;
 // only the hours in sight (and a screenful past them) are in the page, not
 // the whole day twice: the window is drawn afresh as the roll nears its end
+// a roll moved by whole (CSS) pixels, written only when that changes: at
+// its speed (a row in 2.5–3 s) most frames would else restyle it for a
+// fraction of a pixel – the guide's main cost on a slow phone (by device
+// pixels a phone's 3 a pixel would still restyle it twice as often)
+function rollTo(el, y) {
+  const q = Math.round(y);
+  if (el._y === q) return;
+  el._y = q;
+  el.style.transform = `translateY(${q}px)`;
+}
 function dRoll(t) {
   const d = dScroll, p = dRollAt(t);
   let off = d.win ? p - d.win.start : -1;
@@ -1821,7 +1933,7 @@ function dRoll(t) {
     d.win = { start: d.tops[a], len };
     off = p - d.tops[a];
   }
-  d.el.style.transform = `translateY(${-off.toFixed(1)}px)`;
+  rollTo(d.el, -off);
 }
 // a channel's day as runs, not a line per video: the videos in a row that
 // share a line (one person, many questions, or one question, many people)
@@ -1845,6 +1957,7 @@ function dayRuns(chan, bars, words) {
   }
   return out;
 }
+let dLast = 0;
 function drawToday(t) {
   const d0 = new Date(t * 1000); d0.setHours(0, 0, 0, 0);
   const ds = d0.getTime() / 1000, de = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate() + 1).getTime() / 1000;
@@ -1852,6 +1965,10 @@ function drawToday(t) {
   if (gEl.dataset.mode !== 'day' || dEnter.ch !== S.ch || dEnter.ds !== ds) dEnter = { ch: S.ch, t, top: null, ds };
   gEl.classList.add('on');
   if (dScroll && dScroll.el.isConnected) dRoll(t);
+  // what is drawn (its look, sizes, the page) checked twice a second: each
+  // frame it read the layout just after the roll moved (a restyle a frame)
+  if (gEl.dataset.mode === 'day' && dEnter.t !== t && t - dLast < 0.5 && t >= dLast) return;
+  dLast = t;
   const { L, fam } = guideLookVars();
   const rows = guideRows();
   const H = $('screen').clientHeight || innerHeight, W = $('screen').clientWidth || innerWidth;
@@ -2032,6 +2149,7 @@ function frame() {
 // copy is cued in the hidden player a few seconds ahead and takes over
 // on time, without a stop (upgrade, in enforce).
 const UP_ROOM = 3;                     // the line must carry 3× the bigger copy's peak
+const SPEED_IN_HAND = 8;               // s of picture buffered at least before a speed test
 const UP_FIRST = 5, UP_EVERY = 8;      // s: first test after tuning in, then between tests
 const UP_SLOW = 120;                   // s: a line that fails keeps being tested, less often
 const CAP_FOR = 180;                   // s: a size that proved too much is not tried again before
@@ -2041,11 +2159,18 @@ const START_H = 360;                   // the picture's height at the start (aut
 async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   // piece by piece: the fetches are the test (lately: within 30 s)
   if (FEED && S.feedAt && wallNow() - S.feedAt < 30) return S.feedMbps;
+  // not while the picture has little in hand (a phone's first seconds):
+  // the test would take the line it needs – again shortly
+  const v = active, b = v.buffered, ct = v.currentTime;
+  let inHand = 0;
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= ct + 0.1 && b.end(i) > ct) inHand = b.end(i) - ct;
+  if (inHand < Math.min(SPEED_IN_HAND, (v.duration || Infinity) - ct - 0.5)) return null;
   const t0 = performance.now();
   let bytes = 0, busy = 0;
   const loading = () => S.phase !== 'normal' || active._state === 'cueing' || standby._state === 'cueing';
   try {
-    for (let n = 0; n < 4 && performance.now() - t0 < 2500; n++) {
+    // a phone or tablet: 2 MB at most (its data plan), a computer 4
+    for (let n = 0; n < (MOBILE ? 2 : 4) && performance.now() - t0 < 2500; n++) {
       if (loading()) return null;        // a channel change needs the line
       const r = await fetch('/api/speed', { cache: 'no-store' });
       const t1 = performance.now();      // the answer has begun: the clock runs from here
@@ -2252,7 +2377,7 @@ function soundOn() {
   initAudio();
   if (actx.state !== 'running') actx.resume().catch(() => {});
   S.muted = false;
-  vids.forEach((v) => { v.muted = false; });
+  vids.forEach((v) => { v.muted = wantMuted(v); });
   $('sound').classList.remove('on');
   if (!S.started) start();
 }
