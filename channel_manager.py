@@ -408,8 +408,10 @@ def badge_text(badge: dict, label: str, name: str | None = None) -> str:
 # setup page changes it for the site (movies/pytv.json "transition") or
 # per channel (channel.json, used when tuning *to* that channel).  Sizes
 # in px are for a 1080-line screen and scale with it.  The local player
-# keeps its rendered movies/static_video.mp4 (utilities/make_static.py).
+# plays movies/static_video.mp4, rendered by utilities/make_static.py from
+# the same site look (not the per-channel ones).
 TRANSITION_TYPES = ("static", "fade", "cut")   # snow+hiss · black, fade in · black
+LEGACY_GAIN = 85.0 / 127.5            # config.py STATIC_BRIGHTNESS_GAIN → a look's gain
 
 
 def _cfg(name: str, default):
@@ -426,7 +428,10 @@ TRANSITION_DEFAULT = {
     "tear": float(_cfg("STATIC_TEAR_BAND_PCT", 0.1)),      # band, part of height
     "tear_shift": int(_cfg("STATIC_TEAR_MAX_SHIFT", 50)),  # px
     "flicker": [float(x) for x in _cfg("STATIC_FLICKER_RANGE", (0.99, 1.1))],
-    "gain": float(_cfg("STATIC_BRIGHTNESS_GAIN", 1.0)),
+    # config.py's gain was tuned on the old rendered video, whose blur
+    # wrapped round (mean ~85 instead of ~127.5): scaled the same way here as
+    # in make_static.py, so a fresh look isn't a third white
+    "gain": round(float(_cfg("STATIC_BRIGHTNESS_GAIN", 1.0)) * LEGACY_GAIN, 3),
     "persist": float(_cfg("STATIC_PERSISTENCE", 0.0)),
     "vignette": float(_cfg("STATIC_VIGNETTE_STRENGTH", 0.0)),
     "tint": "#ffffff",                                     # colour of the snow

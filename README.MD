@@ -362,9 +362,13 @@ to change channels.  It closes itself after 30 idle minutes too.
     looks.  This is the site's look; a channel can have its own (**Tuning to
     this channel: its own look**), used when someone tunes *to* it.  The
     browser draws it live (`web/static.js`), so nothing has to load while
-    the next channel does, and a slower device gets coarser grain rather
-    than a stutter.  The local player keeps its rendered
-    `movies/static_video.mp4` (`utilities/make_static.py`).
+    the next channel does – on an old-TV raster (240 lines, 320×240 on 4:3)
+    smoothly scaled up, cheap enough for slow phones and TVs.  The local
+    player plays `movies/static_video.mp4`, rendered from the same site
+    look the same way: after changing it, run
+    `python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;
+    `--look config` for config.py's settings only).  Per-channel looks are
+    the browser's only.
   * **Fonts** – add fonts (drop them on the page; `.ttf`/`.otf`, up to
     32 MB, into `movies/fonts/`), see each in a sample line and where it is
     used, delete one (what used it gets the default font).  On a server set

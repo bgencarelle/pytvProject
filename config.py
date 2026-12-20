@@ -136,7 +136,7 @@ STATIC_AUDIO_CROSSFADE    = 0.1
 
 # ── Static‐movie generator defaults ────────────────────────────────────────
 
-STATIC_GEN_DURATION       = 900.0      # Length of the generated loop, in seconds
+STATIC_GEN_DURATION       = 120.0      # Length of the generated loop, in seconds (each change starts at a random point)
 STATIC_GEN_FPS            = 30         # Frame rate for the generated loop (will be capped at 30)
 STATIC_GEN_AUDIO_BITRATE  = "320k"     # Audio bitrate (fixed high‐quality)
 STATIC_GEN_OUTPUT_FOLDER  = MOVIES_PATH   # uses your MOVIES_PATH from above

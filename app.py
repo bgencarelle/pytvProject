@@ -337,6 +337,11 @@ class TVEmulator:
     def _begin_static(self, dest: int):
         # cut to static on the same pipeline; position is random, so a fast
         # keyframe seek is fine here
+        # at least as long as the browser's (the site's look, setup page)
+        try:
+            self.min_static = float(self.ch_mgr.transition["sec"])
+        except (KeyError, TypeError, ValueError):
+            pass
         off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
         self.player.open(self.static_fp, off, accurate=False)
         self._set_vol(1.0)
