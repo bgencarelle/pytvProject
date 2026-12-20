@@ -11,7 +11,10 @@ offline (the export goes over on a USB disk, scp, rsync …).
     python3 utilities/channels_sync.py export DIR --videos source          # … and the originals
     python3 utilities/channels_sync.py import DIR|ZIP [--library DIR …]    # dry run
     python3 utilities/channels_sync.py import DIR|ZIP [--library DIR …] --apply
+    python3 utilities/channels_sync.py import DIR --quality 480 --apply  # only what a 480 machine plays
     python3 utilities/channels_sync.py diff DIR|ZIP     # what plays differently here
+    python3 utilities/channels_sync.py missing /media/usb/videos --bundle DIR|ZIP --quality 480
+    python3 utilities/channels_sync.py missing /media/a /media/b --quality source --json
     python3 utilities/channels_sync.py sizes [--channels …]   # what each --videos choice weighs
     python3 utilities/channels_sync.py ids [--movies movies]  # timeline ids, to compare by eye
 
@@ -33,6 +36,20 @@ machine's movies/.web (and its index), its originals into --originals-to
 becomes "copy only": it plays from its copies, with the exported length,
 as an original deleted after its copies were made.  Set LOCAL_QUALITY in
 config.py to the size you brought (e.g. "480" on a Pi).
+
+import --quality 480 (or source …) brings only what a machine set to that
+plays: the 480p copy (else the next smaller), or the original where it is
+no bigger than 480; --quality source: the originals.  The originals are
+copied to --originals-to, or with --originals-in-place linked where they
+are in the export folder (keep that disk mounted).
+
+missing: which files the channels need at --quality (default this
+machine's LOCAL_QUALITY) and which of them some plain folders – a USB disk
+of videos, not an export – haven't got: every missing file, its size and
+the channels that need it.  The channels are an export's (--bundle) or
+this movies folder's.  A file is matched by its path's tail, else by name
+and size if only one file has them (more: "ambiguous").  It writes
+nothing.  Exit 0 complete, 1 missing or ambiguous, 2 bad input.
 
 --library: where this machine keeps the videos (as configure.py --library),
 searched for each video by the tail of its old path, then by name and size.
@@ -63,20 +80,31 @@ import channel_bundle as cb  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["export", "import", "diff", "sizes", "ids"])
-    ap.add_argument("zip", nargs="?", help="the export: a .zip, or a folder")
+    ap.add_argument("what", choices=["export", "import", "diff", "sizes", "ids", "missing"])
+    ap.add_argument("paths", nargs="*", help="the export (a .zip, or a folder); missing: the folders to search")
     ap.add_argument("--movies", default=os.path.join(ROOT, getattr(config, "MOVIES_PATH", "movies")))
     ap.add_argument("--channels", action="append", help="only these channels (1,2,hidden/EMC; repeatable)")
     ap.add_argument("--videos", default="none", help="none, source, 480 / 720,480, copies, all")
     ap.add_argument("--library", action="append", default=[], help="a folder of videos here (repeatable)")
     ap.add_argument("--originals-to", help="import: where the export's originals go (movies/library)")
+    ap.add_argument("--originals-in-place", action="store_true",
+                    help="import: link the export's originals where they are, not copied")
+    ap.add_argument("--quality", help="import: only what this quality plays; missing: what it needs "
+                                      "(480, source …; missing's default: LOCAL_QUALITY)")
+    ap.add_argument("--bundle", help="missing: the channels of this export (a .zip or folder), not --movies")
+    ap.add_argument("--json", action="store_true", help="missing: the result as JSON")
     ap.add_argument("--apply", action="store_true", help="import for real (else: show what it would do)")
     ap.add_argument("--no-site", action="store_true", help="keep this machine's site settings")
     ap.add_argument("--remove-others", action="store_true", help="empty channels the export doesn't have")
     a = ap.parse_args()
     movies = os.path.abspath(a.movies)
+    if a.what == "missing":
+        return missing(a, movies)
     if not os.path.isdir(movies):
         sys.exit(f"no movies folder at {movies}")
+    if len(a.paths) > 1:
+        sys.exit("give one export (a .zip, or a folder)")
+    a.zip = a.paths[0] if a.paths else None
     try:
         chans = cb.pick_channels(movies, a.channels)
         sizes, source = cb.parse_videos(a.videos)
@@ -124,7 +152,8 @@ def main() -> int:
             print(cb.plays_report(cb.plays(movies, data)))
             return 0
         plan = cb.import_folder(movies, a.zip, a.library, apply=a.apply, site=not a.no_site,
-                                remove_others=a.remove_others, originals_to=a.originals_to)
+                                remove_others=a.remove_others, originals_to=a.originals_to,
+                                originals_in_place=a.originals_in_place, quality=a.quality)
     except (ValueError, OSError) as e:
         sys.exit(f"⚠ {e}")
     print(cb.report(plan))
@@ -132,9 +161,30 @@ def main() -> int:
         t = plan.get("incoming") or {}
         if t.get("files") or t.get("skipped"):
             print(f"would put {t['files']} file(s) here ({t['bytes'] / 1e9:.2f} GB), {t['skipped']} already here")
+        if plan.get("originals"):
+            print(f"originals: {'linked where they are in the export' if plan['originals'] == 'in place' else 'copied to ' + plan['originals']}"
+                  " (--originals-to DIR or --originals-in-place to choose)")
         print("\n(a dry run – nothing changed; --apply to import)")
         return 0
     return 0 if all(c.get("same") for c in plan["channels"]) else 1
+
+
+def missing(a, movies: str) -> int:
+    """The missing command: 0 complete, 1 missing or ambiguous, 2 bad input."""
+    import json
+    if not a.paths:
+        print("⚠ give the folder(s) to search", file=sys.stderr)
+        return 2
+    if not a.bundle and not os.path.isdir(movies):
+        print(f"⚠ no movies folder at {movies}", file=sys.stderr)
+        return 2
+    try:
+        r = cb.missing(movies, a.paths, a.bundle, a.channels, a.quality)
+    except (ValueError, OSError) as e:
+        print(f"⚠ {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(r, indent=1) if a.json else cb.missing_report(r))
+    return 0 if r["complete"] else 1
 
 
 if __name__ == "__main__":

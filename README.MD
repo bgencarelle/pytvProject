@@ -697,7 +697,8 @@ sends for it (e.g. "480p copy", "original (no 480p copy)", "720p copy,
 original deleted").  **i** shows the info, with the quality in use.
 Viewers don't get the key: the server only offers it to a browser holding
 the setup page's sign-in (its cookie), and only while that page runs.
-The local player plays the originals (or the copy of one that was deleted).
+The local player plays the originals (or the copy of one that was deleted),
+unless its `LOCAL_QUALITY` names a size: then it plays that size of copy (below).
 
 #### The local player playing copies (a Raspberry Pi)
 
@@ -923,6 +924,45 @@ the same timeline id.  Copies this machine made itself are kept; a copy
 of an original that here is another file (another size) isn't added.
 Then set `LOCAL_QUALITY` (see *The local player playing copies*) to the
 size you brought.
+
+From an export with more than that machine needs, `--quality` brings only
+what it plays: `--quality 480` the 480p copies (else the next smaller
+size; the original where it is no bigger than 480, and then not its
+copies), `--quality source` the originals.  The originals are copied
+into `--originals-to` (default `movies/library`); with
+`--originals-in-place` they are linked where they are in the export
+folder instead (keep that disk plugged in).  The dry run says which:
+
+```bash
+python3 utilities/channels_sync.py import /media/usb/pytv --quality 480 --apply
+python3 utilities/channels_sync.py import /media/usb/pytv --quality source --originals-in-place --apply
+```
+
+**What a folder of videos lacks**: `missing` checks a plain folder – a USB
+disk of videos, not an export – against the channels, and writes nothing:
+
+```bash
+python3 utilities/channels_sync.py missing /media/usb/videos --bundle /media/usb/pytv --quality 480
+python3 utilities/channels_sync.py missing /media/disk-a /media/disk-b --quality source --json
+```
+
+- The channels are an export's (`--bundle`, a zip or an export folder),
+  else this machine's movies folder (`--movies`); `--channels` picks some.
+- `--quality` (default this machine's `LOCAL_QUALITY`) decides what is
+  needed, as the local player chooses it: at `480` the 480p copy of each
+  video (the original only where it is no bigger), at `source` the
+  originals.  The copies' names and sizes come from the export's
+  `copies.json` or this machine's `movies/.web/index.json`; a zip alone
+  knows no copies, so it needs the originals.
+- The folders are searched all the way down, dot files and folders left
+  out, each folder once (a link can't loop).  A file is found by the
+  longest tail of its path, else by name and size if one file alone has
+  them; two or more are listed as *ambiguous*, and a file of the right
+  name but another size is pointed out.
+- It prints the found and missing counts and sizes, then every missing
+  file with its size and the channels that need it.  Exit 0 when nothing
+  is missing, 1 when something is missing or ambiguous, 2 for bad input;
+  `--json` for a script.
 
 **What plays differently here**: `diff` (and the end of every import, here
 and on the setup page) lists per channel what each video plays on this

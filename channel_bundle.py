@@ -100,13 +100,14 @@ def timeline_ids(root: str) -> dict[str, str]:
     return out
 
 
-def pick_channels(root: str, want) -> list[str] | None:
+def pick_channels(root: str, want, keys=None) -> list[str] | None:
     """The folder keys of the channels named in *want* (None: all): "3",
     "03", "chan_03", "hidden/EMC" or "EMC" (a hidden one).  A name that
-    is none of them is an error."""
+    is none of them is an error.  *keys*: the channels to pick from (an
+    export's), else those of the movies folder *root*."""
     if want is None:
         return None
-    here = channel_dirs(root)
+    here = channel_dirs(root) if keys is None else list(keys)
     out = []
     for w in ([want] if isinstance(want, str) else want):
         for x in str(w).split(","):
@@ -344,7 +345,7 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
                 fp = copy_path(root, (e or {}).get("file"))
                 if fp and os.path.isfile(fp) and _in(cdir, e["file"]):
                     _put(fp, _in(cdir, e["file"]), tally)
-                    new["rungs"][r] = e
+                    new["rungs"][r] = {**e, "bytes": os.stat(fp).st_size}
                 elif sizes != "all":
                     summary["lack"][r] = summary["lack"].get(r, 0) + 1
             if sizes == "all" and not new["rungs"]:
@@ -730,25 +731,35 @@ class _IndexLock:
 
 def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = False,
                   site: bool = True, remove_others: bool = False,
-                  originals_to: str | None = None) -> dict:
+                  originals_to: str | None = None, originals_in_place: bool = False,
+                  quality=None) -> dict:
     """An export folder (or zip) here.  Dry run unless *apply*.  The
-    originals in it go to *originals_to* (default movies/library) and are
-    found there; its copies go into movies/.web and its index, keyed by
-    where each video is here; a video whose original is nowhere here
-    plays from its copies (copy only)."""
+    originals in it are copied to *originals_to* (default movies/library)
+    and found there – or, *originals_in_place*, linked where they are in
+    the export folder (it must stay where it is); its copies go into
+    movies/.web and its index, keyed by where each video is here; a video
+    whose original is nowhere here plays from its copies (copy only).
+    *quality* (e.g. "480", "source"; None: everything in the export):
+    only what this machine set to it plays – a copy of that size, or
+    the original where it is no bigger (needs())."""
     root = os.path.realpath(root)
     data, folder, cj = read_source(src)
     vids = (cj or {}).get("videos") or {}
+    if quality is not None:
+        vids = {k: _only(ent, quality) for k, ent in vids.items()}
     libs = list(libraries)
     lib_to = os.path.realpath(originals_to or os.path.join(root, "library"))
     has_orig = any(v.get("original") for v in vids.values())
-    if has_orig:
+    if has_orig and folder and originals_in_place:
+        libs.append(os.path.realpath(os.path.join(folder, ORIGINALS_DIR)))
+    elif has_orig:
         libs.append(lib_to)
     if not apply:
-        if has_orig:                                   # as found once they are put there
+        if has_orig and not originals_in_place:        # as found once they are put there
             libs.append(os.path.join(folder, ORIGINALS_DIR))
         plan = plan_import(root, data, libs, remove_others, vids)
-        plan["incoming"] = _incoming(root, folder, vids, lib_to)
+        plan["incoming"] = _incoming(root, folder, vids, None if originals_in_place else lib_to)
+        plan["originals"] = (None if not has_orig else "in place" if originals_in_place else lib_to)
         return plan
     tally = {"files": 0, "bytes": 0, "skipped": 0}
     pre_notes: list[str] = []
@@ -769,7 +780,7 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
                             pre_notes.append(f"{name}: another video's copy is there – left as it is")
                             continue
                     _put(s, d, tally)
-                if ent.get("original"):
+                if ent.get("original") and not originals_in_place:
                     s = _in(os.path.join(folder, ORIGINALS_DIR), ent["original"])
                     if s and os.path.isfile(s):
                         _put(s, os.path.join(lib_to, ent["original"]), tally)
@@ -811,6 +822,17 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
     return plan
 
 
+def _only(ent: dict, quality) -> dict:
+    """An export's entry for a video, with only what *quality* plays:
+    the one copy size (and not the original), or the original alone."""
+    got = needs(ent, bool(ent.get("original")), quality)
+    if not got:
+        return ent
+    if got[0] == "original":
+        return {**ent, "rungs": {}}
+    return {k: v for k, v in {**ent, "rungs": {got[0]: ent["rungs"][got[0]]}}.items() if k != "original"}
+
+
 def _index_owner(root: str, name: str) -> str | None:
     """The video whose copy (or captions) in movies/.web is *name*."""
     for k, ent in _load_index(root).items():
@@ -829,7 +851,7 @@ def _incoming(root: str, folder: str | None, vids: dict, lib_to: str) -> dict:
     for ent in vids.values():
         pairs = [(_in(os.path.join(folder, COPIES_DIR), n), _in(web, n))
                  for n in [e.get("file") for e in (ent.get("rungs") or {}).values()] + [ent.get("srt")] if n]
-        if ent.get("original"):
+        if ent.get("original") and lib_to:
             pairs.append((_in(os.path.join(folder, ORIGINALS_DIR), ent["original"]),
                           os.path.join(lib_to, ent["original"])))
         for s, d in pairs:
@@ -896,4 +918,199 @@ def plays_report(rows: list[dict]) -> str:
             lines.append(f"    another length: {rel} ({a / 1e6:.3f} s here, {b / 1e6:.3f} s there)")
         if len(r["length"]) > 5:
             lines.append(f"    … and {len(r['length']) - 5} more of another length")
+    return "\n".join(lines)
+
+
+# ── what a quality needs, and what a plain folder lacks ───────────────────
+def needs(ent: dict, there: bool, quality) -> list[str]:
+    """What a machine set to *quality* (LOCAL_QUALITY) plays for a video,
+    as ordering.local_file chooses it: ["original"] or [a rung of *ent*
+    (its index entry, copies usable only)], [] if it has nothing.
+    *there*: its original exists."""
+    q = str(quality or "source").lower().rstrip("p")
+    rungs = {r: e for r, e in ((ent or {}).get("rungs") or {}).items() if isinstance(e, dict)}
+    if rungs and there and q.isdigit():
+        try:
+            if 0 < int(((ent or {}).get("orig") or {}).get("height") or 0) <= int(q):
+                return ["original"]                     # no bigger than asked for
+        except (TypeError, ValueError):
+            pass
+    if rungs and (q.isdigit() or not there):
+        def h(r):
+            return int(rungs[r].get("height") or (r if str(r).isdigit() else 0))
+        hs = sorted(rungs, key=h, reverse=True)
+        if q.isdigit():
+            return [next((r for r in hs if h(r) <= int(q)), hs[-1])]
+        return [hs[0]]
+    return ["original"] if there else []
+
+
+class _Scan:
+    """Every file under some plain folders (dot names left out, each real
+    folder once, so links can't loop): name → [(path, real path)]."""
+
+    def __init__(self, folders: list[str]):
+        self.folders = [os.path.abspath(f) for f in folders]
+        self.by_name: dict[str, list[tuple[str, str]]] = {}
+        self.files = 0
+        seen_dirs, seen_files = set(), set()
+        for top0 in self.folders:
+            for top, dirs, files in os.walk(top0, followlinks=True):
+                rt = os.path.realpath(top)
+                if rt in seen_dirs:
+                    dirs[:] = []
+                    continue
+                seen_dirs.add(rt)
+                dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+                for n in sorted(files):
+                    if n.startswith(".") or n.endswith(".part"):
+                        continue
+                    p = os.path.join(top, n)
+                    r = os.path.realpath(p)
+                    if r in seen_files or not os.path.isfile(r):
+                        continue
+                    seen_files.add(r)
+                    self.by_name.setdefault(n, []).append((p, r))
+                    self.files += 1
+
+    def match(self, want: str, size: int | None) -> dict:
+        """The file *want* (a path there: only its tail counts) of *size*
+        bytes (None: unknown): {"found": path, "how"} – the one sharing
+        the longest tail of the path, if one alone does – , else
+        {"ambiguous": [paths]}, else {"other_size": [paths]} or {}."""
+        parts = [x for x in want.replace("\\", "/").split("/") if x]
+        cands = self.by_name.get(parts[-1], []) if parts else []
+        same = [c for c in cands if size is None or _size(c[1]) == size]
+        if not same:
+            return {"other_size": [p for p, _ in cands]} if cands else {}
+
+        def tail(p):
+            got = os.path.normpath(p).split(os.sep)
+            n = 0
+            while n < min(len(got), len(parts)) and got[-1 - n] == parts[-1 - n]:
+                n += 1
+            return n
+        scored = sorted(((tail(p), p) for p, _ in same), reverse=True)
+        best = [p for n, p in scored if n == scored[0][0]]
+        if len(best) > 1:
+            return {"ambiguous": sorted(best)}
+        n = scored[0][0]
+        how = (f"…/{'/'.join(parts[-n:])}" if n > 1 else
+               "by name and size" if size is not None else "by name")
+        return {"found": best[0], "how": how}
+
+
+def missing(root: str, sources: list[str], bundle: str | None = None,
+            channels=None, quality=None) -> dict:
+    """Which files the channels need at *quality* (LOCAL_QUALITY – "480":
+    copies of that size, or the original where it is no bigger; "source":
+    the originals) and which of them some plain *sources* folders lack.
+    The channels are an export's (*bundle*: a zip or an export folder)
+    or this movies folder's; *channels*: some of them (pick_channels).
+    Reads only – nothing is written.  Matching: the longest path tail,
+    else name and size alone (one file only: more is "ambiguous")."""
+    if quality is None:
+        import config
+        quality = getattr(config, "LOCAL_QUALITY", "source")
+    root = os.path.realpath(root)
+    for s in sources:
+        if not os.path.isdir(s):
+            raise ValueError(f"{s} is not a folder")
+    if bundle:
+        data, folder, cj = read_source(bundle)
+        man, _ = read_bundle(data)
+        ents = (cj or {}).get("videos") or {}
+        cdir = os.path.join(folder, COPIES_DIR) if folder else None
+
+        def copy_size(e):
+            fp = _in(cdir, e.get("file")) if cdir else None
+            return _size(fp) if fp and os.path.isfile(fp) else e.get("bytes")
+    else:
+        man, _ = read_bundle(export_bundle(root, None, quality))
+        ents = {}
+        for k, ent in _load_index(root).items():
+            if not isinstance(ent, dict):
+                continue
+            rungs = {r: e for r, e in (ent.get("rungs") or {}).items()
+                     if isinstance(e, dict) and os.path.isfile(copy_path(root, e.get("file")) or "")}
+            fresh = True
+            if os.path.isfile(k):            # copies of an original changed since are not played
+                st = os.stat(k)
+                fresh = ent.get("src") == {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+            ents[k] = {**ent, "rungs": rungs if fresh else {}}
+
+        def copy_size(e):
+            return _size(copy_path(root, e.get("file")) or "")
+    keys = [c["dir"] for c in man["channels"]]
+    want = pick_channels(root, channels, keys)
+    need: dict = {}                     # (kind, path there) → what it is
+    nothing = []
+    for c in man["channels"]:
+        if want is not None and c["dir"] not in want:
+            continue
+        for v in c.get("videos") or []:
+            ent = ents.get(v["key"]) or {}
+            there = v.get("size") is not None
+            got = needs(ent, there, quality)
+            if not got:
+                nothing.append(f"{c['dir']}/{v['rel']}")
+                continue
+            if got[0] == "original":
+                k = ("original", v["key"])
+                item = {"kind": "original", "want": v["key"], "size": v.get("size")}
+            else:
+                e = ent["rungs"][got[0]]
+                k = ("copy", e["file"])
+                item = {"kind": f"{e.get('height') or got[0]}p copy", "want": e["file"],
+                        "size": copy_size(e), "of": v["key"]}
+            n = need.setdefault(k, {**item, "channels": []})
+            if c["dir"] not in n["channels"]:
+                n["channels"].append(c["dir"])
+    scan = _Scan(sources)
+    out = {"quality": str(quality), "reference": (os.path.abspath(bundle) if bundle else root),
+           "from": "export" if bundle else "movies folder", "made": man.get("made"),
+           "sources": scan.folders, "scanned": scan.files,
+           "channels": [k for k in keys if want is None or k in want],
+           "found": [], "missing": [], "ambiguous": [], "unplayable": nothing}
+    for n in need.values():
+        m = scan.match(n["want"], n["size"])
+        if "found" in m:
+            out["found"].append({**n, "path": m["found"], "how": m["how"]})
+        elif "ambiguous" in m:
+            out["ambiguous"].append({**n, "candidates": m["ambiguous"]})
+        else:
+            out["missing"].append({**n, "other_size": m.get("other_size", [])})
+    for x in ("found", "missing", "ambiguous"):
+        out[x].sort(key=lambda n: n["want"])
+    out["complete"] = not out["missing"] and not out["ambiguous"]
+    return out
+
+
+def missing_report(r: dict) -> str:
+    """missing() as text: a summary, then every file missing (none left out)."""
+    def gb(items):
+        b = sum(n["size"] or 0 for n in items)
+        unk = sum(1 for n in items if n["size"] is None)
+        return f"{b / 1e9:.2f} GB" + (f", {unk} of unknown size" if unk else "")
+
+    def chans(n):
+        return ", ".join(n["channels"][:4]) + (f" +{len(n['channels']) - 4}" if len(n["channels"]) > 4 else "")
+    total = len(r["found"]) + len(r["missing"]) + len(r["ambiguous"])
+    lines = [f"channels of the {r['from']} {r['reference']}" + (f" (made {r['made']})" if r.get("made") and r["from"] == "export" else ""),
+             f"quality {r['quality']}: {total} file(s) needed for {len(r['channels'])} channel(s)",
+             f"searched {', '.join(r['sources'])} ({r['scanned']} files)",
+             f"found {len(r['found'])} ({gb(r['found'])}), missing {len(r['missing'])} ({gb(r['missing'])})"
+             + (f", ambiguous {len(r['ambiguous'])}" if r["ambiguous"] else "")]
+    for n in r["missing"]:
+        size = f"{n['size'] / 1e6:,.0f} MB" if n["size"] is not None else "size unknown"
+        lines.append(f"  missing  {n['want']}  [{n['kind']}, {size}]  – {chans(n)}")
+        for p in n["other_size"][:3]:
+            lines.append(f"           same name, another size: {p}")
+    for n in r["ambiguous"]:
+        lines.append(f"  ambiguous  {n['want']}  [{n['kind']}]  – {chans(n)}")
+        for p in n["candidates"]:
+            lines.append(f"           could be: {p}")
+    for x in r["unplayable"]:
+        lines.append(f"  no original and no copy anywhere: {x}")
+    lines.append("complete" if r["complete"] else "incomplete")
     return "\n".join(lines)
