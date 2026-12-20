@@ -54,6 +54,15 @@ REFERENCE_START_TIME = _REF_WALL.timestamp()
 # Starting channel: None means the lowest channel
 START_CHANNEL = 0x00
 
+# The picture this player plays: "source" (the originals), or the height
+# of a copy utilities/web_copies.py made (movies/.web: "720", "480", "360",
+# "180") – a Raspberry Pi set to "480" plays the 480p copies, lighter to
+# decode.  A video without that copy plays the next smaller one, else the
+# lightest it has, else its original.  The copies keep every video's
+# timing, so the schedule (and the timeline id) are the same.  Per machine,
+# so here and not in movies/pytv.json; env PYTV_LOCAL_QUALITY overrides it.
+LOCAL_QUALITY = os.environ.get("PYTV_LOCAL_QUALITY", "source")
+
 # The guide channels (setup page → Guide, Today) list every numbered channel.
 # The browser adds the hidden ones its viewer has opened; this player has no
 # such memory: name hidden channels here to list them too, e.g. ["EMC"].

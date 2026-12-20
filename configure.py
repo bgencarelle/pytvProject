@@ -1535,6 +1535,12 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if u.path == "/api/export_sizes":    # what an export with the videos weighs
+                    import channel_bundle
+                    sz = channel_bundle.export_sizes(lib.movies)
+                    order = sorted(sz, key=lambda k: (k != "source", -int(k) if k.isdigit() else 0))
+                    return self._send(200, {"sizes": [{"name": k, "files": sz[k][0], "bytes": sz[k][1]}
+                                                      for k in order]})
                 if u.path == "/api/fonts":
                     return self._send(200, lib.fonts())
                 if u.path == "/api/fontfile":       # for the badge preview
@@ -1658,6 +1664,7 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                                                               remove_others=flag("others"))
                         else:
                             res = channel_bundle.plan_import(lib.movies, data, libs, flag("others"))
+                        res["plays"] = channel_bundle.plays(lib.movies, data)   # what plays differently here
                         res["text"] = channel_bundle.report(res)
                         if flag("apply"):
                             res["state"] = state(lib)

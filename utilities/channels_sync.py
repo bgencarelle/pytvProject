@@ -3,13 +3,36 @@
 channels_sync.py – export the channels of one PyTV machine and import them
 on another (the web server ↔ a local player), so both play the same
 channel at the same moment.  No browser needed: a local player can stay
-offline (the zip goes over on a USB stick, scp, …).  The videos themselves
-are copied separately (rsync, a disk); the import finds them again.
+offline (the export goes over on a USB disk, scp, rsync …).
 
-    python3 utilities/channels_sync.py export channels.zip [--movies movies]
-    python3 utilities/channels_sync.py import channels.zip [--library DIR …]           # dry run
-    python3 utilities/channels_sync.py import channels.zip [--library DIR …] --apply
-    python3 utilities/channels_sync.py ids [--movies movies]       # timeline ids, to compare by eye
+    python3 utilities/channels_sync.py export channels.zip                 # the channels, no videos
+    python3 utilities/channels_sync.py export /media/usb/pytv --videos 480 # … and their 480p copies
+    python3 utilities/channels_sync.py export DIR --videos 720,480 --channels 1,2,hidden/EMC
+    python3 utilities/channels_sync.py export DIR --videos source          # … and the originals
+    python3 utilities/channels_sync.py import DIR|ZIP [--library DIR …]    # dry run
+    python3 utilities/channels_sync.py import DIR|ZIP [--library DIR …] --apply
+    python3 utilities/channels_sync.py diff DIR|ZIP     # what plays differently here
+    python3 utilities/channels_sync.py sizes [--channels …]   # what each --videos choice weighs
+    python3 utilities/channels_sync.py ids [--movies movies]  # timeline ids, to compare by eye
+
+--channels: all (the default), some or one: numbers (1 or 01), folder
+names (chan_01, hidden/EMC) or a hidden channel's name (EMC).
+
+--videos: none (the default: the zip alone), source (the originals), one
+or more copy sizes (480, or 720,480: utilities/web_copies.py's copies),
+copies (every size there is) or all (every size and the originals).  With
+videos the export is a folder – channels.zip, copies.json, pytv-copies/,
+originals/ – since the files are big: on the same disk they are hard
+links, else copies, and a file already there with the same size is
+skipped, so an interrupted export can be run again.  A size some videos
+haven't got is reported, not made up.
+
+import: from a zip, as before; from a folder, its copies also go into this
+machine's movies/.web (and its index), its originals into --originals-to
+(default movies/library), and a video whose original is nowhere here
+becomes "copy only": it plays from its copies, with the exported length,
+as an original deleted after its copies were made.  Set LOCAL_QUALITY in
+config.py to the size you brought (e.g. "480" on a Pi).
 
 --library: where this machine keeps the videos (as configure.py --library),
 searched for each video by the tail of its old path, then by name and size.
@@ -19,7 +42,10 @@ export doesn't have (their links and settings; real files stay).
 
 After an import every channel says "same timeline" or "timeline differs":
 a difference means a video is missing or is not the same file (another
-length).  The two machines also need the same reference time (config.py
+length).  diff (and the import's report) lists, per channel, what each
+video plays here and on the exporting machine (e.g. "595 × 480p copy here
+(original there)"), and the videos missing here or of another length.
+The two machines also need the same reference time (config.py
 REFERENCE_DATETIME / REFERENCE_TZ) and clocks kept together (chrony).
 """
 from __future__ import annotations
@@ -37,10 +63,13 @@ import channel_bundle as cb  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["export", "import", "ids"])
-    ap.add_argument("zip", nargs="?")
+    ap.add_argument("what", choices=["export", "import", "diff", "sizes", "ids"])
+    ap.add_argument("zip", nargs="?", help="the export: a .zip, or a folder")
     ap.add_argument("--movies", default=os.path.join(ROOT, getattr(config, "MOVIES_PATH", "movies")))
+    ap.add_argument("--channels", action="append", help="only these channels (1,2,hidden/EMC; repeatable)")
+    ap.add_argument("--videos", default="none", help="none, source, 480 / 720,480, copies, all")
     ap.add_argument("--library", action="append", default=[], help="a folder of videos here (repeatable)")
+    ap.add_argument("--originals-to", help="import: where the export's originals go (movies/library)")
     ap.add_argument("--apply", action="store_true", help="import for real (else: show what it would do)")
     ap.add_argument("--no-site", action="store_true", help="keep this machine's site settings")
     ap.add_argument("--remove-others", action="store_true", help="empty channels the export doesn't have")
@@ -48,32 +77,61 @@ def main() -> int:
     movies = os.path.abspath(a.movies)
     if not os.path.isdir(movies):
         sys.exit(f"no movies folder at {movies}")
+    try:
+        chans = cb.pick_channels(movies, a.channels)
+        sizes, source = cb.parse_videos(a.videos)
+    except ValueError as e:
+        sys.exit(f"⚠ {e}")
 
     if a.what == "ids":
         for k, v in cb.timeline_ids(movies).items():
             print(f"{k:<24} {v}")
         return 0
-    if not a.zip:
-        sys.exit("give the zip file")
-    if a.what == "export":
-        data = cb.export_bundle(movies)
-        with open(a.zip, "wb") as f:
-            f.write(data)
-        print(f"wrote {a.zip} ({len(data) // 1024} KB)")
-        for k, v in cb.timeline_ids(movies).items():
-            print(f"  {k:<24} {v}")
+    if a.what == "sizes":
+        for k, (n, b) in sorted(cb.export_sizes(movies, chans).items(),
+                                key=lambda x: (x[0] != "source", -int(x[0]) if x[0].isdigit() else 0)):
+            print(f"{('originals' if k == 'source' else k + 'p copies'):<14} {n:>5} files  {b / 1e9:7.2f} GB")
         return 0
-    with open(a.zip, "rb") as f:
-        data = f.read()
-    try:
-        if a.apply:
-            plan = cb.apply_import(movies, data, a.library, site=not a.no_site, remove_others=a.remove_others)
+    if not a.zip:
+        sys.exit("give the export (a .zip, or a folder)")
+    if a.what == "export":
+        if not sizes and not source and a.zip.lower().endswith(".zip"):
+            data = cb.export_bundle(movies, chans)
+            with open(a.zip, "wb") as f:
+                f.write(data)
+            print(f"wrote {a.zip} ({len(data) // 1024} KB)")
         else:
-            plan = cb.plan_import(movies, data, a.library, a.remove_others)
-    except ValueError as e:
+            if os.path.isfile(a.zip):
+                sys.exit(f"{a.zip} is a file: with videos the export is a folder")
+            s = cb.export_folder(movies, a.zip, chans, a.videos, log=print)
+            t = s["tally"]
+            print(f"wrote {a.zip}: {len(s['channels'])} channel(s), {s['videos']} video(s); "
+                  f"{t['files']} file(s) put there ({t['bytes'] / 1e9:.2f} GB), {t['skipped']} already there")
+            for r, n in sorted(s["lack"].items()):
+                print(f"  ⚠ {n} video(s) have no {r}p copy (utilities/web_copies.py --rungs {r} makes them)")
+            if s["no_copies"]:
+                print(f"  ⚠ {s['no_copies']} video(s) have no copies at all")
+            if s["no_original"]:
+                print(f"  ⚠ {s['no_original']} video(s) have no original here (only copies)")
+        ids = cb.timeline_ids(movies)
+        for k in (chans or ids):
+            if k in ids:
+                print(f"  {k:<24} {ids[k]}")
+        return 0
+    try:
+        if a.what == "diff":
+            data, _, _ = cb.read_source(a.zip)
+            print(cb.plays_report(cb.plays(movies, data)))
+            return 0
+        plan = cb.import_folder(movies, a.zip, a.library, apply=a.apply, site=not a.no_site,
+                                remove_others=a.remove_others, originals_to=a.originals_to)
+    except (ValueError, OSError) as e:
         sys.exit(f"⚠ {e}")
     print(cb.report(plan))
     if not a.apply:
+        t = plan.get("incoming") or {}
+        if t.get("files") or t.get("skipped"):
+            print(f"would put {t['files']} file(s) here ({t['bytes'] / 1e9:.2f} GB), {t['skipped']} already here")
         print("\n(a dry run – nothing changed; --apply to import)")
         return 0
     return 0 if all(c.get("same") for c in plan["channels"]) else 1

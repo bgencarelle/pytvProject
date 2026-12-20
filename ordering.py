@@ -98,6 +98,7 @@ class Copies:
         self.gone: set[str] = set()             # originals deleted, copies kept
         self.kids: dict[str, set[str]] = {}     # folder → names of gone things in it
         self.orig_of: dict[str, str] = {}       # copy → its original
+        self.sized: dict[str, dict[int, str]] = {}   # original → {height: copy}
         for real, ent in (index or {}).items():
             if not isinstance(ent, dict):
                 continue
@@ -105,9 +106,11 @@ class Copies:
             have = sorted(((int(e.get("height") or 0), int(e.get("kbps") or 0),
                             copy_path(root, e.get("file")) or "")
                            for e in rungs.values() if isinstance(e, dict)), reverse=True)
-            have = [fp for _, _, fp in have if fp and os.path.isfile(fp)]
+            have = [x for x in have if x[2] and os.path.isfile(x[2])]
             if not have:
                 continue
+            self.sized[real] = {h: fp for h, _, fp in reversed(have) if h}   # the lighter of two the same height loses
+            have = [fp for _, _, fp in have]
             self.files[real], self.entry[real] = have, ent
             for fp in have:
                 self.orig_of[fp] = real
@@ -177,6 +180,42 @@ def stand_in(fp: str, root: str | None = None) -> str | None:
 def playable(fp: str, root: str | None = None) -> str:
     """The file to play for *fp*: itself, or its copy if it was deleted."""
     return stand_in(fp, root) or fp
+
+
+def local_file(fp: str, quality: str = "source", root: str | None = None) -> tuple[str, str]:
+    """What this machine plays for *fp* (config.LOCAL_QUALITY), and what
+    that is: (path, "original" | "480p copy" | "missing").  *quality*:
+    "source" – the original (its copy if it was deleted); a height – the
+    copy of that height, else the next smaller, else the lightest there
+    is, else the original (and the original when it is no bigger than
+    that height).  A copy of an original changed since it was
+    made is out of date and not played."""
+    q = str(quality or "source").lower().rstrip("p")
+    cp = copies(root or movies_root_of(fp))
+    real = os.path.realpath(fp)
+    there = os.path.isfile(fp)
+    sized = cp.sized.get(real, {})
+    if sized and there and q.isdigit():
+        ent = cp.entry.get(real, {})
+        try:
+            if 0 < int((ent.get("orig") or {}).get("height") or 0) <= int(q):
+                return fp, "original"            # no bigger than asked for: itself
+        except (TypeError, ValueError):
+            pass
+        try:
+            s = os.stat(fp)
+            if ent.get("src") != {"size": s.st_size, "mtime_ns": s.st_mtime_ns}:
+                sized = {}                       # original changed: its copies are stale
+        except OSError:
+            sized = {}
+    if sized and (q.isdigit() or not there):
+        hs = sorted(sized, reverse=True)
+        h = (next((x for x in hs if x <= int(q)), hs[-1]) if q.isdigit() else hs[0])
+        return sized[h], f"{h}p copy"
+    if there:
+        return fp, "original"
+    alt = stand_in(fp, root)
+    return (alt, "copy") if alt else (fp, "missing")
 
 
 def copy_info(fp: str, root: str | None = None) -> dict:

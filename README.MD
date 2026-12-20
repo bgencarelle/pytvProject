@@ -699,6 +699,26 @@ Viewers don't get the key: the server only offers it to a browser holding
 the setup page's sign-in (its cookie), and only while that page runs.
 The local player plays the originals (or the copy of one that was deleted).
 
+#### The local player playing copies (a Raspberry Pi)
+
+The copies are not only for browsers: a local player can play them too,
+which a Pi decodes far more easily than 1080p originals.  Set the size in
+that machine's `config.py` (or env `PYTV_LOCAL_QUALITY=480`):
+
+```python
+LOCAL_QUALITY = "480"      # "source" (the default): the originals
+```
+
+Each video then plays its copy of that height, else its next smaller copy,
+else its lightest one, and its original if it has no copies or the
+original is no bigger than that height.  A copy of an original changed
+since it was made is out of date and isn't played.  The copies keep every
+video's timing, so the schedule, the timeline id and the sync with other
+players are the same as with the originals; captions are the original's.
+The `i` overlay says what plays (`(480p copy)`, `(original)`).  It is a
+setting of each machine, not of the site: a Pi at 480 and a PC on the
+originals show the same channels, in step.
+
 #### Deleting the originals (copies only)
 
 Once a video's copies are made, its original may go: PyTV then uses the
@@ -860,6 +880,61 @@ python3 utilities/channels_sync.py import channels.zip --library /media/videos  
 python3 utilities/channels_sync.py import channels.zip --library /media/videos --apply
 python3 utilities/channels_sync.py ids          # each channel's timeline id, to compare
 ```
+
+**With the videos** – some channels, some sizes (a Pi that has none of the
+videos and plays the 480p copies, say).  An export with videos is a
+folder, not a zip, since the files are big; put it on a USB disk, or
+`rsync -a` it:
+
+```bash
+python3 utilities/channels_sync.py sizes                     # what each choice weighs
+python3 utilities/channels_sync.py export /media/usb/pytv --videos 480
+python3 utilities/channels_sync.py export /media/usb/pytv --videos 720,480 --channels 1,2,hidden/EMC
+python3 utilities/channels_sync.py export /media/usb/pytv --videos source --channels 3
+# on the other machine
+python3 utilities/channels_sync.py import /media/usb/pytv            # a look
+python3 utilities/channels_sync.py import /media/usb/pytv --apply
+python3 utilities/channels_sync.py diff /media/usb/pytv              # what plays differently here
+```
+
+- `--channels`: all (the default), some or one – `1` or `01`, `chan_01`,
+  `hidden/EMC`, or just `EMC` for a hidden channel.
+- `--videos`: `none` (the default: the zip alone), `source` (the
+  originals), one or more copy sizes (`480`, `720,480`), `copies` (every
+  size there is) or `all` (every size and the originals).
+
+The folder holds `channels.zip` (as above), `copies.json` (each video's
+entry from `movies/.web/index.json`, only the sizes exported, with its
+length and captions), `pytv-copies/` (the copies, named as in
+`movies/.web`) and, with `source`, `originals/`.  Files are hard-linked
+when the folder is on the same disk, else copied; one already there with
+the same size is skipped, so an interrupted export or import can just be
+run again.  A size some videos haven't got is reported (`25 video(s) have
+no 1080p copy`), not made up.
+
+The import puts the copies into this machine's `movies/.web` and adds
+them to its index, keyed by where each video is here; the originals go
+into `--originals-to` (default `movies/library`) and are found there.  A
+video whose original is nowhere here becomes **copy only**: it is linked
+where its original was (a link to nothing) and plays from its copies,
+with the exported length and captions – as an original deleted after its
+copies were made (see *Deleting the originals*).  Its channel still has
+the same timeline id.  Copies this machine made itself are kept; a copy
+of an original that here is another file (another size) isn't added.
+Then set `LOCAL_QUALITY` (see *The local player playing copies*) to the
+size you brought.
+
+**What plays differently here**: `diff` (and the end of every import, here
+and on the setup page) lists per channel what each video plays on this
+machine next to what it plays on the one it came from, and the videos
+missing here or of another length, e.g. on a Pi with `LOCAL_QUALITY = "480"`:
+
+```
+hidden/Jerome            25 × 480p copy here (original there)  ✓ same timeline
+```
+
+The setup page's *Copy channels* exports and imports the zip alone; under
+it, it shows this command and what each choice of videos weighs.
 
 The timeline id is also in each player's info (**i**): the local player's
 overlay shows `timeline …` next to the total length, the browser's info

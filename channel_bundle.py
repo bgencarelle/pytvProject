@@ -24,6 +24,12 @@ playlist (with the exported lengths: the builder keeps them for files of
 the same size), and then checks each channel's timeline id against the
 export's.  A channel whose id matches plays in step with the other machine.
 
+With the videos (export_folder / import_folder): a folder holding the zip,
+the chosen copy sizes and/or the originals (see "an export folder" below);
+the import adds the copies to movies/.web, and a video whose original is
+nowhere here plays from its copies ("copy only").  plays() says what each
+video plays here next to what it plays there.
+
 Real files in a channel folder are never deleted or overwritten; only links
 and the settings files there are replaced.  Channels here that the export
 doesn't have are left as they are (remove_others=True: their links and
@@ -40,12 +46,13 @@ import io
 import json
 import os
 import re
+import shutil
 import time
 import zipfile
 
 from channel_manager import (CHANGED_STAMP, HIDDEN_DIR, PAUSE_SENTINEL, ChannelManager,
                              timeline_id)
-from ordering import VIDEO_RE, channel_videos
+from ordering import VIDEO_RE, WEB_DIR, WEB_INDEX, channel_videos, copy_path, local_file
 
 FORMAT = "pytv-channels"
 VERSION = 1
@@ -93,6 +100,28 @@ def timeline_ids(root: str) -> dict[str, str]:
     return out
 
 
+def pick_channels(root: str, want) -> list[str] | None:
+    """The folder keys of the channels named in *want* (None: all): "3",
+    "03", "chan_03", "hidden/EMC" or "EMC" (a hidden one).  A name that
+    is none of them is an error."""
+    if want is None:
+        return None
+    here = channel_dirs(root)
+    out = []
+    for w in ([want] if isinstance(want, str) else want):
+        for x in str(w).split(","):
+            x = x.strip()
+            if not x:
+                continue
+            key = (f"chan_{int(x):02d}" if x.isdigit() else x if x in here
+                   else f"{HIDDEN_DIR}/{x}")
+            if key not in here:
+                raise ValueError(f"no channel {x!r} here")
+            if key not in out:
+                out.append(key)
+    return out
+
+
 def _read_json(fp: str) -> dict | None:
     try:
         with open(fp, encoding="utf-8") as f:
@@ -125,9 +154,14 @@ def _named_files(obj, key: str) -> set[str]:
 
 
 # ── export ─────────────────────────────────────────────────────────────────
-def export_bundle(root: str) -> bytes:
-    """The channels of the movies folder *root* as a zip (see the top)."""
+def export_bundle(root: str, channels: list[str] | None = None, quality: str | None = None) -> bytes:
+    """The channels of the movies folder *root* as a zip (see the top);
+    *channels*: only these folder keys (pick_channels), else all.
+    *quality*: this machine's LOCAL_QUALITY, to record what it plays."""
     root = os.path.realpath(root)
+    if quality is None:
+        import config
+        quality = getattr(config, "LOCAL_QUALITY", "source")
     site = _read_json(os.path.join(root, "pytv.json")) or {}
     site = {k: v for k, v in site.items() if k not in PRIVATE}
     ids = timeline_ids(root)
@@ -135,6 +169,8 @@ def export_bundle(root: str) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for key, d in channel_dirs(root).items():
+            if channels is not None and key not in channels:
+                continue
             st = _read_json(os.path.join(d, SETTINGS))
             pl = _read_json(os.path.join(d, PLAYLIST))
             entries, card = [], None
@@ -166,7 +202,8 @@ def export_bundle(root: str) -> bytes:
             if pl and isinstance(pl.get("files"), list):
                 playlist = {k: pl.get(k) for k in ("files", "durations_us", "start_us", "total_us", "cards")}
             chans.append({"dir": key, "settings": st, "card": card, "entries": entries,
-                          "playlist": playlist, "tl": ids.get(key)})
+                          "playlist": playlist, "tl": ids.get(key),
+                          "videos": _videos(d, pl, root, quality)})
             if st:
                 settings_all.append(st)
         # the fonts and sounds the settings name (card templates, captions,
@@ -180,6 +217,195 @@ def export_bundle(root: str) -> bytes:
             "format": FORMAT, "version": VERSION, "made": time.strftime("%Y-%m-%d %H:%M:%S %z"),
             "site": site, "channels": chans}, indent=1))
     return buf.getvalue()
+
+
+def _videos(d: str, pl: dict | None, root: str, quality: str) -> list[dict]:
+    """Each video the channel plays, once: its place in the folder (rel),
+    its real path here (key – how movies/.web/index.json knows it), its
+    length as played and what this machine plays for it."""
+    out, seen = [], set()
+    if not pl or not isinstance(pl.get("files"), list):
+        return out
+    for rel, dur in zip(pl["files"], pl.get("durations_us") or []):
+        if rel == PAUSE_SENTINEL or rel in seen:
+            continue
+        seen.add(rel)
+        fp = os.path.join(d, rel)
+        out.append({"rel": rel, "key": os.path.realpath(fp), "dur_us": int(dur), "size": _size(fp),
+                    "plays": local_file(fp, quality, root)[1]})
+    return out
+
+
+# ── with the videos: an export folder ─────────────────────────────────────
+#
+#   <out>/channels.zip      the bundle above (always)
+#   <out>/copies.json       per video (by its real path there): its index entry,
+#                           only the sizes exported, its length and captions
+#   <out>/pytv-copies/…     the copies, named as in movies/.web
+#   <out>/originals/…       the originals (videos "source"), by their real path
+#
+# Files are hard-linked when on the same disk, else copied; one already
+# there with the same size is skipped, so a run can be repeated or resumed.
+BUNDLE_ZIP = "channels.zip"
+COPIES_JSON = "copies.json"
+COPIES_DIR = "pytv-copies"
+ORIGINALS_DIR = "originals"
+COPIES_FORMAT = "pytv-copies"
+
+
+def parse_videos(spec) -> tuple[list[str] | str, bool]:
+    """*spec* ("none", "source", "480", "720,480", "copies", "all") →
+    (copy sizes – a list, or "all" – , and the originals too?)."""
+    sizes, source = [], False
+    for x in str(spec or "none").lower().replace(" ", "").split(","):
+        x = x.rstrip("p")
+        if x in ("", "none"):
+            continue
+        if x == "source":
+            source = True
+        elif x in ("all", "copies"):
+            sizes, source = "all", source or x == "all"
+        elif x.isdigit():
+            if sizes != "all":
+                sizes.append(x)
+        else:
+            raise ValueError(f"--videos: {x!r} is not none, source, copies, all or a height")
+    return sizes, source
+
+
+def _put(src: str, dst: str, tally: dict) -> bool:
+    """*src* at *dst* (a hard link, else a copy) unless one the same size is
+    there.  True if it was put there now."""
+    size = os.stat(src).st_size
+    if os.path.isfile(dst) and os.stat(dst).st_size == size:
+        tally["skipped"] += 1
+        return False
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + ".part"
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    try:
+        os.link(src, tmp)
+    except OSError:
+        shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+    tally["files"] += 1
+    tally["bytes"] += size
+    return True
+
+
+def _in(base: str, rel: str) -> str | None:
+    """*rel* inside *base*, or None if it would lead outside."""
+    parts = str(rel or "").replace("\\", "/").split("/")
+    if not rel or os.path.isabs(rel) or ".." in parts or "" in parts:
+        return None
+    return os.path.join(base, *parts)
+
+
+def _load_index(root: str) -> dict:
+    d = _read_json(os.path.join(root, WEB_DIR, WEB_INDEX))
+    return d or {}
+
+
+def export_folder(root: str, out: str, channels: list[str] | None = None, videos="none",
+                  log=None) -> dict:
+    """The channels (see the top) and, by *videos* (parse_videos), their
+    copies and/or originals, into the folder *out*.  Returns a summary:
+    files and bytes put there, skipped, and the sizes some videos lack."""
+    import captions
+    root = os.path.realpath(root)
+    sizes, source = parse_videos(videos)
+    os.makedirs(out, exist_ok=True)
+    data = export_bundle(root, channels)
+    with open(os.path.join(out, BUNDLE_ZIP), "wb") as f:
+        f.write(data)
+    man, _ = read_bundle(data)
+    tally = {"files": 0, "bytes": 0, "skipped": 0}
+    summary = {"channels": [c["dir"] for c in man["channels"]], "videos": 0, "lack": {}, "tally": tally,
+               "zip": os.path.join(out, BUNDLE_ZIP), "no_copies": 0, "no_original": 0}
+    if not sizes and not source:
+        return summary
+    index = _load_index(root)
+    cdir = os.path.join(out, COPIES_DIR)
+    entries: dict = {}
+    for c in man["channels"]:
+        for v in c.get("videos") or []:
+            k = v["key"]
+            if k in entries:
+                continue
+            ent = index.get(k) if isinstance(index.get(k), dict) else {}
+            rungs = ent.get("rungs") if isinstance(ent.get("rungs"), dict) else {}
+            new = {x: ent[x] for x in ("src", "orig", "dur_src", "skip") if x in ent}
+            new["dur_us"] = int(ent.get("dur_us") or v["dur_us"])     # as it plays there
+            new["rungs"] = {}
+            for r in (sorted(rungs, key=lambda r: -int(r) if str(r).isdigit() else 0)
+                      if sizes == "all" else sizes):
+                e = rungs.get(r)
+                fp = copy_path(root, (e or {}).get("file"))
+                if fp and os.path.isfile(fp) and _in(cdir, e["file"]):
+                    _put(fp, _in(cdir, e["file"]), tally)
+                    new["rungs"][r] = e
+                elif sizes != "all":
+                    summary["lack"][r] = summary["lack"].get(r, 0) + 1
+            if sizes == "all" and not new["rungs"]:
+                summary["no_copies"] += 1
+            # its captions: kept with the copies, else beside the original
+            srt = copy_path(root, ent.get("srt")) if ent.get("srt") else None
+            name = ent.get("srt") if srt and os.path.isfile(srt) else None
+            if not name:
+                srt = captions.find_srt(k) if os.path.isfile(k) else None
+                if srt:
+                    name = k.lstrip(os.sep) + " [captions].srt"
+            if name and srt and _in(cdir, name):
+                _put(srt, _in(cdir, name), tally)
+                new["srt"] = name
+            if source:
+                if os.path.isfile(k):
+                    rel = k.lstrip(os.sep)
+                    _put(k, os.path.join(out, ORIGINALS_DIR, rel), tally)
+                    new["original"] = rel
+                    new.setdefault("src", {"size": os.stat(k).st_size, "mtime_ns": os.stat(k).st_mtime_ns})
+                else:
+                    summary["no_original"] += 1
+            entries[k] = new
+            summary["videos"] += 1
+            if log and summary["videos"] % 50 == 0:
+                log(f"  {summary['videos']} videos, {tally['bytes'] / 1e9:.1f} GB …")
+    with open(os.path.join(out, COPIES_JSON), "w", encoding="utf-8") as f:
+        json.dump({"format": COPIES_FORMAT, "version": 1, "made": man.get("made"),
+                   "sizes": sizes, "source": source, "videos": entries}, f, indent=1)
+    return summary
+
+
+def export_sizes(root: str, channels: list[str] | None = None) -> dict:
+    """What each choice of videos would weigh: {"source": (n, bytes),
+    "480": (n, bytes), …} – n videos that have it."""
+    root = os.path.realpath(root)
+    index = _load_index(root)
+    out: dict = {}
+    seen = set()
+    for key, d in channel_dirs(root).items():
+        if channels is not None and key not in channels:
+            continue
+        pl = _read_json(os.path.join(d, PLAYLIST)) or {}
+        for rel in pl.get("files") or []:
+            if rel == PAUSE_SENTINEL:
+                continue
+            k = os.path.realpath(os.path.join(d, rel))
+            if k in seen:
+                continue
+            seen.add(k)
+            s = _size(k)
+            if s is not None:
+                n, b = out.get("source", (0, 0))
+                out["source"] = (n + 1, b + s)
+            ent = index.get(k) if isinstance(index.get(k), dict) else {}
+            for r, e in (ent.get("rungs") or {}).items():
+                s = _size(copy_path(root, (e or {}).get("file")) or "")
+                if s is not None:
+                    n, b = out.get(r, (0, 0))
+                    out[r] = (n + 1, b + s)
+    return out
 
 
 # ── finding the videos again ───────────────────────────────────────────────
@@ -262,22 +488,36 @@ def read_bundle(data: bytes) -> tuple[dict, zipfile.ZipFile]:
     return man, z
 
 
+def _of_entry(c: dict, e: dict) -> list[dict]:
+    """The channel's videos (manifest "videos") that come from entry *e*."""
+    n = e["name"]
+    return [v for v in c.get("videos") or [] if v["rel"] == n or v["rel"].startswith(n + "/")]
+
+
 def plan_import(root: str, data: bytes, libraries: list[str] = (),
-                remove_others: bool = False) -> dict:
+                remove_others: bool = False, copies: dict | None = None) -> dict:
     """What an import would do here, nothing changed: per channel, each
-    video found (and how) or missing; channels here it doesn't have."""
+    video found (and how), copy only (not here, but its copies are in the
+    export: *copies*, copies.json's "videos") or missing; channels here it
+    doesn't have."""
     man, _ = read_bundle(data)
     f = _Finder(root, list(libraries))
     here = channel_dirs(root)
     out = {"made": man.get("made"), "channels": [], "others": [], "remove_others": remove_others}
     for c in man["channels"]:
-        found, missing = [], []
+        found, missing, only = [], [], []
         for e in c["entries"]:
             p, how = f.find(e)
-            (found if p else missing).append({"name": e["name"], "path": p, "how": how})
+            vids = _of_entry(c, e)
+            if p:
+                found.append({"name": e["name"], "path": p, "how": how})
+            elif copies and vids and all((copies.get(v["key"]) or {}).get("rungs") for v in vids):
+                only.append({"name": e["name"], "path": None, "how": "copy only", "videos": len(vids)})
+            else:
+                missing.append({"name": e["name"], "path": None, "how": how})
         out["channels"].append({"dir": c["dir"], "tl": c.get("tl"), "exists": c["dir"] in here,
                                 "follow": (c.get("settings") or {}).get("follow"),
-                                "found": found, "missing": missing})
+                                "found": found, "missing": missing, "copy_only": only})
     want = {c["dir"] for c in man["channels"]}
     out["others"] = [k for k in here if k not in want and _has_content(here[k])]
     return out
@@ -310,14 +550,20 @@ def _link(target: str, at: str, root: str) -> None:
 
 
 def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool = True,
-                 remove_others: bool = False) -> dict:
+                 remove_others: bool = False, copies: dict | None = None,
+                 before_build=None) -> dict:
     """Import (see the top).  Returns the plan, notes and, per channel,
-    whether its timeline id now matches the export's."""
+    whether its timeline id now matches the export's.  *copies*: as for
+    plan_import – a video that is copy only is linked where its original
+    was (a link to nothing), as one deleted after its copies were made;
+    *before_build(plan, man, notes)*: run once the links are in place,
+    before the playlists are built (import_folder: the copies' index)."""
     root = os.path.realpath(root)
-    plan = plan_import(root, data, libraries, remove_others)
+    plan = plan_import(root, data, libraries, remove_others, copies)
     man, z = read_bundle(data)
     notes: list[str] = []
     found = {c["dir"]: {x["name"]: x["path"] for x in c["found"]} for c in plan["channels"]}
+    only = {c["dir"]: {x["name"] for x in c.get("copy_only", [])} for c in plan["channels"]}
 
     if site:                                              # the site's settings
         sp = os.path.join(root, "pytv.json")
@@ -349,6 +595,11 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
         sizes = {}
         for e in c["entries"]:
             p = found[c["dir"]].get(e["name"])
+            if not p and e["name"] in only[c["dir"]]:
+                if e["name"] not in kept:          # where it was: inside this movies folder, or its old path
+                    os.symlink(os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"],
+                               os.path.join(d, e["name"]))
+                continue
             if not p:
                 continue
             if e["name"] in kept:
@@ -396,6 +647,8 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
             _clear(os.path.join(root, *k.split("/")), notes)
             notes.append(f"{k}: emptied (not in the export)")
 
+    if before_build:
+        before_build(plan, man, notes)
     from playlist_builder import build_all_playlists     # cards, followers – the usual rules
     build_all_playlists(root)
     ids = timeline_ids(root)
@@ -412,11 +665,12 @@ def report(plan: dict) -> str:
     """The plan (or what was done) as text."""
     lines = [f"export made {plan.get('made') or '?'}"]
     for c in plan["channels"]:
-        n, m = len(c["found"]), len(c["missing"])
+        n, m, o = len(c["found"]), len(c["missing"]), len(c.get("copy_only", []))
         state = ""
         if "same" in c:
             state = "  ✓ same timeline" if c["same"] else f"  ✗ timeline differs ({c.get('tl_here')} here, {c['tl']} there)"
-        what = f"follows {c['follow']}" if c.get("follow") else f"{n} of {n + m} found"
+        what = (f"follows {c['follow']}" if c.get("follow") else
+                f"{n} of {n + m + o} found" + (f", {o} copy only" if o else ""))
         lines.append(f"{c['dir']:<24} {what}{' (new here)' if not c['exists'] else ''}{state}")
         for x in c["missing"][:5]:
             lines.append(f"    missing: {x['name']} – {x['how']}")
@@ -425,5 +679,221 @@ def report(plan: dict) -> str:
     if plan["others"]:
         lines.append(("emptied" if plan.get("remove_others") and "notes" in plan else "not in the export, left as they are")
                      + ": " + ", ".join(plan["others"]))
+    if plan.get("copies_tally"):
+        t = plan["copies_tally"]
+        lines.append(f"videos from the export: {t['files']} file(s) put here ({t['bytes'] / 1e9:.2f} GB), "
+                     f"{t['skipped']} already here")
+    if plan.get("plays"):
+        lines.append("")
+        lines.append(plays_report(plan["plays"]))
     lines += plan.get("notes", [])
+    return "\n".join(lines)
+
+
+# ── an export folder, imported ────────────────────────────────────────────
+def read_source(src: str) -> tuple[bytes, str | None, dict | None]:
+    """(the bundle, the export folder or None, its copies.json or None)
+    from a zip or an export folder."""
+    if os.path.isdir(src):
+        fp = os.path.join(src, BUNDLE_ZIP)
+        if not os.path.isfile(fp):
+            raise ValueError(f"no {BUNDLE_ZIP} in {src}")
+        with open(fp, "rb") as f:
+            data = f.read()
+        cj = _read_json(os.path.join(src, COPIES_JSON))
+        if cj and cj.get("format") != COPIES_FORMAT:
+            raise ValueError(f"{COPIES_JSON} in {src} is not a PyTV copies list")
+        return data, src, cj
+    with open(src, "rb") as f:
+        return f.read(), None, None
+
+
+class _IndexLock:
+    """web_copies.py's lock: the index is not written by two at once."""
+
+    def __init__(self, root: str):
+        self.fp = os.path.join(root, WEB_DIR + ".lock")
+
+    def __enter__(self):
+        import fcntl
+        self.f = open(self.fp, "a+")
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.f.close()
+            raise ValueError("utilities/web_copies.py is running here – wait for it to finish") from None
+        return self
+
+    def __exit__(self, *a):
+        self.f.close()
+
+
+def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = False,
+                  site: bool = True, remove_others: bool = False,
+                  originals_to: str | None = None) -> dict:
+    """An export folder (or zip) here.  Dry run unless *apply*.  The
+    originals in it go to *originals_to* (default movies/library) and are
+    found there; its copies go into movies/.web and its index, keyed by
+    where each video is here; a video whose original is nowhere here
+    plays from its copies (copy only)."""
+    root = os.path.realpath(root)
+    data, folder, cj = read_source(src)
+    vids = (cj or {}).get("videos") or {}
+    libs = list(libraries)
+    lib_to = os.path.realpath(originals_to or os.path.join(root, "library"))
+    has_orig = any(v.get("original") for v in vids.values())
+    if has_orig:
+        libs.append(lib_to)
+    if not apply:
+        if has_orig:                                   # as found once they are put there
+            libs.append(os.path.join(folder, ORIGINALS_DIR))
+        plan = plan_import(root, data, libs, remove_others, vids)
+        plan["incoming"] = _incoming(root, folder, vids, lib_to)
+        return plan
+    tally = {"files": 0, "bytes": 0, "skipped": 0}
+    pre_notes: list[str] = []
+    if folder:
+        web = os.path.join(root, WEB_DIR)
+        os.makedirs(web, exist_ok=True)
+        web = os.path.realpath(web)
+        with _IndexLock(root):
+            for k, ent in vids.items():
+                names = [e.get("file") for e in (ent.get("rungs") or {}).values()] + [ent.get("srt")]
+                for name in filter(None, names):
+                    s, d = _in(os.path.join(folder, COPIES_DIR), name), _in(web, name)
+                    if not (s and d and os.path.isfile(s)):
+                        continue
+                    if os.path.isfile(d) and os.stat(d).st_size != os.stat(s).st_size:
+                        b = _index_owner(root, name)
+                        if b and b != k:
+                            pre_notes.append(f"{name}: another video's copy is there – left as it is")
+                            continue
+                    _put(s, d, tally)
+                if ent.get("original"):
+                    s = _in(os.path.join(folder, ORIGINALS_DIR), ent["original"])
+                    if s and os.path.isfile(s):
+                        _put(s, os.path.join(lib_to, ent["original"]), tally)
+
+    def merge(plan, man, notes):
+        if not vids:
+            return
+        with _IndexLock(root):
+            index = _load_index(root)
+            n = 0
+            for c in man["channels"]:
+                d = os.path.join(root, *c["dir"].split("/"))
+                for v in c.get("videos") or []:
+                    ent = vids.get(v["key"])
+                    if not ent or not (ent.get("rungs") or ent.get("srt")):
+                        continue
+                    here = os.path.realpath(os.path.join(d, v["rel"]))
+                    new = {k: x for k, x in ent.items() if k != "original"}
+                    if os.path.isfile(here):          # its original is here: the copies are of it
+                        st = os.stat(here)
+                        if (ent.get("src") or {}).get("size") not in (None, st.st_size):
+                            notes.append(f"{c['dir']}/{v['rel']}: not the same file here – its copies not added")
+                            continue
+                        new["src"] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+                    old = index.get(here) if isinstance(index.get(here), dict) else {}
+                    rungs = {**(new.get("rungs") or {}), **(old.get("rungs") or {})}   # this machine's own win
+                    index[here] = {**new, **old, "rungs": rungs, "src": new.get("src", old.get("src"))}
+                    n += 1
+            tmp = os.path.join(root, WEB_DIR, WEB_INDEX + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(index, f, indent=1)
+            os.replace(tmp, os.path.join(root, WEB_DIR, WEB_INDEX))
+            notes.append(f"copies of {n} video(s) in movies/{WEB_DIR}/{WEB_INDEX}")
+
+    plan = apply_import(root, data, libs, site, remove_others, vids, merge)
+    plan["notes"] = pre_notes + plan["notes"]
+    plan["copies_tally"] = tally if folder else None
+    plan["plays"] = plays(root, data)
+    return plan
+
+
+def _index_owner(root: str, name: str) -> str | None:
+    """The video whose copy (or captions) in movies/.web is *name*."""
+    for k, ent in _load_index(root).items():
+        if isinstance(ent, dict) and (ent.get("srt") == name or any(
+                (e or {}).get("file") == name for e in (ent.get("rungs") or {}).values())):
+            return k
+    return None
+
+
+def _incoming(root: str, folder: str | None, vids: dict, lib_to: str) -> dict:
+    """What an import of the folder would put here: files, bytes, already here."""
+    t = {"files": 0, "bytes": 0, "skipped": 0}
+    if not folder:
+        return t
+    web = os.path.join(root, WEB_DIR)
+    for ent in vids.values():
+        pairs = [(_in(os.path.join(folder, COPIES_DIR), n), _in(web, n))
+                 for n in [e.get("file") for e in (ent.get("rungs") or {}).values()] + [ent.get("srt")] if n]
+        if ent.get("original"):
+            pairs.append((_in(os.path.join(folder, ORIGINALS_DIR), ent["original"]),
+                          os.path.join(lib_to, ent["original"])))
+        for s, d in pairs:
+            if not (s and d and os.path.isfile(s)):
+                continue
+            size = os.stat(s).st_size
+            if os.path.isfile(d) and os.stat(d).st_size == size:
+                t["skipped"] += 1
+            else:
+                t["files"] += 1
+                t["bytes"] += size
+    return t
+
+
+# ── what plays differently here ───────────────────────────────────────────
+def plays(root: str, data: bytes, quality: str | None = None) -> list[dict]:
+    """Per channel of the export: what each video plays here (this
+    machine's LOCAL_QUALITY) next to what it plays on the exporting
+    machine, counted; and the videos missing here or of another length."""
+    if quality is None:
+        import config
+        quality = getattr(config, "LOCAL_QUALITY", "source")
+    root = os.path.realpath(root)
+    man, _ = read_bundle(data)
+    ids = timeline_ids(root)
+    out = []
+    for c in man["channels"]:
+        d = os.path.join(root, *c["dir"].split("/"))
+        pl = _read_json(os.path.join(d, PLAYLIST)) or {}
+        dur_here = dict(zip(pl.get("files") or [], pl.get("durations_us") or []))
+        pairs: dict = {}
+        missing, longer = [], []
+        for v in c.get("videos") or []:
+            fp = os.path.join(d, v["rel"])
+            here = local_file(fp, quality, root)[1] if os.path.isdir(d) else "missing"
+            if v["rel"] not in dur_here:
+                here = "missing"
+            if here == "missing":
+                missing.append(v["rel"])
+            elif dur_here[v["rel"]] != v["dur_us"]:
+                longer.append((v["rel"], dur_here[v["rel"]], v["dur_us"]))
+            k = (here, v.get("plays") or "?")
+            pairs[k] = pairs.get(k, 0) + 1
+        out.append({"dir": c["dir"], "tl": c.get("tl"), "tl_here": ids.get(c["dir"]),
+                    "pairs": sorted(pairs.items(), key=lambda x: -x[1]), "missing": missing,
+                    "length": longer})
+    return out
+
+
+def plays_report(rows: list[dict]) -> str:
+    """plays() as text: chan_01: 595 × 480p copy here (original there)."""
+    lines = []
+    for r in rows:
+        same = "✓ same timeline" if r["tl"] and r["tl"] == r["tl_here"] else (
+            f"✗ timeline differs ({r['tl_here'] or 'none'} here, {r['tl'] or 'none'} there)")
+        what = ", ".join(f"{n} × {h} here ({t} there)" if h != t else f"{n} × {h} both"
+                         for (h, t), n in r["pairs"]) or "no videos"
+        lines.append(f"{r['dir']:<24} {what}  {same}")
+        for x in r["missing"][:5]:
+            lines.append(f"    missing here: {x}")
+        if len(r["missing"]) > 5:
+            lines.append(f"    … and {len(r['missing']) - 5} more missing")
+        for rel, a, b in r["length"][:5]:
+            lines.append(f"    another length: {rel} ({a / 1e6:.3f} s here, {b / 1e6:.3f} s there)")
+        if len(r["length"]) > 5:
+            lines.append(f"    … and {len(r['length']) - 5} more of another length")
     return "\n".join(lines)

@@ -192,7 +192,8 @@
     <label><input type="checkbox" id="xsite" checked> with the site's settings (looks, Guide, start screen – not the remote key)</label>
     <label><input type="checkbox" id="xothers"> empty channels here that the file doesn't have</label>
     <pre id="xreport" class="muted" style="white-space:pre-wrap;max-height:22rem;overflow:auto"></pre>
-    <button id="xapply" hidden>Import these channels</button></div>
+    <button id="xapply" hidden>Import these channels</button>
+    <p class="hint" id="xvideos" hidden></p></div>
   <h2>Trying it out</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">While this page is open, the player in this browser has one extra key (viewers don't): <b>q</b> steps through the picture versions – auto, original, then each size of copy there is – and says which file this clip really plays. <b>i</b> shows the info, with the quality in use.</p>
   <div id="tryplayer"></div>
@@ -2370,6 +2371,18 @@ $('ximport').onchange = e => {
   xImport(false);
 };
 $('xapply').onclick = () => xImport(true);
+// the videos too (a folder – too big for a download): what each choice weighs, and the command
+api('api/export_sizes').then(j => {
+  const rows = j.sizes || [];
+  if (!rows.length) return;
+  const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+  const p = $('xvideos'); p.hidden = false; p.textContent = '';
+  p.append('With the videos (a player that has none, e.g. a Pi playing the 480p copies): from the command line, into a folder or onto a disk – ',
+    el('code', {}, '.venv/bin/python utilities/channels_sync.py export /media/usb/pytv --videos 480'),
+    ', then on the other machine ', el('code', {}, 'utilities/channels_sync.py import /media/usb/pytv --apply'),
+    ' (and LOCAL_QUALITY = "480" in its config.py). ',
+    rows.map(r => `${r.name === 'source' ? 'Originals' : r.name + 'p copies'} – ${r.files} files, ${gb(r.bytes)}`).join(' · ') + '.');
+}).catch(() => {});
 $('xothers').onchange = () => XFILE && xImport(false);
 $('ccdefault').onchange = () => markDirty();
 $('save').onclick = () => save(false);

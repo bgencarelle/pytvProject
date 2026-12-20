@@ -17,7 +17,7 @@ from gi.repository import Gst
 import config
 from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOADED_STAMP,
                              TITLE_POS, code_changed, code_files)
-from ordering         import playable
+from ordering         import local_file
 from display          import Display, FrameClock, get_font, text_image
 from overlays         import badge_always, draw_badge, draw_overlay, draw_title, title_showing
 import captions
@@ -174,6 +174,8 @@ class TVEmulator:
         self.ref_time  = config.REFERENCE_START_TIME
         self.curr_ch   = config.START_CHANNEL or self.ch_mgr.min_ch
         self.curr_path = ""
+        self.playing = ""              # what curr_path is: "original", "480p copy" … (the i overlay)
+        self._orig_of: dict = {}       # a copy playing → the video it stands for
 
         # static resources ------------------------------------------------
         self.static_fp  = os.path.join(config.MOVIES_PATH, "static_video.mp4")
@@ -291,8 +293,16 @@ class TVEmulator:
             return self.static_fp, off
 
         off = self.ch_mgr.offset(ch, when, effective_ref)
-        # an original deleted after web_copies.py copied it plays its copy
-        return playable(chan.path) if chan.path != PAUSE_SENTINEL else chan.path, off
+        if chan.path == PAUSE_SENTINEL:
+            return chan.path, off
+        # config.LOCAL_QUALITY: the original or a copy of that size (a deleted
+        # original always plays its copy) – the same timing either way
+        fp, self.playing = local_file(chan.path, config.LOCAL_QUALITY, self.ch_mgr.root_dir)
+        if fp != chan.path:                  # a copy: its captions are its original's
+            if len(self._orig_of) > 4096:
+                self._orig_of.clear()
+            self._orig_of[fp] = chan.path
+        return fp, off
 
     def _set_vol(self, base: float) -> None:
         """What is playing wants *base* (1.0; a card's sound its own), at
@@ -396,7 +406,7 @@ class TVEmulator:
         if not self.show_captions or not chan or not chan.captions \
                 or path in (None, PAUSE_SENTINEL, self.static_fp):
             return
-        cues = captions.cues_for(path)
+        cues = captions.cues_for(self._orig_of.get(path, path))
         if not cues:
             return
         _, off = self._path_off(self.curr_ch, time.time())
@@ -536,6 +546,7 @@ class TVEmulator:
                     time.time() - self.static_start if self.phase == "static" else 0.0,
                     self.phase == "static",
                     self.clock.ms(),
+                    self.playing,
                 )
             elif redraw and badge_always(self.ch_mgr, badge_ch):
                 draw_badge(self.display, badge_ch, self.ch_mgr)

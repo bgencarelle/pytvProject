@@ -207,6 +207,7 @@ def draw_overlay(
     static_elapsed: float,
     transitioning: bool,
     run_ms: int = 0,
+    playing: str = "",
 ) -> None:
     sw, sh = display.size
     tiny_pt, small_pt, large_pt = _compute_font_sizes(sh)
@@ -245,20 +246,23 @@ def draw_overlay(
 
         lines.append(f"Total len  {_fmt_hms(total_dur)}  timeline {timeline_id(chan)}")
 
-        off = ch_mgr.offset(ch_num, now, effective_ref)
-        pin = off % total_dur
-        lines.append(f"Position      {_fmt_hms(pin)}")
+        # where in the loop we are: the video (locate) and how far into it
+        idx, off_us = ch_mgr.locate(ch_num, now, effective_ref)
+        idx     = max(0, idx)
+        off     = off_us / 1_000_000
+        pin     = chan.start_us[idx] / 1_000_000 + off
+        lines.append(f"Position      {_fmt_hms(pin)}  ({_fmt_hms(off)} in)")
 
-        idx     = chan.files.index(chan.path)
-        cur_fp  = "PAUSE" if chan.path == PAUSE_SENTINEL else os.path.basename(os.path.realpath(chan.path))
+        path    = chan.files[idx]
+        cur_fp  = "PAUSE" if path == PAUSE_SENTINEL else os.path.basename(os.path.realpath(path))
         cur_len = durations[idx]
-        remain  = max(0.0, cur_len - (off - sum(durations[:idx])))
+        remain  = max(0.0, cur_len - off)
 
         nxt_idx = _next_real(idx, chan.files)
         nxt_fp  = os.path.basename(os.path.realpath(chan.files[nxt_idx]))
 
         lines += [
-            f"Current  {cur_fp}",
+            f"Current  {cur_fp}" + (f"  ({playing})" if playing and path != PAUSE_SENTINEL else ""),
             f"   rem   {_fmt_hms(remain)}",
             f"Next    {nxt_fp}",
             "——  upcoming  ——",
