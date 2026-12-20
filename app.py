@@ -176,6 +176,8 @@ class TVEmulator:
         self.curr_path = ""
         self.playing = ""              # what curr_path is: "original", "480p copy" … (the i overlay)
         self._orig_of: dict = {}       # a copy playing → the video it stands for
+        self._lf = None                # (video, until, local_file()'s answer) – asked every frame
+        self._cues = None              # (video, until, its caption cues)
 
         # static resources ------------------------------------------------
         self.static_fp  = os.path.join(config.MOVIES_PATH, "static_video.mp4")
@@ -254,6 +256,7 @@ class TVEmulator:
             print(f"Channel reload failed: {e}", flush=True)
             return False
         old, self.ch_mgr = self.ch_mgr, new
+        self._lf = self._cues = None
         print(f"Channels reloaded ({len(new.channels)} channels)", flush=True)
         if new.captions_default != old.captions_default:
             self.show_captions = new.captions_default
@@ -297,7 +300,14 @@ class TVEmulator:
             return chan.path, off
         # config.LOCAL_QUALITY: the original or a copy of that size (a deleted
         # original always plays its copy) – the same timing either way
-        fp, self.playing = local_file(chan.path, config.LOCAL_QUALITY, self.ch_mgr.root_dir)
+        # (the answer kept 2 s: a copy made or an original deleted meanwhile
+        # is still picked up while the video plays)
+        t = time.monotonic()
+        if self._lf and self._lf[0] == chan.path and t < self._lf[1]:
+            fp, self.playing = self._lf[2]
+        else:
+            fp, self.playing = local_file(chan.path, config.LOCAL_QUALITY, self.ch_mgr.root_dir)
+            self._lf = (chan.path, t + 2.0, (fp, self.playing))
         if fp != chan.path:                  # a copy: its captions are its original's
             if len(self._orig_of) > 4096:
                 self._orig_of.clear()
@@ -389,9 +399,10 @@ class TVEmulator:
         self._open_channel(self.curr_ch, overlay=False)
 
     # ── main loop ---------------------------------------------------------
-    def _draw_captions(self) -> None:
+    def _draw_captions(self, off: float) -> None:
         """The current .srt line over the video, timed by the schedule (the
-        video is locked to it), so it matches the browser player."""
+        video is locked to it, *off* s into it), so it matches the browser
+        player."""
         chan = self.ch_mgr.channels.get(self.curr_ch)
         path = self.curr_path
         w, h = self.display.size
@@ -406,10 +417,12 @@ class TVEmulator:
         if not self.show_captions or not chan or not chan.captions \
                 or path in (None, PAUSE_SENTINEL, self.static_fp):
             return
-        cues = captions.cues_for(self._orig_of.get(path, path))
+        t = time.monotonic()
+        if not (self._cues and self._cues[0] == path and t < self._cues[1]):
+            self._cues = (path, t + 2.0, captions.cues_for(self._orig_of.get(path, path)))
+        cues = self._cues[2]
         if not cues:
             return
-        _, off = self._path_off(self.curr_ch, time.time())
         text = captions.cue_at(cues, off)
         if not text:
             return
@@ -489,12 +502,17 @@ class TVEmulator:
                     config.FULLSCREEN = self.display.fullscreen
                     self._dirty = True
 
+            # where the channel is: asked once a frame (it sets chan.path too)
+            off_now = 0.0
             if self.phase == "normal":
-                p_now, _ = self._path_off(self.curr_ch, time.time())
+                p_now, off_now = self._path_off(self.curr_ch, time.time())
                 if p_now != self.curr_path:
                     self._open_channel(self.curr_ch)
+                    off_now = self._path_off(self.curr_ch, time.time())[1]
             else:
                 self._maybe_finish_static()
+                if self.phase == "normal":          # it just ended: the new channel's
+                    off_now = self._path_off(self.curr_ch, time.time())[1]
 
             # Only redraw when something changed: a new video frame, the
             # overlay (which needs the frame underneath redrawn), or a new
@@ -506,10 +524,13 @@ class TVEmulator:
             # (and the line under it: the video's own, as long into it as this)
             clip = (None, None)
             if self.phase == "normal" and self.curr_ch in self.ch_mgr.channels:
-                off = self._path_off(self.curr_ch, time.time())[1]   # sets .path
-                clip = (self.ch_mgr.channels[self.curr_ch].path, off)
+                clip = (self.ch_mgr.channels[self.curr_ch].path, off_now)
             titling = self.phase == "normal" and title_showing(
                 self.ch_mgr, self.curr_ch, time.time() - self.title_at, *clip)
+            # what changes from frame to frame: a fading title, the "i"
+            # panel's clock; a badge alone is the same until it goes
+            live = titling or (show and config.SHOW_OVERLAYS)
+            changed = (show or titling) != self._overlay_shown
 
             # (during a static burst the static video plays, even if the
             # channel we left was on a pause card)
@@ -519,7 +540,7 @@ class TVEmulator:
             elif self.phase == "normal" and self.curr_path == PAUSE_SENTINEL:
                 key = _pause_card_key(self.ch_mgr, self.curr_ch,
                                       self.ref_time)
-                if key != self._pause_key or self._dirty or show or titling or self._overlay_shown:
+                if key != self._pause_key or self._dirty or live or changed:
                     self._pause_key = key
                     _draw_pause_card(self.display, self.ch_mgr, self.curr_ch,
                                      self.ref_time)
@@ -528,11 +549,11 @@ class TVEmulator:
                     redraw = False
             else:
                 self._pause_key = None
-                redraw = new_frame or self._dirty or show or titling or self._overlay_shown
+                redraw = new_frame or self._dirty or live or changed
                 if redraw:
                     render_frame(self.display, self.player.frame)
                     if self.phase == "normal":
-                        self._draw_captions()
+                        self._draw_captions(off_now)
 
             badge_ch = self.curr_ch if self.phase == "normal" else self.next_ch
             if titling and redraw:

@@ -169,6 +169,16 @@ def main() -> None:
                 drift_ms.append((have - want) * 1000)
     setattr(flip_owner, flip_name, flip)
 
+    # video frames copied to the GPU (the GL display; none on older ones)
+    uploads = [0]
+    for name in ("_upload_i420", "_upload_rgba"):
+        orig_up = getattr(getattr(tv, "display", None), name, None)
+        if orig_up:
+            def up(*args, _orig=orig_up, **kw):
+                uploads[0] += 1
+                return _orig(*args, **kw)
+            setattr(tv.display, name, up)
+
     def driver():
         t0 = time.monotonic()
         nxt = a.switch_every
@@ -182,7 +192,9 @@ def main() -> None:
 
     open_ms.clear()                     # ignore the initial open in __init__
     r0, t0 = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
+    m0 = time.thread_time()
     tv.run()
+    main_cpu = time.thread_time() - m0          # the main loop alone, not the decoders
     wall = time.monotonic() - t0
     r1 = resource.getrusage(resource.RUSAGE_SELF)
     cpu = (r1.ru_utime - r0.ru_utime) + (r1.ru_stime - r0.ru_stime)
@@ -193,7 +205,9 @@ def main() -> None:
         "overlay": a.overlay, "seconds": round(wall, 1),
         "cpu_pct_one_core": round(100 * cpu / wall, 1),
         "cpu_pct_of_allowed": round(100 * cpu / wall / ncores, 1),
+        "main_cpu_pct": round(100 * main_cpu / wall, 1),
         "fps": round(flips[0] / wall, 1),
+        "uploads_per_s": round(uploads[0] / wall, 1),
         "draw_ms_p50": round(pct(draw_ms, 50), 2),
         "draw_ms_p95": round(pct(draw_ms, 95), 2),
         "draw_ms_max": round(max(draw_ms, default=float("nan")), 2),

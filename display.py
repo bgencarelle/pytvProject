@@ -328,6 +328,7 @@ class Display:
         self._vao_rgba = ctx.vertex_array(self._p_rgba, [(self._vbo, "2f", "in_pos")])
         self._vao_yuv = ctx.vertex_array(self._p_yuv, [(self._vbo, "2f", "in_pos")])
         self._vtex: dict[str, moderngl.Texture] = {}
+        self._vfmt = None                 # the uploaded frame: (sample, info, format)
         self._vkey = None
         ctx.enable(moderngl.BLEND)
         ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
@@ -365,25 +366,31 @@ class Display:
     def draw_video(self, sample) -> None:
         """Upload GStreamer *sample* (I420 or RGBA) and draw it letter-boxed."""
         if self.ctx is None or sample is None:
+            self._vfmt = None             # don't hold a closed player's frame
             return
-        caps = sample.get_caps()
-        info = GstVideo.VideoInfo.new_from_caps(caps)
-        if info is None:
-            return
-        w, h = info.width, info.height
-        fmt = info.finfo.format
-        buf = sample.get_buffer()
-        ok, mi = buf.map(Gst.MapFlags.READ)
-        if not ok:
-            return
-        try:
-            data = memoryview(mi.data)
-            if fmt == GstVideo.VideoFormat.I420:
-                self._upload_i420(info, data, w, h)
-            else:
-                self._upload_rgba(info, data, w, h)
-        finally:
-            buf.unmap(mi)
+        if self._vfmt and self._vfmt[0] is sample:   # still in the textures: no copy again
+            _, info, fmt = self._vfmt
+            w, h = info.width, info.height
+        else:
+            info = GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+            if info is None:
+                return
+            w, h = info.width, info.height
+            fmt = info.finfo.format
+            buf = sample.get_buffer()
+            ok, mi = buf.map(Gst.MapFlags.READ)
+            if not ok:
+                return
+            self._vfmt = None
+            try:
+                data = memoryview(mi.data)
+                if fmt == GstVideo.VideoFormat.I420:
+                    self._upload_i420(info, data, w, h)
+                else:
+                    self._upload_rgba(info, data, w, h)
+            finally:
+                buf.unmap(mi)
+            self._vfmt = (sample, info, fmt)
 
         # display aspect ratio (honours non-square pixels, e.g. 4:3 SD)
         dar = (w * info.par_n) / (h * info.par_d) if info.par_d else w / h

@@ -188,6 +188,20 @@ def _fmt_hmsf(sec: float, fps: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}:{frame:02d}"
 
 
+UPCOMING_MAX = 10      # the "i" panel lists this many of the videos to come
+
+
+def _entry_name(chan, i: int) -> str:
+    """Entry *i* of *chan* as the scheduler has it: its words in the Guide
+    (worked out when the channel loaded), else its name in the playlist –
+    nothing asked of the disk."""
+    fp = chan.files[i]
+    if fp == PAUSE_SENTINEL:
+        return "PAUSE"
+    x = chan.listing[i] if i < len(chan.listing) else ""
+    return " – ".join(w for w in x.split("\n") if w) if x else os.path.basename(fp)
+
+
 def _next_real(index: int, files: list[str]) -> int:
     """Return the index of the next entry that is **not** a pause sentinel."""
     n = len(files)
@@ -241,7 +255,6 @@ def draw_overlay(
     chan             = ch_mgr.channels.get(ch_num)
 
     if chan and chan.files:
-        durations = [d / 1_000_000 for d in chan.durations_us]
         total_dur = chan.total_us / 1_000_000
 
         lines.append(f"Total len  {_fmt_hms(total_dur)}  timeline {timeline_id(chan)}")
@@ -254,12 +267,12 @@ def draw_overlay(
         lines.append(f"Position      {_fmt_hms(pin)}  ({_fmt_hms(off)} in)")
 
         path    = chan.files[idx]
-        cur_fp  = "PAUSE" if path == PAUSE_SENTINEL else os.path.basename(os.path.realpath(path))
-        cur_len = durations[idx]
+        cur_fp  = _entry_name(chan, idx)
+        cur_len = chan.durations_us[idx] / 1_000_000
         remain  = max(0.0, cur_len - off)
 
         nxt_idx = _next_real(idx, chan.files)
-        nxt_fp  = os.path.basename(os.path.realpath(chan.files[nxt_idx]))
+        nxt_fp  = _entry_name(chan, nxt_idx)
 
         lines += [
             f"Current  {cur_fp}" + (f"  ({playing})" if playing and path != PAUSE_SENTINEL else ""),
@@ -268,14 +281,20 @@ def draw_overlay(
             "——  upcoming  ——",
         ]
 
-        cum = 0.0
-        for fp, dur in zip(chan.files, durations):
-            start = cum
-            cum += dur
-            if fp == PAUSE_SENTINEL:
+        # the next few videos, from here on round the loop (the whole
+        # channel was hundreds of lines, rebuilt every second)
+        n, shown = len(chan.files), 0
+        for k in range(1, n + 1):
+            if shown >= UPCOMING_MAX:
+                lines.append(f"…  {n} entries in all")
+                break
+            j = (idx + k) % n
+            if chan.files[j] == PAUSE_SENTINEL:
                 continue
+            start = chan.start_us[j] / 1_000_000
             until = start - pin if start >= pin else total_dur - pin + start
-            lines.append(f"{os.path.basename(os.path.realpath(fp))}  in {_fmt_hms(until)}")
+            lines.append(f"{_entry_name(chan, j)}  in {_fmt_hms(until)}")
+            shown += 1
     elif ch_mgr.guide_numbers().get(ch_num):
         kind = ch_mgr.guide_numbers()[ch_num]
         g = ch_mgr.today if kind == "today" else ch_mgr.guide
