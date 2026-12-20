@@ -1,0 +1,210 @@
+# Sync for installations
+
+How several local PyTV players (`main.py`) – fast and slow machines, each
+playing whatever video quality it can manage – stay together **with time as
+the only link between them**: no network messages, no master device.  What
+has been measured, what has not, how to measure on real hardware, and what
+to try if tighter sync ever matters more.
+
+The mechanics are also described in the README (*Audio sync*, *Clock sync
+(chrony)*, *Testing two real devices*, *Headless / VPS testing*); this page
+collects the measurements and the reasoning behind the settings.
+
+---
+
+## 1. What keeps players together
+
+Every player computes, every frame, where each channel is:
+
+```
+position = (now − REFERENCE_START_TIME + channel shift) mod loop length
+```
+
+(`ChannelManager.locate()` in `channel_manager.py`; the browser's
+`web/guide_model.js` is the same rule, checked by
+`utilities/test_schedule_conformance.py`.)  Nothing is planned ahead, so
+nothing expires; two players agree if, and only if:
+
+1. **The same playlists** – same videos, order, lengths (µs), cards and
+   shifts.  Each channel's *timeline id* (`python3 utilities/channels_sync.py ids`,
+   the `i` panel) is a hash of exactly that: equal ids = the same schedule.
+   Copy channels between machines with `channels_sync.py export/import`.
+2. **The same reference time** – `REFERENCE_START_TIME`, read in a fixed
+   zone (`REFERENCE_TZ`), identical in every `config.py`.
+3. **The same clock** – chrony on every box (see README, *Clock sync*).
+   Players agree as well as their system clocks do.
+4. **Each player locked to its clock** – GStreamer runs on the wall clock;
+   a clip is opened so its frame is due at the right instant, and the audio
+   sink corrects itself whenever it is more than `AUDIO_SYNC_TOLERANCE_MS`
+   (2 ms, `config.py`) off.
+
+**Video quality doesn't enter into it.**  `utilities/web_copies.py` makes
+480p/360p… copies that keep every video's exact length, and the schedule
+uses the original's length either way, so a Pi on 360p copies and a PC on
+1080p originals compute the same position (measured below).  Keep the
+originals' own frame rates (PAL material stays 25 fps); copies don't change
+them.
+
+---
+
+## 2. Measured (2026-12-20)
+
+**Machine:** VPS, 2 vCPU AMD EPYC 7543 (Zen 3), no GPU (OpenGL in software),
+PulseAudio with a virtual sink; chrony 0.15 ms from NTP.  Both players on
+the same machine.  Sound recorded and cross-correlated
+(`utilities/audio_sync_test.py`), 40–60 s per run.
+
+### Local ↔ local, mixed qualities
+
+Test media: `make_test_media.py --audio-sync --hd` (1080p, 25 fps, noise
+audio) with `web_copies.py --rungs 720,480,360` copies.  Median offset of
+each run, ms (+ = B later):
+
+| A ↔ B (`LOCAL_QUALITY`) | runs (median offset) | within a run |
+|---|---|---|
+| source ↔ source | −0.67, −1.94, −0.96, +1.42 | steady: median ≈ p95 |
+| source ↔ 480 | −1.44, 0.00, −0.13, −1.00 | steady |
+| source ↔ 360 | +1.69, +0.40, −0.73, −0.50 | steady |
+| 480 ↔ 360 | +0.02 | steady |
+| 640×360 test clips, source ↔ source | +0.19 (p95 0.85, 96 % of windows within 1 ms) | steady |
+
+- Mixing qualities makes no difference: identical players spread as widely.
+- Each player settles **somewhere within ±2 ms** when a clip starts and
+  holds it – the 2 ms audio tolerance.  ±2 ms between two speakers is like
+  one of them standing ~0.7 m further away (sound: ~0.34 m per ms).
+
+### The tolerance, tried tighter
+
+`AUDIO_SYNC_TOLERANCE_MS = 0.5`, same runs: medians mostly 0.0–0.5 ms, but
+2 of 9 runs had jumps of 8–12 ms – the sink correcting itself during
+playback.  Moving offsets (a sweeping flange, clicks) are worse than a
+steady 2 ms, so **2 ms stays**.  Tolerance trades a steady small offset for
+corrections; it is not where tighter sync will come from (see §5).
+
+### Low-end cost (headless, 300-clip 25 fps channel, median of 3 × 20 s)
+
+Process CPU as % of one core; main loop = the player's own Python work.
+
+| `LOCAL_QUALITY` @ output | playing | with `i` panel | main loop | drift p95 |
+|---|---|---|---|---|
+| 480 @ 640×480 | 15.8 % | 20.8 % | 1.3 % | ≤ 0.1 ms |
+| 360 @ 480×320 | 8.6 % | 12.9 % | 1.1 % | ≤ 0.1 ms |
+
+(Before the 2026-12-20 changes: 17.4 / 64.4 % and 10.1 / 55.8 % – the `i`
+panel walked every clip on disk every frame.)  Most of the rest is decoding.
+
+### Browser player, for reference only
+
+Installations don't use it.  Chromium on Linux hides ~19 ms of audio output
+latency from `currentTime`; with `?audio_bias_ms=19&steady=0` it matched a
+local player to 0.19 ms median, 1.8 ms p95.  The delay differs per browser,
+OS and output (Bluetooth: 100–300 ms), so no fixed value fits all; the
+public site stays at bias 0, best-effort.
+
+---
+
+## 3. What this machine could not show
+
+| | this VPS | a real installation box |
+|---|---|---|
+| CPU | fast server cores | slower ARM cores – the limit of decent playback is lower |
+| Graphics | software (pessimistic) | a real GPU |
+| Audio device | virtual, timed by the system clock: **cannot drift** | a sound chip / HDMI / USB with its own crystal: drifts tens of ppm (50 ppm = 2 ms every 40 s), so the sink keeps correcting |
+| Clocks | one machine, one clock | separate boxes: what chrony leaves (well under 1 ms wired; can be ms on Wi-Fi) |
+| After the computer | – | HDMI / TV audio processing, different per device |
+
+So: the start-lock spread (±2 ms) and quality-independence are measured;
+**drift, clock differences between boxes and output delay are not.**  The
+spread between real boxes is at least the ±2 ms plus what chrony leaves,
+and has to be measured on them (§4).
+
+---
+
+## 4. Measuring on real hardware
+
+Make the test media **once** and copy the same folder to every box (another
+ffmpeg can give other lengths, and then the schedules differ – check that the
+timeline ids match):
+
+```bash
+python3 utilities/make_test_media.py --audio-sync --hd          # → test_audio_hd/
+python3 utilities/web_copies.py --movies test_audio_hd --rungs 720,480,360
+python3 utilities/channels_sync.py ids                          # compare on every box
+```
+
+**Low-end playback, on the box itself.**  Is it decent at a given quality?
+
+```bash
+PYTV_LOCAL_QUALITY=480 python3 utilities/bench.py --movies test_audio_hd --seconds 60 --gl --switch-every 0
+```
+
+Look at `fps` / `uploads_per_s` (frames shown: about the source's 25 while a
+video plays – cards and static show none), `drift_ms_p95_abs` (well under a
+frame), `frame_err_ms_p95_abs`, and `cpu_pct_of_allowed` (headroom left).
+Try `source`, `720`, `480`, `360`; the lowest that looks right is the box's
+`LOCAL_QUALITY`.
+
+**Sync on one box** (its own sound driver; works with PipeWire's PulseAudio
+layer):
+
+```bash
+python3 utilities/audio_sync_test.py local local --movies test_audio_hd --seconds 60 --quality-a source --quality-b 360
+```
+
+**Sync between boxes – the real number.**  `chronyc tracking` on each (System
+time well under 1 ms).  Play channel 1 of `test_audio_hd` on both, record box
+A's audio out into the left input and box B's into the right of a third
+machine or a recorder, a minute or more, then:
+
+```bash
+python3 utilities/audio_sync_analyze.py rec.wav
+```
+
+This includes everything: chrony, sound-chip drift, output delay.  Repeat
+with the boxes at the qualities they will really use.  Record a few
+minutes to see drift corrections (`--plot lag.csv` shows the offset over time).
+
+---
+
+## 5. If tighter sync matters more later
+
+In rough order of what to try; each needs measuring as in §4, on the real
+boxes.
+
+1. **Same kind of audio output in every box.**  The cheapest win: delay
+   after the computer (HDMI, a TV's sound mode, USB) is what software can't
+   see.  Turn off TV "sound enhancement" modes.
+2. **Better clocks.**  One box on the LAN as everyone's chrony server, wired
+   rather than Wi-Fi, `makestep 1 3` (README, *Clock sync*).
+3. **A per-device output offset.**  Not implemented.  For a box whose output
+   adds a known delay: a `config.py` value (e.g. `AUDIO_OFFSET_MS`) applied
+   as the audio sink's `ts-offset` in `video_player.py`.  Set by ear or by the
+   two-box recording.
+4. **A more precise start lock.**  Not implemented.  The ±2 ms is where each
+   player happens to land when a clip starts.  Candidates: smaller audio
+   sink segments (`latency-time` / `buffer-time` on pulsesink/alsasink) so the
+   first sample can be placed more finely; or a tight tolerance for the first
+   second after a clip starts, then back to 2 ms.  Keep 2 ms for steady play
+   (§2: tighter means corrections mid-play).
+5. **Speaker placement.**  1 ms ≈ 34 cm; the room's own geometry often
+   matters as much as the last millisecond of sync.
+6. **Browser player** (only if it ever joins an installation): measure each
+   device's audio bias (`audio_sync_test.py local browser --bias 0`) and set
+   `?audio_bias_ms=`.  An automatic estimate (routing the video's sound
+   through Web Audio and reading `AudioContext.outputLatency`) is untested
+   – Chromium's reported latency did *not* match the measured 19 ms for the
+   `<video>` path.  No microphone-based calibration on the website.
+
+---
+
+## Tools
+
+| | |
+|---|---|
+| `utilities/audio_sync_test.py` | two players' recorded sound, compared (`local`/`browser`, `--quality-a/-b`, `--bias`, `--steady`) |
+| `utilities/audio_sync_analyze.py` | the same analysis for a stereo recording of two real devices |
+| `utilities/bench.py` | headless CPU, frames, drift, frame error, main-loop CPU, GPU uploads |
+| `utilities/make_test_media.py --audio-sync [--hd]` | noise-audio test channels (`--hd`: 1080p25, for copies) |
+| `utilities/channels_sync.py ids` | timeline ids, to compare machines |
+| `utilities/test_schedule_conformance.py`, `test_guide_conformance.py` | Python and browser schedulers / guides agree |
+| `utilities/test_channel_entries.py`, `test_bundle_import.py` | per-entry tracking; channel import |

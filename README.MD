@@ -821,7 +821,10 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
 
 What makes several TVs work together is that their **sound** lines up – a
 few ms apart already sounds phasey, ~20 ms is an echo.  Both players are
-built for that and measured with real audio (`utilities/audio_sync_test.py`):
+built for that and measured with real audio (`utilities/audio_sync_test.py`).
+**Installations use local players** (`main.py`), at whatever
+`LOCAL_QUALITY` each box manages – the measurements, their limits and what
+to try for tighter sync are in [docs/SYNC.md](docs/SYNC.md).
 
 * **Local player:** GStreamer runs on the wall clock, and the audio sink
   re-aligns whenever it is more than `AUDIO_SYNC_TOLERANCE_MS` (2 ms) off
@@ -854,7 +857,8 @@ built for that and measured with real audio (`utilities/audio_sync_test.py`):
   in the URL or keys **5/6** (±1 ms, remembered by the browser).  Measure
   it with `audio_sync_test.py local browser --bias 0` (the median is your
   bias) or adjust by ear against a local player, like the original 1/2 keys.
-* **Kiosks** (`runKiosk.sh`) open the player in *tight* sync with a 20 ms
+* **Browser kiosks** (`runKiosk.sh` – not for installations, which run
+  local players) open the player in *tight* sync with a 20 ms
   bias – measured on Linux Chromium (PulseAudio): browser vs local player
   0.2 ms median, 1.2 ms p95; with no bias the browser is ~19 ms late.
   Measure your own kiosk's and set it with `AUDIO_BIAS_MS=… bash runKiosk.sh`
@@ -1003,7 +1007,9 @@ python3 utilities/audio_sync_test.py browser browser --channel 2
    python3 utilities/make_test_media.py --audio-sync    # → test_audio/
    ```
    chan_01 is two 40 s clips (steady sync), chan_02 three 7 s clips with
-   pause cards (a clip start every 10 s).  Sound is pink noise; the
+   pause cards (a clip start every 10 s).  `--hd` makes them 1080p at
+   25 fps (→ `test_audio_hd/`), big enough for 720/480/360 copies – to test
+   boxes at different `LOCAL_QUALITY` together (see [docs/SYNC.md](docs/SYNC.md)).  Sound is pink noise; the
    picture shows the running time (ms) and frame number top-left.
 2. On every device check `chronyc tracking` – System time well under 1 ms.
 3. Play the same channel everywhere:
@@ -1308,9 +1314,11 @@ python3 utilities/bench.py --cores 1          # one run, restricted to 1 CPU cor
 bash utilities/bench_compare.sh               # origin/main vs. working tree, as a table
 ```
 
-`bench.py` reports CPU, frame rate, main-thread draw time, channel-switch
+`bench.py` reports CPU (the whole process, and `main_cpu_pct`: the main
+loop alone), frame rate, GPU uploads, main-thread draw time, channel-switch
 blocking time, sync drift, the error of each displayed frame against the
-schedule, and memory.  `python3 utilities/test_schedule_conformance.py`
+schedule, and memory.  Measurements on low-end settings (480/360 copies)
+are in [docs/SYNC.md](docs/SYNC.md).  `python3 utilities/test_schedule_conformance.py`
 checks the browser and Python schedulers agree, and
 `python3 utilities/test_guide_conformance.py movies` the two guides (both
 need `node`).

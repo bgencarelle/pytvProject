@@ -5,6 +5,7 @@
 /test_movies/
 bench_results.jsonl
 /test_audio/
+/test_audio_hd/
 /.setup-token
 /.setup-run
 /pytv-backups/

@@ -15,6 +15,7 @@ touched unless you pass it explicitly as --out.
     python3 utilities/make_test_media.py              # default set
     python3 utilities/make_test_media.py --seconds 60 --uhd   # adds 4K channel
     python3 utilities/make_test_media.py --audio-sync        # → test_audio/
+    python3 utilities/make_test_media.py --audio-sync --hd   # → test_audio_hd/ (1080p25: for copies)
 
 --audio-sync makes channels whose sound is seeded noise (not tones, which
 repeat and can't be aligned unambiguously) for utilities/audio_sync_test.py:
@@ -62,13 +63,13 @@ def make_clip(out: str, src: str, size: str, fps: int, vf: str, hz: int,
     ])
 
 
-def make_noise_clip(out: str, seed: int, secs: float) -> None:
+def make_noise_clip(out: str, seed: int, secs: float, size: str = "640x360", fps: int = 30) -> None:
     _ffmpeg([
-        "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+        "-f", "lavfi", "-i", f"testsrc2=size={size}:rate={fps}",
         "-f", "lavfi", "-i",
         f"anoisesrc=color=pink:seed={seed}:sample_rate=48000:amplitude=0.5",
         "-t", str(secs), "-c:v", "libx264", "-preset", "veryfast",
-        "-pix_fmt", "yuv420p", "-g", "30",
+        "-pix_fmt", "yuv420p", "-g", str(fps),
         "-c:a", "aac", "-b:a", "192k", "-ac", "1", out,
     ])
 
@@ -92,13 +93,18 @@ def main() -> None:
     ap.add_argument("--force", action="store_true", help="regenerate existing files")
     ap.add_argument("--audio-sync", action="store_true",
                     help="make noise-audio channels for audio_sync_test.py")
+    ap.add_argument("--hd", action="store_true",
+                    help="with --audio-sync: 1080p at 25 fps (→ test_audio_hd/), big enough "
+                         "for web_copies.py's 720/480/360 copies to be smaller than the original "
+                         "– to test players at different LOCAL_QUALITY together")
     a = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg not found (apt install ffmpeg)")
 
     if a.audio_sync:
-        out = a.out if a.out != "test_movies" else "test_audio"
+        out = a.out if a.out != "test_movies" else ("test_audio_hd" if a.hd else "test_audio")
+        size, fps = ("1920x1080", 25) if a.hd else ("640x360", 30)
         plan = {1: [(77, 40), (154, 40)], 2: [(131, 7), (262, 7), (393, 7)]}
         for ch, clips in plan.items():
             d = os.path.join(out, f"chan_{ch:02d}")
@@ -107,7 +113,7 @@ def main() -> None:
                 fp = os.path.join(d, f"noise_{secs}s_{i + 1}.mp4")
                 if a.force or not os.path.exists(fp):
                     print(f"chan_{ch:02d}: {os.path.basename(fp)}")
-                    make_noise_clip(fp, seed, secs)
+                    make_noise_clip(fp, seed, secs, size, fps)
         sfp = os.path.join(out, "static_video.mp4")
         if a.force or not os.path.exists(sfp):
             make_static(sfp, 30)

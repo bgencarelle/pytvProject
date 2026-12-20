@@ -1,6 +1,8 @@
 #!/bin/bash
 #
 # runKiosk.sh – browser-player kiosk (e.g. Raspberry Pi with a desktop).
+# Not for installations: those run local players (runPytv.sh) – see
+# docs/SYNC.md.
 #
 # Starts the Python schedule/media server and opens the player full-screen
 # in Chromium with autoplay allowed.  The web remote (/action?cmd=…) drives
