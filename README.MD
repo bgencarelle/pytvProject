@@ -509,10 +509,13 @@ iframe); the static ends when it has loaded, as for a video.  It is
 long press, and focus never stays in it, so the page gets none of the
 viewer's input and keys, taps and remotes keep changing channel; it is
 sandboxed (it can't open windows, send forms, go full screen or move the
-player) and has no permissions (sound, camera, microphone, location …), so
-it is silent – except in a browser started with
-`--autoplay-policy=no-user-gesture-required` (as `runKiosk.sh` does),
-which lets any page play sound.  Leaving the channel
+player) and has no permissions (camera, microphone, location …) – except
+**sound, which plays as if the page had been clicked**: the player hands
+its own permission to play on to the page.  A browser that wants a tap
+first (most phones and desktops) starts the player muted; the viewer's
+first tap or key turns sound on, and the page starts again so it plays with
+sound.  A kiosk (`runKiosk.sh`) plays it at once.  The player's volume and
+mute keys don't reach the page's sound.  Leaving the channel
 removes the page, so its connections close – a stream's viewer slot is
 freed.  It is **live**: not on the schedule – the Guide and Today list
 it as one entry that is always on, its words its address

@@ -711,7 +711,8 @@ function frozenCheck(v, t) {
 // at a time: leaving the channel removes it (its connections close – a
 // stream's viewer slot is freed).  Behind glass: sandboxed (its scripts
 // run; it can't open windows, send forms, move this page or go full
-// screen), no permissions (sound, camera, microphone, location …), a pane
+// screen), sound allowed as if clicked, no other permissions (camera,
+// microphone, location …), a pane
 // over it that takes every tap, click and scroll, and focus never left in
 // it (its own scripts can't take the keys) – keys and taps stay the player's.
 const pageEl = $('page');
@@ -722,7 +723,10 @@ function pageLoad(chan) {
   pageDrop();
   const f = document.createElement('iframe');
   f.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-  f.setAttribute('allow', "autoplay 'none'; fullscreen 'none'; camera 'none'; microphone 'none'; " +
+  // sound as if clicked: the player's own permission to play (the viewer's
+  // tap on the start screen, or a kiosk's) is handed on to the page, so its
+  // videos and Web Audio start with sound without a click of their own
+  f.setAttribute('allow', "autoplay *; fullscreen 'none'; camera 'none'; microphone 'none'; " +
     "geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; display-capture 'none'; " +
     "payment 'none'; usb 'none'; serial 'none'; bluetooth 'none'; midi 'none'");
   f.referrerPolicy = 'no-referrer';
@@ -730,7 +734,7 @@ function pageLoad(chan) {
   f.setAttribute('aria-hidden', 'true');
   f.inert = true;                            // not focusable, not in reach of keys
   f.title = chan.page.name || 'web page';
-  f.onload = () => { if (f === pageFrame && f.src !== 'about:blank') pageLoadedAt = wallNow(); };
+  f.onload = () => { if (f === pageFrame && f.src !== 'about:blank' && !pageLoadedAt) pageLoadedAt = wallNow(); };
   f.src = chan.page.url;
   pageFrame = f; pageUrl = chan.page.url; pageLoadedAt = 0;
   const glass = document.createElement('div');
@@ -749,6 +753,14 @@ function pageGuard() {
 }
 addEventListener('blur', () => setTimeout(pageGuard, 0));
 setInterval(pageGuard, 250);
+// the viewer's first tap or key (sound allowed from now on): the page starts
+// again, so what it plays starts with sound – as if it had been clicked
+// (it stays on screen meanwhile)
+function pageSoundOn() {
+  if (!pageFrame) return;
+  pageFrame.src = pageUrl;
+  LOG('page: again, with sound');
+}
 const pageReady = () => !!pageFrame && pageLoadedAt > 0 && wallNow() - pageLoadedAt >= PAGE_SETTLE;
 function pageDrop() {
   if (!pageFrame) return;
@@ -2402,6 +2414,7 @@ function soundOn() {
   S.muted = false;
   vids.forEach((v) => { v.muted = wantMuted(v); });
   $('sound').classList.remove('on');
+  pageSoundOn();
   if (!S.started) start();
 }
 // the start screen's look (the setup page: Look & fonts → Start screen)

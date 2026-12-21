@@ -6,8 +6,8 @@ viewer does reaches the page, and nothing the page does reaches the viewer.
 Plays a deliberately unruly page (from another origin, served here: no
 network needed) in headless Chromium.  The page has a text box and a
 button, counts every click, key, scroll and touch it gets, keeps trying to
-take the focus, and tries to play sound, open a window, go full screen and
-send the player elsewhere.  Then clicks, double-clicks, a long press,
+take the focus, plays sound (allowed: as if clicked), and tries to open a
+window, go full screen and send the player elsewhere.  Then clicks, double-clicks, a long press,
 scrolling and typing on it – and checks the page got none of it, the
 player kept every key, and none of its tries worked.
 
@@ -49,6 +49,8 @@ const tryIt = (name, f) => { try { const r = f(); tries[name] = 'ran';
   catch (e) { tries[name] = 'refused: ' + e.name; } };
 setInterval(() => { window.focus(); document.getElementById('box').focus(); }, 100);
 tryIt('sound', () => document.getElementById('snd').play());
+const ac = new AudioContext();
+setTimeout(() => { tries.audioctx = ac.state; }, 500);
 tryIt('popup', () => { const w = window.open('about:blank'); tries.popup_window = !!w; });
 tryIt('fullscreen', () => document.documentElement.requestFullscreen());
 setTimeout(() => tryIt('leave', () => { top.location = 'about:blank#taken'; }), 300);
@@ -126,6 +128,13 @@ def main() -> int:
             check("its frame is there", frame is not None, str([fr.url for fr in page.frames]))
             if frame is None:
                 return 1
+            check("before the viewer's first tap: silent (the browser allows no sound yet)",
+                  frame.evaluate("document.getElementById('snd').paused"))
+            page.keyboard.press("Shift")               # the first key: sound on
+            page.wait_for_timeout(1500)                # the page starts again, with sound
+            frame = next(fr for fr in page.frames if fr.url.startswith(page_url))
+            check("… after it: the page started again, still on screen",
+                  page.evaluate("document.getElementById('page').classList.contains('on')"))
 
             print("the viewer → the page")
             top = page.evaluate("(() => { const e = document.elementFromPoint(320, 240); return e.className || e.tagName; })()")
@@ -150,8 +159,9 @@ def main() -> int:
             focus = page.evaluate("document.activeElement.tagName")
             check("focus stays with the player (it keeps trying to take it)", focus != "IFRAME", focus)
             tries = frame.evaluate("tries")
-            check("no sound", frame.evaluate("document.getElementById('snd').paused")
-                  and not str(tries.get("sound")).startswith("worked"), str(tries.get("sound")))
+            check("sound plays, as if clicked (its <audio>)", not frame.evaluate("document.getElementById('snd').paused")
+                  and tries.get("sound") == "worked", str(tries.get("sound")))
+            check("… and its Web Audio runs", tries.get("audioctx") == "running", str(tries.get("audioctx")))
             check("no window opened", len(ctx.pages) == 1 and not tries.get("popup_window"), str(tries.get("popup")))
             check("no full screen", page.evaluate("!document.fullscreenElement")
                   and frame.evaluate("!document.fullscreenElement"), str(tries.get("fullscreen")))
@@ -165,6 +175,17 @@ def main() -> int:
             page.keyboard.press("ArrowDown")
             check("down: channel 1", until(page, "S.phase === 'normal' && S.ch === 1", 15))
             check("no script errors in the player", not errors, "; ".join(errors[:3]))
+            b.close()
+
+            print("a kiosk (sound without a tap)")
+            b = pw.chromium.launch(args=["--autoplay-policy=no-user-gesture-required"])
+            kp = b.new_page(viewport={"width": 640, "height": 480})
+            kp.goto(base + "/player?ch=2")
+            until(kp, "S.started && S.ch === 2 && document.getElementById('page').classList.contains('on')", 20)
+            kp.wait_for_timeout(1000)
+            kf = next((fr for fr in kp.frames if fr.url.startswith(page_url)), None)
+            check("its sound plays at once", kf is not None and not kf.evaluate("document.getElementById('snd').paused")
+                  and kf.evaluate("tries.audioctx") == "running", str(kf and kf.evaluate("tries")))
             b.close()
     finally:
         player.terminate()
