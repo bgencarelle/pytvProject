@@ -160,13 +160,11 @@ def _positions():
     return TITLE_POS
 
 
-def _write_playlist(dir_path: str, files: List[str], durs: List[int],
-                    probe: dict | None = None, old: dict | None = None,
-                    card_names: List[str] | None = None) -> None:
+def _playlist_data(files: List[str], durs: List[int], probe: dict | None = None,
+                   card_names: List[str] | None = None) -> dict | None:
+    """playlist.json's contents (None: no playable videos)."""
     if not files:
-        print(f"  └─ No playable videos in {os.path.basename(dir_path)} – skipped")
-        return
-
+        return None
     start_us = [0]
     for d in durs[:-1]:
         start_us.append(start_us[-1] + d)
@@ -180,7 +178,16 @@ def _write_playlist(dir_path: str, files: List[str], durs: List[int],
         "probe":        probe or {},          # lengths, so the next build skips unchanged files
         "cards":        card_names or [""] * len(files),   # each card's template
     }
+    return data
 
+
+def _write_playlist(dir_path: str, files: List[str], durs: List[int],
+                    probe: dict | None = None, old: dict | None = None,
+                    card_names: List[str] | None = None) -> None:
+    data = _playlist_data(files, durs, probe, card_names)
+    if data is None:
+        print(f"  └─ No playable videos in {os.path.basename(dir_path)} – skipped")
+        return
     out_fp = os.path.join(dir_path, "playlist.json")
     if old == data:                           # the same as before: leave it be
         print(f"  └─ unchanged {out_fp}")
@@ -194,11 +201,9 @@ def _write_playlist(dir_path: str, files: List[str], durs: List[int],
 
 
 # ── public API ─────────────────────────────────────────────────────────────
-def build_channel_playlist(path: str, root: str, stats: dict | None = None, fresh: bool = False,
-                           tpls: dict | None = None, pauses: bool | None = None,
-                           site_names: dict | None = None) -> None:
-    """Build / refresh one channel folder's playlist.json (*root*: the
-    movies folder, for the site's settings) – the one set of rules."""
+def _channel(path: str, root: str, stats, fresh, tpls, pauses, site_names):
+    """(settings, the old playlist, _build_channel()'s result – None for a
+    channel that follows another) – the one set of rules."""
     from channel_manager import normalize_file_text, normalize_meta
     if pauses is None or tpls is None or site_names is None:
         site = _read_json(os.path.join(root, "pytv.json"))
@@ -206,17 +211,37 @@ def build_channel_playlist(path: str, root: str, stats: dict | None = None, fres
         tpls = tpls or cards.templates(site, _positions())
         site_names = normalize_file_text(site.get("file_text"))["names"] if site_names is None else site_names
     st = _read_json(os.path.join(path, SETTINGS_FILE))
-    if st.get("follow"):
+    old = _old_playlist(path)
+    if st.get("follow"):                      # plays its source's timeline
+        return st, old, None
+    known = None if fresh else old.get("probe")
+    rules = cards.channel_rules(st, pauses, tpls)
+    names = {**site_names, **normalize_meta(st.get("meta"))["names"]}
+    return st, old, _build_channel(path, rules, known, stats, tpls, names)
+
+
+def channel_playlist(path: str, root: str, **kw) -> dict | None:
+    """What build_channel_playlist() would write to *path*/playlist.json,
+    nothing written (None: a follower, or no playable videos) – for
+    callers that must not change the folder."""
+    _, _, built = _channel(path, root, kw.get("stats"), kw.get("fresh", False), kw.get("tpls"),
+                           kw.get("pauses"), kw.get("site_names"))
+    return None if built is None else _playlist_data(*built)
+
+
+def build_channel_playlist(path: str, root: str, stats: dict | None = None, fresh: bool = False,
+                           tpls: dict | None = None, pauses: bool | None = None,
+                           site_names: dict | None = None) -> None:
+    """Build / refresh one channel folder's playlist.json (*root*: the
+    movies folder, for the site's settings) – the one set of rules."""
+    st, old, built = _channel(path, root, stats, fresh, tpls, pauses, site_names)
+    if built is None:
         # plays its source's timeline: no playlist of its own
         if os.path.isfile(os.path.join(path, "playlist.json")):
             os.remove(os.path.join(path, "playlist.json"))
         print(f"  └─ follows channel {st['follow']}")
         return
-    old = _old_playlist(path)
-    known = None if fresh else old.get("probe")
-    rules = cards.channel_rules(st, pauses, tpls)
-    names = {**site_names, **normalize_meta(st.get("meta"))["names"]}
-    files, durs, probe, card_names = _build_channel(path, rules, known, stats, tpls, names)
+    files, durs, probe, card_names = built
     _write_playlist(path, files, durs, probe, old, card_names)
 
 

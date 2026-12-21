@@ -89,9 +89,10 @@ def _key_of(cm: ChannelManager, key: str):
     return cm.hidden.get(key.split("/", 1)[1]) if key.startswith(HIDDEN_DIR + "/") else None
 
 
-def timeline_ids(root: str) -> dict[str, str]:
-    """{folder key: timeline id} of every channel that plays something."""
-    cm = ChannelManager(root)
+def timeline_ids(root: str, write: bool = True) -> dict[str, str]:
+    """{folder key: timeline id} of every channel that plays something
+    (*write*: as ChannelManager's – False: no missing playlist written)."""
+    cm = ChannelManager(root, write=write)
     out = {}
     for key in channel_dirs(root):
         chan = _key_of(cm, key)
@@ -155,17 +156,20 @@ def _named_files(obj, key: str) -> set[str]:
 
 
 # ── export ─────────────────────────────────────────────────────────────────
-def export_bundle(root: str, channels: list[str] | None = None, quality: str | None = None) -> bytes:
+def export_bundle(root: str, channels: list[str] | None = None, quality: str | None = None,
+                  write: bool = True) -> bytes:
     """The channels of the movies folder *root* as a zip (see the top);
     *channels*: only these folder keys (pick_channels), else all.
-    *quality*: this machine's LOCAL_QUALITY, to record what it plays."""
+    *quality*: this machine's LOCAL_QUALITY, to record what it plays.
+    *write*: False – a channel without playlist.json is worked out, not
+    written (nothing in *root* changes)."""
     root = os.path.realpath(root)
     if quality is None:
         import config
         quality = getattr(config, "LOCAL_QUALITY", "source")
     site = _read_json(os.path.join(root, "pytv.json")) or {}
     site = {k: v for k, v in site.items() if k not in PRIVATE}
-    ids = timeline_ids(root)
+    ids = timeline_ids(root, write)
     chans, settings_all = [], [site]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -174,6 +178,9 @@ def export_bundle(root: str, channels: list[str] | None = None, quality: str | N
                 continue
             st = _read_json(os.path.join(d, SETTINGS))
             pl = _read_json(os.path.join(d, PLAYLIST))
+            if pl is None and not write and not (st or {}).get("follow"):
+                from playlist_builder import channel_playlist
+                pl = channel_playlist(d, root)
             entries, card = [], None
             for name in sorted(os.listdir(d)):
                 fp = os.path.join(d, name)
@@ -1044,7 +1051,7 @@ def missing(root: str, sources: list[str], bundle: str | None = None,
             fp = _in(cdir, e.get("file")) if cdir else None
             return _size(fp) if fp and os.path.isfile(fp) else e.get("bytes")
     else:
-        man, _ = read_bundle(export_bundle(root, None, quality))
+        man, _ = read_bundle(export_bundle(root, None, quality, write=False))   # reads only
         ents = {}
         for k, ent in _load_index(root).items():
             if not isinstance(ent, dict):

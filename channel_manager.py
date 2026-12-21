@@ -601,6 +601,28 @@ def _abs_us(chan, now: float, ref: float) -> int:
     return int((now - ref) * TICK_HZ) + chan.shift_us
 
 
+def _read_json(fp: str):
+    try:
+        with open(fp, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _channel_of(dir_path: str, data) -> Channel | None:
+    """The Channel a playlist.json's contents describe (None: not one)."""
+    try:
+        files = [PAUSE_SENTINEL if fn == PAUSE_SENTINEL else os.path.join(dir_path, fn)
+                 for fn in data["files"]]
+        cs = data.get("cards")
+        return Channel(files=files, durations_us=data["durations_us"], start_us=data["start_us"],
+                       total_us=data["total_us"],
+                       cards=([str(c or "") for c in cs]
+                              if isinstance(cs, list) and len(cs) == len(files) else []))
+    except Exception:
+        return None
+
+
 # ── manager ──────────────────────────────────────────────────────────────
 class ChannelManager:
     """
@@ -609,8 +631,12 @@ class ChannelManager:
     """
 
     # ---------------------------------------------------------------- init
-    def __init__(self, root_dir: str | None = None) -> None:
+    def __init__(self, root_dir: str | None = None, write: bool = True) -> None:
+        """*write*: a channel folder without playlist.json gets one built
+        and written (as playlist_builder.py does); False: worked out the
+        same way but nothing written (for tools that only read)."""
         self.root_dir = os.path.abspath(root_dir or config.MOVIES_PATH)
+        self.write = write
         self.channels: Dict[int, Channel] = {}
         self.hidden:   Dict[str, Channel] = {}     # folder name → channel
         # site-wide settings: movies/pytv.json (written by configure.py)
@@ -833,48 +859,20 @@ class ChannelManager:
         cache_fp = os.path.join(dir_path, "playlist.json")
 
         # 1. cached JSON
-        if os.path.isfile(cache_fp):
-            try:
-                with open(cache_fp, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                files = [
-                    (PAUSE_SENTINEL if fn == PAUSE_SENTINEL
-                     else os.path.join(dir_path, fn))
-                    for fn in data["files"]
-                ]
-                cs = data.get("cards")
-                return Channel(
-                    files        = files,
-                    durations_us = data["durations_us"],
-                    start_us     = data["start_us"],
-                    total_us     = data["total_us"],
-                    cards        = ([str(c or "") for c in cs]
-                                    if isinstance(cs, list) and len(cs) == len(files) else []),
-                )
-            except Exception:
-                pass  # fall through to probe
+        chan = _channel_of(dir_path, _read_json(cache_fp))
+        if chan is not None:
+            return chan
 
-        # 2. none yet: built by the playlist builder itself – the same rules
-        # (pause cards, their templates, lengths) as every other machine's
-        # build, never a simpler local version of them
+        # 2. none yet (or broken): built by the playlist builder itself – the
+        # same rules (pause cards, their templates, lengths) as every other
+        # machine's build, never a simpler local version of them
         if not channel_videos(dir_path):           # an empty channel folder
             return Channel()
-        from playlist_builder import build_channel_playlist
+        from playlist_builder import build_channel_playlist, channel_playlist
+        if not self.write:                         # worked out, not written
+            return _channel_of(dir_path, channel_playlist(dir_path, self.root_dir)) or Channel()
         build_channel_playlist(dir_path, self.root_dir)
-        if os.path.isfile(cache_fp):
-            try:
-                with open(cache_fp, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                files = [PAUSE_SENTINEL if fn == PAUSE_SENTINEL else os.path.join(dir_path, fn)
-                         for fn in data["files"]]
-                cs = data.get("cards")
-                return Channel(files=files, durations_us=data["durations_us"], start_us=data["start_us"],
-                               total_us=data["total_us"],
-                               cards=([str(c or "") for c in cs]
-                                      if isinstance(cs, list) and len(cs) == len(files) else []))
-            except Exception:
-                pass
-        return Channel()
+        return _channel_of(dir_path, _read_json(cache_fp)) or Channel()
 
     # ---------------------------------------------------------------- locate
     def locate(self, ch: int, now: float, ref: float) -> tuple[int, int]:
