@@ -115,8 +115,8 @@ public site stays at bias 0, best-effort.
 
 So: the start-lock spread (±2 ms) and quality-independence are measured;
 **drift, clock differences between boxes and output delay are not.**  The
-spread between real boxes is at least the ±2 ms plus what chrony leaves,
-and has to be measured on them (§4).
+spread between real boxes is at least the ±2 ms plus what chrony leaves.
+Measuring it is a long-term idea, not planned (§6); §4 says how.
 
 ---
 
@@ -151,7 +151,8 @@ layer):
 python3 utilities/audio_sync_test.py local local --movies test_audio_hd --seconds 60 --quality-a source --quality-b 360
 ```
 
-**Sync between boxes – the real number.**  `chronyc tracking` on each (System
+**Sync between boxes – the real number** (not planned: a long-term idea, §6).
+`chronyc tracking` on each (System
 time well under 1 ms).  Play channel 1 of `test_audio_hd` on both, record box
 A's audio out into the left input and box B's into the right of a third
 machine or a recorder, a minute or more, then:
@@ -194,6 +195,20 @@ boxes.
    through Web Audio and reading `AudioContext.outputLatency`) is untested
    – Chromium's reported latency did *not* match the measured 19 ms for the
    `<video>` path.  No microphone-based calibration on the website.
+
+---
+
+## 6. Long-term ideas (not planned)
+
+- **Two-device recording.**  Record two real boxes' audio together (§4,
+  *Sync between boxes*) to measure what this machine can't: sound-chip
+  drift, chrony between boxes, output delay.  Decided 2026-12-21: not
+  being done now – sync rests on time alone, as measured in §2.  Do it
+  before relying on anything tighter than "reasonable" in a room, or
+  before any of §5's code changes (a per-device offset, a finer start
+  lock): only a recording shows whether they are needed.
+- **Browser audio bias, worked out by the browser.**  Untested idea in §5
+  (6.): Web Audio's reported latency; no microphone on the website.
 
 ---
 
