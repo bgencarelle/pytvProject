@@ -361,6 +361,17 @@ def _guide_json(ch_mgr: ChannelManager, g: dict | None = None) -> dict:
     }
 
 
+def _page_json(ch_mgr: ChannelManager, page: dict) -> dict:
+    """A web page channel (movies/pytv.json "pages") as a channel of the
+    schedule: no videos, one long empty stretch, as the guide; the player
+    shows the page in its place (web/player.js: an iframe)."""
+    g = _guide_json(ch_mgr)
+    return {**{k: g[k] for k in ("files", "names", "under", "listing", "durations_us", "start_us", "total_us",
+                                 "up_next", "subs", "caption_font", "caption_size", "badge", "title", "card",
+                                 "transition", "cards", "card_texts")},
+            "page": {"url": page["url"], "name": page["name"]}, "name": page["name"], "live": True}
+
+
 def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
     """The hidden channels this viewer has opened (?seen=a,b – the player
     remembers them), for the guide: timing and words only, no files."""
@@ -394,6 +405,8 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
     tn = today_number(ch_mgr)
     if tn is not None:
         chans[str(tn)] = _guide_json(ch_mgr, ch_mgr.today)
+    for n, page in ch_mgr.page_numbers().items():         # web pages, live
+        chans[str(n)] = _page_json(ch_mgr, page)
     found = ch_mgr.find_hidden(hidden) if hidden else None
     if found:
         name, chan = found

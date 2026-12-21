@@ -394,7 +394,7 @@ function logPath(qs) {
 let showSig = '';
 function traceShow(t) {
   const chan = chanOf(S.ch);
-  if (!chan || !chan.total_us || chan.guide) return;
+  if (!chan || !chan.total_us || chan.guide || chan.page) return;
   const [i, o] = locate(chan, t, effRef());
   const one = (v) => `${v.id}${v === active ? '*' : ''} ${(v.dataset.key || '-').split(':')[1] ?? '-'} ${v._state}` +
     `${v.classList.contains('on') ? ' SHOWN' : ''}${v.seeking ? ' seeking' : ''}${v.paused ? '' : ' running'}`;
@@ -702,9 +702,53 @@ function frozenCheck(v, t) {
   slowLine('frozen', true);
 }
 
+// ── a web page channel (movies/pytv.json pages): live, not on the schedule ──
+// The page loads in an iframe hidden behind the static burst; the burst
+// ends once it has loaded (or after STATIC_MAX, as for a video).  One page
+// at a time: leaving the channel removes it (its connections close – a
+// stream's viewer slot is freed).  Sandboxed (its scripts run, it can't
+// open windows or move this page), no autoplay (silent), and it takes no
+// pointer events and no focus, so keys and taps stay the player's.
+const pageEl = $('page');
+const PAGE_SETTLE = 0.4;      // s after "load": its first picture is drawn
+let pageFrame = null, pageUrl = null, pageLoadedAt = 0;
+function pageLoad(chan) {
+  if (pageFrame && pageUrl === chan.page.url) return;
+  pageDrop();
+  const f = document.createElement('iframe');
+  f.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+  f.referrerPolicy = 'no-referrer';
+  f.tabIndex = -1;
+  f.title = chan.page.name || 'web page';
+  f.onload = () => { if (f === pageFrame && f.src !== 'about:blank') pageLoadedAt = wallNow(); };
+  f.src = chan.page.url;
+  pageFrame = f; pageUrl = chan.page.url; pageLoadedAt = 0;
+  pageEl.replaceChildren(f);
+  LOG(`page: ${chan.page.url}`);
+}
+const pageReady = () => !!pageFrame && pageLoadedAt > 0 && wallNow() - pageLoadedAt >= PAGE_SETTLE;
+function pageDrop() {
+  if (!pageFrame) return;
+  pageFrame.onload = null;
+  pageFrame.src = 'about:blank';             // its connections close now
+  pageEl.replaceChildren();
+  pageEl.classList.remove('on');
+  pageFrame = pageUrl = null;
+  pageLoadedAt = 0;
+}
+
 function enforce(t) {
   const chan = chanOf(S.ch);
   if (!chan || !S.started) return;
+  if (chan.page) {                            // a web page: no video
+    if (active._state !== 'idle') stop(active);
+    if (standby._state !== 'idle') stop(standby);
+    hidePause();
+    pageLoad(chan);                           // (a reload, a new address: load it)
+    pageEl.classList.toggle('on', pageReady());
+    return;
+  }
+  if (pageFrame) pageDrop();
   if (chan.guide) {                           // the guide: no video (drawGuide)
     if (active._state !== 'idle') stop(active);
     if (standby._state !== 'idle') stop(standby);
@@ -1045,7 +1089,9 @@ function beginStatic(dest) {
   // loading takes longer than the burst (a phone), as soon as it can be
   // ready; the static runs on until then
   const chan = chanOf(dest);
-  if (chan) {
+  if (chan && chan.page) pageLoad(chan);     // loads hidden behind the burst
+  else pageDrop();
+  if (chan && !chan.page) {
     const [idx, offUs] = locate(chan, Math.max(S.staticEnd, t + firstAhead()), effRef());
     if (chan.files[idx] !== null) arm(standby, dest, idx, offUs / 1e6);
   }
@@ -1338,7 +1384,7 @@ function drawOverlays(t) {
                  `load ${S.loadLag.toFixed(2)} s` +                               // cue → ready, learned
                  feedText()];
   if (chan) {
-    const name = chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
+    const name = chan.page ? `LIVE PAGE ${chan.page.url}${pageReady() ? '' : ' (loading)'}` : chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
     lines.push(`Total len  ${fmtHMS(chan.total_us / 1e6)} (${chan.files.length})` + (chan.tl ? `  timeline ${chan.tl}` : '') + (sh ? `  time shift ${sh > 0 ? '+' : '−'}${fmtHMS(Math.abs(sh))}` : '') +
                  (chan.follow ? `  follows ${/^\d+$/.test(chan.follow) ? 'channel ' + chan.follow : chan.follow.slice(1)}` : ''),
@@ -1679,7 +1725,7 @@ async function loadGuideHidden() {
   } catch (_) { /* keep what we had */ }
 }
 function guideRows() {
-  const rows = chanList().filter((k) => !chanOf(k).guide)
+  const rows = chanList().filter((k) => !chanOf(k).guide && !chanOf(k).page)   // live pages: not scheduled
     .map((k) => ({ chan: chanOf(k), num: chanLabel(k), name: chanName(k) || '' }));
   for (const h of S.guideHidden || []) rows.push({ chan: h, num: '', name: h.name || h.label, hidden: true });
   return rows;
@@ -2005,6 +2051,7 @@ function showBusy(t) {
   let busy;
   if (!S.started) busy = false;                        // the start screen is up
   else if (S.phase === 'static') busy = t > S.staticEnd + 0.3;   // longer than the burst
+  else if (chanOf(S.ch)?.page) busy = !pageReady();
   else busy = !chanOf(S.ch)?.guide && !$('pause').classList.contains('on') &&
     (!active.classList.contains('on') || active.readyState < 3 && !active.ended);
   if (!busy) S.busySince = 0;
@@ -2060,7 +2107,8 @@ function frame() {
     drawStatic();
     // Like the local player, keep the static up until the destination is
     // actually playing on schedule (or it's a pause card / takes too long).
-    const ready = standby._state === 'playing' || standby._state === 'idle';
+    const ready = chanOf(S.nextCh)?.page ? pageReady()
+      : standby._state === 'playing' || standby._state === 'idle';
     if (t >= S.staticEnd && (ready || t > S.staticEnd + STATIC_MAX)) finishStatic();
   }
   if (S.phase === 'normal') enforce(t);

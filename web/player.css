@@ -30,6 +30,13 @@ video, #static, .card, #start {
 video { object-fit: var(--fit, contain); background: #000; visibility: hidden; }
 video.on { visibility: visible; }
 
+/* a web page channel (player.js pageLoad): the page in an iframe, loaded
+   hidden behind the static, shown when ready; watch-only – no pointer
+   events, never focused, so keys and taps stay the player's */
+#page { position: absolute; inset: 0; background: #000; visibility: hidden; }
+#page.on { visibility: visible; }
+#page iframe { width: 100%; height: 100%; border: 0; display: block; background: #000; pointer-events: none; }
+
 /* the guide channel (player.js drawGuide): a programme guide, as on cable –
    title, a box about one programme, a bar of times, a grid of channels.
    Its colours and font come from the setup page (--g-…, set on #guide). */

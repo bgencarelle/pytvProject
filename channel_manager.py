@@ -547,6 +547,34 @@ def static_video_problem(video: str, look: dict) -> str | None:
     return None
 
 
+# ── web page channels (browser player only) ─────────────────────────────────
+# movies/pytv.json "pages": [{"number", "name", "url"}] – a web page shown as
+# a channel by the browser player (an iframe), live: no videos, no timeline.
+# The local player (offline, no browser) leaves them out.
+PAGES_MAX = 20
+
+
+def normalize_pages(v) -> list[dict]:
+    """The site's page channels, each {"number": 1–999, "name", "url":
+    http(s) only}; broken ones and repeated numbers left out."""
+    import urllib.parse
+    out, seen = [], set()
+    for p in (v if isinstance(v, list) else [])[:PAGES_MAX]:
+        if not isinstance(p, dict):
+            continue
+        url = str(p.get("url") or "").strip()[:2000]
+        try:
+            u = urllib.parse.urlsplit(url)
+            n = int(p.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if u.scheme not in ("http", "https") or not u.hostname or not 1 <= n <= 999 or n in seen:
+            continue
+        seen.add(n)
+        out.append({"number": n, "name": (str(p.get("name") or "").strip() or u.hostname)[:40], "url": url})
+    return out
+
+
 GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
 CHANGED_STAMP = ".pytv-changed"        # touched by configure.py after saving
 LOADED_STAMP  = ".pytv-loaded"         # web_player.py: "I have that Save" (for configure.py)
@@ -693,6 +721,7 @@ class ChannelManager:
         self.file_text = normalize_file_text(self.settings.get("file_text"))
         self.guide = normalize_guide(self.settings.get("guide"))
         self.today = normalize_guide(self.settings.get("today"), TODAY_DEFAULT)
+        self.pages = normalize_pages(self.settings.get("pages"))   # browser player only
         # the cards between videos: their looks, for the whole site
         self.card_templates = cards.templates(self.settings, TITLE_POS)
         self.pause_cards = bool(self.settings.get("pause_cards", getattr(config, "PAUSE_CARDS", True)))
@@ -968,6 +997,12 @@ class ChannelManager:
         if tn is not None:
             out[tn] = "today"
         return out
+
+    def page_numbers(self) -> dict:
+        """{number: page} – the web page channels (browser player only), at
+        numbers no channel or guide has."""
+        taken = set(self.channels) | set(self.guide_numbers())
+        return {p["number"]: p for p in self.pages if p["number"] not in taken}
 
     def all_numbers(self) -> list:
         """Every channel number to tune to: the channels and the guides."""

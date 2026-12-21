@@ -448,7 +448,7 @@ _REMOTE_KEY = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 _GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 
 
-from channel_manager import normalize_max_quality  # noqa: E402
+from channel_manager import normalize_max_quality, normalize_pages  # noqa: E402
 from ordering import WEB_DIR, copy_path            # noqa: E402
 
 
@@ -518,6 +518,7 @@ def _site(lib: Library) -> dict:
     st.setdefault("pause_cards", bool(getattr(config, "PAUSE_CARDS", True)))
     st["transition"] = normalize_transition(st.get("transition"))
     st["screen"] = normalize_screen(st.get("screen"))
+    st["pages"] = normalize_pages(st.get("pages"))
     st["caption_style"] = normalize_caption_style(st.get("caption_style"))
     st["max_quality"] = normalize_max_quality(st.get("max_quality"))
     st["file_text"] = normalize_file_text(st.get("file_text"))
@@ -637,6 +638,8 @@ def _write_site(lib: Library, new: dict) -> None:
     if isinstance(new.get("today"), dict):             # the day's guide channel
         g = new["today"]
         st["today"] = normalize_guide({**g, "font": _font_choice(lib, g.get("font"))}, TODAY_DEFAULT)
+    if isinstance(new.get("pages"), list):             # web page channels (browser player)
+        st["pages"] = normalize_pages(new["pages"])
     if isinstance(new.get("start"), dict):             # the player's start screen
         s = new["start"]
         st["start"] = normalize_start({**s, "font": _font_choice(lib, s.get("font"))})

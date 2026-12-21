@@ -172,6 +172,9 @@
   <h2>Today channel – both players</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">A second guide channel, for the whole day rather than what is coming up soon: midnight to midnight on the viewer's clock, a row for each hour and a column for each channel (the same channels as the guide), listing every video that starts in that hour, with its time and its words. Hours already gone are dimmed; what is on now is lit. When the day is longer than the screen it rolls up slowly, round and round; with more channels than fit across, the columns turn over every 20 seconds. Only the display – the schedule is the same. Silent; the local player doesn't show it.</p>
   <div id="todayset"></div>
+  <h2>Web page channels – browser player</h2>
+  <p class="hint" style="margin:.2rem 0 .4rem">A web page shown as a channel – a live stream, an art piece, another site of yours. It loads behind the static and appears when it is ready, like any channel. Watch-only: the viewer's keys and remote still change channel, the page itself can't be clicked. Silent (a page can't play sound here). Live: not on the schedule, so not in the guides, and the same on every screen only if the page itself is. Only pages that allow being shown inside another site work (many big sites refuse; your own can allow it). The local player doesn't show them.</p>
+  <div id="pageset"></div>
   <h2>Start screen – browser player</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">What a viewer sees when the browser wants a tap before it will play – an iPhone, or a browser that won't play by itself: big words with a hint under them. Its words, font, size and colours; the background one colour or a gradient from top to bottom. The local player doesn't show it.</p>
   <div id="startset"></div>
@@ -286,6 +289,7 @@ function loadState(st) {
   S.guide.font = S.guide.font ? { folder: S.guide.font } : null;
   S.today = { on: false, number: 0, name: 'Today', span: 0, text: '{person}\n{phrase}', ...GUIDE_LOOKS[0].look, ...(st.site && st.site.today || {}) };
   S.today.font = S.today.font ? { folder: S.today.font } : null;
+  S.pages = JSON.parse(JSON.stringify((st.site && st.site.pages) || []));
   S.start = { ...START_DEFAULT, ...(st.site && st.site.start || {}) };
   S.start.font = S.start.font ? { folder: S.start.font } : null;
   S.guideSpans = st.guide_spans || [0, 5, 10, 15, 30, 60, 120, 240];
@@ -933,6 +937,32 @@ function guideSample(tpl) {
 function renderGuide() {
   $('guideset').replaceChildren(...guideSet(S.guide));
   $('todayset').replaceChildren(...guideSet(S.today));
+  renderPages();
+}
+// ── web page channels (movies/pytv.json pages; web/player.js shows them) ──
+function renderPages() {
+  const ch = () => { markDirty(); renderPages(); };
+  const used = new Set(keys().filter(k => !isHidden(k)).map(Number));
+  if (S.guide.on) used.add(guideNumber(S.guide));
+  if (S.today.on) used.add(guideNumber(S.today));
+  const okUrl = (u) => /^https?:\/\/[^\s/]+/i.test(u || '');
+  const rows = S.pages.map((p, i) => {
+    const clash = used.has(Number(p.number)) || S.pages.some((q, j) => j < i && Number(q.number) === Number(p.number));
+    return el('div', { style: 'display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:.4rem' },
+      el('label', {}, 'Number ', el('input', { type: 'number', min: 1, max: 999, value: p.number, style: 'width:5em',
+        onchange: e => { p.number = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1))); ch(); } })),
+      el('label', {}, 'Name ', el('input', { type: 'text', maxLength: 40, value: p.name || '', style: 'width:10em',
+        onchange: e => { p.name = e.target.value.trim(); ch(); } })),
+      el('label', {}, 'Address ', el('input', { type: 'url', value: p.url || '', placeholder: 'https://…', style: 'width:22em',
+        onchange: e => { p.url = e.target.value.trim(); ch(); } })),
+      el('span', { className: 'muted', textContent: clash ? `channel ${p.number} is taken – this page is left out`
+        : !okUrl(p.url) ? 'needs an address starting http:// or https://' : '' }),
+      el('button', { textContent: 'Remove', onclick: () => { S.pages.splice(i, 1); ch(); } }));
+  });
+  let n = Math.max(0, ...used, ...S.pages.map(p => Number(p.number) || 0)) + 1;
+  $('pageset').replaceChildren(...rows, S.pages.length >= 20 ? el('span', { className: 'muted', textContent: '20 at most.' }) :
+    el('button', { style: 'margin-top:.4rem', textContent: '+ a web page channel',
+      onclick: () => { S.pages.push({ number: Math.min(999, n), name: '', url: '' }); ch(); } }));
 }
 // the settings of a guide channel: the coming-up one, or Today (the whole day)
 function guideSet(G) {
@@ -2311,7 +2341,7 @@ function planBody() {
   }
   return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked,
                                                   card_templates: S.cardTpls.filter(t => !t.builtin || t.changed).map(({ builtin, changed, ...t }) => t),
-                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, start: S.start, meta_presets: S.metaPresets,
+                                                  transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, pages: S.pages, start: S.start, meta_presets: S.metaPresets,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
                                                   badge_presets: (S.presets || []).map(p => ({ name: p.name, style: { ...p.style, text: undefined } })),
                                                   channel_presets: (S.chPresets || []).map(p => ({ name: p.name, settings: {
