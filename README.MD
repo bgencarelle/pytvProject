@@ -910,6 +910,26 @@ python3 utilities/channels_sync.py import /media/usb/pytv --apply
 python3 utilities/channels_sync.py diff /media/usb/pytv              # what plays differently here
 ```
 
+**Machine to machine over SSH** (`utilities/pytv_clone.py`) does the
+export, the copy (rsync, resumable) and the import in one go – `pull` on
+the machine that receives, `push` on the one that sends; both need this
+repository and SSH with a key.  Presets: `web` (channels and settings, no
+videos: the receiver finds its own with `--library`), `pi-480` (with the
+480p copies, played copy-only – set `LOCAL_QUALITY = "480"` there) and
+`full` (with the originals, into `movies/library`).  Without `--apply` it
+only looks (what would come over, the import's plan).  It stops when the
+two `config.py` have a different `REFERENCE_START_TIME` / `REFERENCE_TZ`,
+never sends the remote key, never edits `config.py`, and reports each
+channel's timeline id.  It stages in `movies/.pytv-clone/` on both sides
+(hard links where it can; `--clean` removes it afterwards).
+
+```bash
+python3 utilities/pytv_clone.py pull user@server --preset pi-480          # on the Pi: a look
+python3 utilities/pytv_clone.py pull user@server --preset pi-480 --apply
+python3 utilities/pytv_clone.py push pi@pi.local --preset full --apply    # from the server
+python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
+```
+
 - `--channels`: all (the default), some or one – `1` or `01`, `chan_01`,
   `hidden/EMC`, or just `EMC` for a hidden channel.
 - `--videos`: `none` (the default: the zip alone), `source` (the

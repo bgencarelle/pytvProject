@@ -206,6 +206,7 @@ boxes.
 | `utilities/bench.py` | headless CPU, frames, drift, frame error, main-loop CPU, GPU uploads |
 | `utilities/make_test_media.py --audio-sync [--hd]` | noise-audio test channels (`--hd`: 1080p25, for copies) |
 | `utilities/channels_sync.py ids` | timeline ids, to compare machines |
+| `utilities/pytv_clone.py pull/push user@host --preset web/pi-480/full` | clone channels (and videos) machine to machine over SSH; checks the reference time matches |
 | `utilities/channels_sync.py compare A B` | two playlists (or channel folders, with their shift): the first entry where they differ – which video, length or card |
 | `utilities/test_schedule_conformance.py`, `test_guide_conformance.py` | Python and browser schedulers / guides agree |
 | `utilities/test_channel_entries.py`, `test_channel_fallback.py` | per-entry tracking; a folder without playlist.json loads as the built channel |
