@@ -1723,12 +1723,33 @@ function rememberHidden(label) {
 }
 // (the opened hidden channels come with the schedule now: nothing to fetch)
 async function loadGuideHidden() { S.guideHidden = S.guideHidden || []; }
+// a web page channel's address, for the guides: host and path ("gencarelle.fun/ascii")
+function pageAddress(url) {
+  try {
+    const u = new URL(url);
+    return (u.host + u.pathname).replace(/\/+$/, '');
+  } catch (_) { return String(url || ''); }
+}
+// a web page channel as the guides see it: live, so one entry that goes on
+// and on (a week long – one bar), its words its address
+const PAGE_RUN_US = 7 * 24 * 3600 * 1e6;
+const pageViews = new WeakMap();
+function pageView(chan) {
+  let v = pageViews.get(chan);
+  if (!v) {
+    const a = pageAddress(chan.page.url);
+    v = { files: [1], names: [a], listing: [a], day_listing: null, durations_us: [PAGE_RUN_US],
+          start_us: [0], total_us: PAGE_RUN_US, shift_us: 0 };
+    pageViews.set(chan, v);
+  }
+  return v;
+}
 function guideRows() {
   const ks = Object.keys(S.sched.channels).map(Number);
   const order = [...ks.filter((k) => k >= 0).sort((a, b) => a - b), ...ks.filter((k) => k < 0).sort((a, b) => b - a)];
-  return order.filter((k) => !chanOf(k).guide && !chanOf(k).page)   // live pages: not scheduled
-    .map((k) => ({ chan: chanOf(k), num: chanLabel(k), name: chanName(k) || chanOf(k).label || '',
-                   hidden: !!chanOf(k).hidden }));
+  return order.filter((k) => !chanOf(k).guide)
+    .map((k) => ({ chan: chanOf(k).page ? pageView(chanOf(k)) : chanOf(k), num: chanLabel(k),
+                   name: chanName(k) || chanOf(k).label || '', hidden: !!chanOf(k).hidden, live: !!chanOf(k).page }));
 }
 const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hhmm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
@@ -1741,7 +1762,7 @@ function guideSpan(rows) {
   const set = chanOf(S.ch).span_min;
   if (set) return set * 60;
   if (gSpan.sched === S.sched && gSpan.hidden === S.guideHidden) return gSpan.v;   // the same videos
-  gSpan = { sched: S.sched, hidden: S.guideHidden, v: PyGuide.spanOf(rows) };
+  gSpan = { sched: S.sched, hidden: S.guideHidden, v: PyGuide.spanOf(rows.filter((r) => !r.live)) };   // pages: not videos
   return gSpan.v;
 }
 // text widths, for fitting words to their bar (canvas, in the guide's font)
@@ -1910,7 +1931,7 @@ function drawGuide(t, show) {
     info = `<div class="ginfo" style="height:${infoH.toFixed(1)}px">` +
       `<div class="gich" style="flex-basis:${leftW.toFixed(1)}px;font-size:${big.toFixed(1)}px"><span class="gnum">${esc(r.num)}</span><span class="gname">${esc(r.name)}</span></div>` +
       `<div class="gimain">` +
-      (now ? `<div class="gwhen" style="font-size:${(mid * 0.62).toFixed(1)}px">NOW · ${hhmm(now.s)} – ${hhmm(now.e)} · ${Math.max(1, Math.ceil((now.e - t) / 60))} min left</div>` +
+      (now ? `<div class="gwhen" style="font-size:${(mid * 0.62).toFixed(1)}px">${r.live ? 'LIVE · a web page' : `NOW · ${hhmm(now.s)} – ${hhmm(now.e)} · ${Math.max(1, Math.ceil((now.e - t) / 60))} min left`}</div>` +
         (w0[0] ? `<div class="gititle" style="font-size:${fitLine(w0[0], big, true).toFixed(1)}px">${esc(w0[0])}</div>` : '') +
         (w0[1] ? `<div class="gisub" style="font-size:${fitLine(w0[1], mid).toFixed(1)}px">${esc(w0[1])}</div>` : '') : '') +
       (next && w1.length ? `<div class="ginext" style="font-size:${(mid * 0.7).toFixed(1)}px"><b>NEXT ${hhmm(next.s)}</b> ${esc(w1.join(' – '))}</div>` : '') +
@@ -2009,10 +2030,10 @@ function drawToday(t) {
   const timeW = textW('00:00', fam, fs * 1.15, true) + fs * 1.4;
   const shown = rows.slice(page * per, page * per + per).map((r) => ({ r, ri: rows.indexOf(r) }));
   // a run: its start (◂: still on from the hour before), its line, what it covers
-  const entry = (b, hr) => {
+  const entry = (b, hr, live) => {           // (live: a web page – no times, it is just on)
     const now = b.s <= t && t < b.e, gone = b.e <= t;
     return `<div class="dent${now ? ' now' : ''}${gone ? ' gone' : ''}" style="height:${(hOf(b) - 2).toFixed(1)}px">` +
-      `<span class="dt"><i>${b.s < hr.s ? '◂ ' : ''}${hhmm(b.s)}</i> ${esc(b.top)}</span>` +
+      `<span class="dt"><i>${live ? 'LIVE' : (b.s < hr.s ? '◂ ' : '') + hhmm(b.s)}</i> ${esc(b.top)}</span>` +
       (b.sub ? `<span class="ds">${esc(b.sub)}</span>` : '') + '</div>';
   };
   // each hour's row on its own; the page holds only those in sight
@@ -2020,7 +2041,7 @@ function drawToday(t) {
     const cls = hr.e <= t ? ' past' : hr.s <= t ? ' cur' : '';
     return `<div class="drow${cls}" style="height:${hr.h.toFixed(1)}px">` +
       `<div class="dhour" style="flex-basis:${timeW.toFixed(1)}px">${hhmm(hr.s)}</div>` +
-      shown.map(({ ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(b, hr)).join('')}</div>`).join('') + '</div>';
+      shown.map(({ r, ri }) => `<div class="dcol">${hr.per[ri].map((b) => entry(b, hr, r.live)).join('')}</div>`).join('') + '</div>';
   });
   const roll = DL.roll;
   const body = roll ? '' : html.join('');

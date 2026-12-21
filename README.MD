@@ -509,9 +509,10 @@ watch-only: the page takes no clicks or focus, so keys, taps and remotes
 keep changing channel; it is sandboxed (it can't open windows or move the
 player) and silent (it isn't allowed to play sound).  Leaving the channel
 removes the page, so its connections close – a stream's viewer slot is
-freed.  It is **live**: not on the schedule, so not in the Guide or
-Today, without a timeline id, and in step across screens only if the page
-itself is.  Only pages that allow being shown inside another site work
+freed.  It is **live**: not on the schedule – the Guide and Today list
+it as one entry that is always on, its words its address
+(`gencarelle.fun/ascii`), marked LIVE – without a timeline id, and in step
+across screens only if the page itself is.  Only pages that allow being shown inside another site work
 (`X-Frame-Options` / `frame-ancestors`; many big sites refuse, your own
 can allow it).  A page at a channel's or a guide's number is left out.
 **The local player doesn't show page channels** (it is offline, without a

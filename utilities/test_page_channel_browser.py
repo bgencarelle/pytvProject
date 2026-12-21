@@ -4,7 +4,8 @@ test_page_channel_browser.py – a web page channel in the browser player,
 in headless Chromium: tuned to from a video channel it loads behind the
 static and appears when ready; the page shows (a screenshot is checked
 for a picture); keys still change channel (focus never goes into it);
-leaving removes it and closes its connections; a link to it opens it.
+leaving removes it and closes its connections; a link to it opens it; the
+Guide and Today list it, its words its address.
 
     python3 utilities/test_page_channel_browser.py                    # https://gencarelle.fun/
     python3 utilities/test_page_channel_browser.py --url https://… --shots /tmp/shots
@@ -74,7 +75,8 @@ def main() -> int:
             os.symlink(os.path.join(src, n), os.path.join(movies, "chan_01", n))
     shutil.copy(os.path.join(ROOT, "test_movies", "static_video.mp4"), movies)
     with open(os.path.join(movies, "pytv.json"), "w") as f:
-        json.dump({"pages": [{"number": 2, "name": "Live page", "url": a.url}]}, f)
+        json.dump({"pages": [{"number": 2, "name": "Live page", "url": a.url}],
+                   "guide": {"on": True, "number": 9}, "today": {"on": True, "number": 8}}, f)
     from playlist_builder import build_all_playlists
     with contextlib.redirect_stdout(io.StringIO()):
         build_all_playlists(movies)
@@ -172,6 +174,21 @@ def main() -> int:
             with open(os.path.join(shots, "page_channel_link.png"), "wb") as f:
                 f.write(png)
             check("… with its picture", lit(png) > 0.05, f"{lit(png):.0%} lit")
+            print("in the guides")
+            addr = (urllib.parse.urlsplit(a.url).netloc + urllib.parse.urlsplit(a.url).path).rstrip("/")
+            for ch, what in ((9, "Guide"), (8, "Today")):
+                p2.goto(base + f"/player?ch={ch}")
+                shown = until(p2, f"S.started && S.ch === {ch} && document.getElementById('guide').innerText.includes({json.dumps(addr)})", 15)
+                text = p2.evaluate("document.getElementById('guide').innerText")
+                check(f"{what}: the page channel, its address as its words", shown is not None, text[:160].replace("\n", " | "))
+                png = p2.screenshot()
+                with open(os.path.join(shots, f"{what.lower()}.png"), "wb") as f:
+                    f.write(png)
+                if what == "Today":
+                    check("Today: no made-up start time, LIVE", "LIVE " + addr in text.replace("\n", " "),
+                          text[:200].replace("\n", " | "))
+            rows = p2.evaluate("guideRows().map(r => [r.num, r.name, r.live, r.chan.listing[0]])")
+            check("its row: number, name, live", ["02", "Live page", True, addr] in rows, str(rows))
             check("no script errors in the player", not errors, "; ".join(errors[:3]))
             b.close()
     finally:
