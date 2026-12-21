@@ -547,6 +547,15 @@ def static_video_problem(video: str, look: dict) -> str | None:
     return None
 
 
+def normalize_number(v) -> int | None:
+    """A channel number, 0–999, or None."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 <= n <= 999 and not isinstance(v, bool) else None
+
+
 # ── web page channels (browser player only) ─────────────────────────────────
 # movies/pytv.json "pages": [{"number", "name", "url"}] – a web page shown as
 # a channel by the browser player (an iframe), live: no videos, no timeline.
@@ -652,6 +661,7 @@ class Channel:
     cards:        List[str]     = field(default_factory=list)  # per entry: its card's template ("" video)
     card_texts:   List[Optional[list]] = field(default_factory=list)  # per card: its words, filled in
     follow:       Optional[str] = None      # plays this channel's ("1", "~name")
+    number:       Optional[int] = None      # a hidden channel's number (channel.json "number")
 
     dir:          Optional[str] = None      # the channel folder
     # its files by their URL name (web_player.py builds it on first use;
@@ -792,6 +802,9 @@ class ChannelManager:
                     if chan.files:
                         self.hidden[ent.name] = chan
         self._resolve_follows(follows)
+        if os.path.isdir(hidden_root):              # hidden channels' numbers (followers too)
+            for name, chan in self.hidden.items():
+                chan.number = normalize_number(_read_settings(os.path.join(hidden_root, name)).get("number"))
         for ch, chan in self.channels.items():
             self._card_words(chan, f"{ch:02d}")
         for name, chan in self.hidden.items():
@@ -998,10 +1011,21 @@ class ChannelManager:
             out[tn] = "today"
         return out
 
+    def hidden_numbers(self) -> dict:
+        """{number: name} – the hidden channels' numbers (browser player:
+        where a viewer who has opened one finds it), at numbers no channel
+        or guide has; two at one number: the first by name keeps it."""
+        taken = set(self.channels) | set(self.guide_numbers())
+        out: dict = {}
+        for name, chan in sorted(self.hidden.items(), key=lambda x: x[0].lower()):
+            if chan.number is not None and chan.number not in taken and chan.number not in out:
+                out[chan.number] = name
+        return out
+
     def page_numbers(self) -> dict:
         """{number: page} – the web page channels (browser player only), at
-        numbers no channel or guide has."""
-        taken = set(self.channels) | set(self.guide_numbers())
+        numbers no channel, guide or hidden channel has."""
+        taken = set(self.channels) | set(self.guide_numbers()) | set(self.hidden_numbers())
         return {p["number"]: p for p in self.pages if p["number"] not in taken}
 
     def all_numbers(self) -> list:

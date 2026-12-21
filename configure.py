@@ -448,7 +448,7 @@ _REMOTE_KEY = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 _GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 
 
-from channel_manager import normalize_max_quality, normalize_pages  # noqa: E402
+from channel_manager import normalize_max_quality, normalize_pages, normalize_number  # noqa: E402
 from ordering import WEB_DIR, copy_path            # noqa: E402
 
 
@@ -740,7 +740,8 @@ def _settings(lib: Library, d: str, site: dict | None = None,
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
             "badge": badge, "title": title, "name": name, "transition": trans,
-            "meta": normalize_meta(st.get("meta")), "shift": normalize_shift(st.get("shift"))}
+            "meta": normalize_meta(st.get("meta")), "shift": normalize_shift(st.get("shift")),
+            "number": normalize_number(st.get("number"))}   # a hidden channel's number
 
 
 def _font_choice(lib: Library, font) -> str | None:
@@ -811,6 +812,8 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         chname = str(st.get("name") or "").replace("\n", " ").strip()[:40]
         if chname:
             data["name"] = chname
+        if _hidden_folder(lib, d) and normalize_number(st.get("number")) is not None:
+            data["number"] = normalize_number(st.get("number"))
         with open(sf, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         return
@@ -850,8 +853,9 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     meta = normalize_meta(st.get("meta"))
     meta = {k: v for k, v in meta.items() if v}          # only what it has
     shift = normalize_shift(st.get("shift"))
+    number = normalize_number(st.get("number")) if _hidden_folder(lib, d) else None
     if (not rules and not name and not cap and not badge and not title and not chname
-            and not trans and not meta and not shift):
+            and not trans and not meta and not shift and number is None):
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -874,8 +878,30 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["meta"] = meta
     if shift:
         data["shift"] = shift
+    if number is not None:
+        data["number"] = number        # a hidden channel's: where viewers who opened it find it
     with open(sf, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
+
+
+def _relink(old: str, new: str) -> None:
+    """The relative links of a channel folder moved from *old* to *new*
+    (another depth): pointed at the same files again."""
+    for n in os.listdir(new):
+        fp = os.path.join(new, n)
+        if not os.path.islink(fp):
+            continue
+        t = os.readlink(fp)
+        if os.path.isabs(t):
+            continue
+        real = os.path.normpath(os.path.join(old, t))
+        os.remove(fp)
+        os.symlink(os.path.relpath(real, new), fp)
+
+
+def _hidden_folder(lib: Library, d: str) -> bool:
+    """Is *d* a hidden channel's folder (movies/hidden/<name>)?"""
+    return os.path.dirname(os.path.realpath(d)) == os.path.realpath(os.path.join(lib.movies, HIDDEN_DIR))
 
 
 def _video_info(name: str, real: str) -> dict:
@@ -1223,6 +1249,8 @@ def apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
     """plan = {"channels": {"<n>": entries}, "hidden": {"<name>": entries},
                "renames": {"<old hidden name>": "<new>"},
                "renumber": {"<old n>": <new n>},
+               "moves": [{"from": "<n>" | "~<name>", "to": "~<name>" | "<n>"}]
+                        (hidden ⇄ not: the folder moves, links, card and all),
                "settings": {"<n>" | "~<name>": {"cards": rules (cards.py),
                             "follow": "" | "<n>" | "~<name>" (plays that one),
                             "card": None | {"keep": 1} | {"root", "rel"},
@@ -1266,6 +1294,19 @@ def apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
         src = os.path.join(hroot, old)
         if old != new and HIDDEN_RE.match(old) and os.path.isdir(src):
             moves.append((src, os.path.join(hroot, new), f"hidden {old}: renamed to {new}"))
+    hdirs0 = lib.hidden_dirs()
+    for m in plan.get("moves") or []:            # hidden ⇄ numbered: the folder moves
+        a, b = str(m.get("from", "")), str(m.get("to", ""))
+        src = (hdirs0.get(a[1:]) if a.startswith("~") else cdirs.get(int(a)) if a.isdigit() else None)
+        if b.startswith("~") and HIDDEN_RE.match(b[1:]):
+            dst, what = os.path.join(hroot, b[1:]), f"hidden as {b[1:]}"
+        elif b.isdigit() and 0 <= int(b) <= MAX_CHANNEL:
+            dst, what = os.path.join(lib.movies, f"chan_{int(b):02d}"), f"channel {int(b)}, not hidden"
+        else:
+            raise ValueError(f"can't move {a!r} to {b!r}")
+        if src and os.path.isdir(src):
+            os.makedirs(hroot, exist_ok=True)
+            moves.append((src, dst, f"{'hidden ' + a[1:] if a.startswith('~') else 'channel ' + a}: now {what}"))
     leaving = {os.path.realpath(src) for src, _, _ in moves}
     for ch, d in cdirs.items():
         # a channel that keeps its number and is in the way of a moved one
@@ -1279,13 +1320,19 @@ def apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
         dst = hdirs.get(new)
         if dst and os.path.realpath(dst) not in leaving and new.lower() != old.lower():
             raise ValueError(f"hidden channel {new} already exists")
+    for src, dst, note in moves:                     # nothing in the way (an empty folder is)
+        if (os.path.isdir(dst) and os.path.realpath(dst) not in leaving
+                and any(not n.startswith(".") for n in os.listdir(dst))):
+            raise ValueError(f"{os.path.relpath(dst, lib.movies)} is taken ({note}) – pick another")
     staged = []
     for i, (src, dst, note) in enumerate(moves):     # two steps: swaps work
         tmp = os.path.join(os.path.dirname(src), f".pytv-moving-{i}")
         os.rename(src, tmp)                    # also works for a case change
-        staged.append((tmp, dst, note))
-    for tmp, dst, note in staged:
+        staged.append((tmp, dst, note, src))
+    for tmp, dst, note, src in staged:
         os.rename(tmp, dst)
+        if os.path.dirname(os.path.realpath(src)) != os.path.dirname(os.path.realpath(dst)):
+            _relink(src, dst)                  # hidden ⇄ not: one folder deeper or less
         notes.append(note)
 
     if isinstance(plan.get("site"), dict):

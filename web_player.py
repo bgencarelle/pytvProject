@@ -81,7 +81,32 @@ for _ext, _type in ((".m4a", "audio/mp4"), (".aac", "audio/aac"), (".ogg", "audi
 
 
 # ── schedule export ───────────────────────────────────────────────────────
-HIDDEN_KEY = "-1"     # schedule key of a hidden channel (never in up/down)
+HIDDEN_KEY = "-1"     # schedule key of a hidden channel without a number (never in up/down)
+HIDDEN_ASK_MAX = 100  # hidden channels one viewer may have opened
+
+
+def hidden_keys(ch_mgr: ChannelManager, asked: str) -> list[tuple[str, str]]:
+    """[(schedule key, name)] of the hidden channels *asked* names (a,b,c –
+    the ones this viewer has opened: only by its link, the first time): a
+    numbered one at its number, one without at -1, -2 …"""
+    nums = {name: n for n, name in ch_mgr.hidden_numbers().items()}
+    out, seen, neg = [], set(), 0
+    for want in [x.strip() for x in str(asked or "").split(",") if x.strip()][:HIDDEN_ASK_MAX]:
+        found = ch_mgr.find_hidden(want)
+        if not found or found[0] in seen:
+            continue
+        name = found[0]
+        seen.add(name)
+        if name in nums:
+            out.append((str(nums[name]), name))
+        else:
+            neg -= 1
+            out.append((str(neg), name))
+    return out
+
+
+def _hidden_json(chan_json: dict, name: str, key: str) -> dict:
+    return dict(chan_json, hidden=True, label=name, number=int(key) if int(key) >= 0 else None)
 
 
 # ── lighter copies for the browser (utilities/web_copies.py) ───────────────
@@ -393,8 +418,9 @@ def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
 def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = None) -> dict:
     """Everything the browser needs to apply the scheduling rule itself.
 
-    Hidden channels are left out unless *hidden* names one (a direct link,
-    /player?ch=<name>); then only that one is added, flagged "hidden"."""
+    Hidden channels are left out unless *hidden* names them (a,b,c: the
+    ones this viewer has opened, by their link /player?ch=<name>); those
+    are added, flagged "hidden", at their numbers (hidden_keys)."""
     chans = {}
     memo = {} if memo is None else memo
     for ch, chan in sorted(ch_mgr.channels.items()):
@@ -407,11 +433,8 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
         chans[str(tn)] = _guide_json(ch_mgr, ch_mgr.today)
     for n, page in ch_mgr.page_numbers().items():         # web pages, live
         chans[str(n)] = _page_json(ch_mgr, page)
-    found = ch_mgr.find_hidden(hidden) if hidden else None
-    if found:
-        name, chan = found
-        chans[HIDDEN_KEY] = dict(_chan_json(chan, f"/media/~{name}", memo),
-                                 hidden=True, label=name)
+    for key, name in hidden_keys(ch_mgr, hidden):
+        chans[key] = _hidden_json(_chan_json(ch_mgr.hidden[name], f"/media/~{name}", memo), name, key)
     return {
         "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
         "reference_tz": getattr(config, "REFERENCE_TZ", None),
@@ -488,7 +511,9 @@ def _sched_cache(ch_mgr: ChannelManager) -> dict:
         memo: dict = {}
         base = schedule_json(ch_mgr, memo=memo)
         hidden = {k: _chan_json(c, f"/media/~{k}", memo) for k, c in sorted(ch_mgr.hidden.items())}
-        v = hashlib.sha1(json.dumps({**base, "hidden": hidden}, sort_keys=True,
+        v = hashlib.sha1(json.dumps({**base, "hidden": hidden,           # their numbers too: a Save
+                                     "hidden_numbers": {str(k): n for k, n in ch_mgr.hidden_numbers().items()}},
+                                    sort_keys=True,
                                     default=str).encode()).hexdigest()[:12]
         _SC.clear()
         _SC.update(mgr=ch_mgr, key=key, at=time.monotonic(), v=v, base=base,
@@ -497,26 +522,28 @@ def _sched_cache(ch_mgr: ChannelManager) -> dict:
 
 
 def schedule_bytes(ch_mgr: ChannelManager, hidden: str, tester: bool) -> tuple[bytes, bytes]:
-    """/api/schedule as (JSON, gzipped JSON): one per hidden channel asked
-    for and tester or not, so a handful at most."""
+    """/api/schedule as (JSON, gzipped JSON): one per set of hidden
+    channels asked for (?hidden=a,b,c) and tester or not, kept for the
+    sets asked most recently."""
     with _SC_LOCK:
         c = _sched_cache(ch_mgr)
         code = code_version()
         if c["code"] != code:
             c["code"], c["bytes"] = code, {}
-        found = ch_mgr.find_hidden(hidden) if hidden else None
-        label = found[0] if found and found[0] in c["hidden"] else ""
-        hit = c["bytes"].get((label, tester))
+        keys = tuple((k, n) for k, n in hidden_keys(ch_mgr, hidden) if n in c["hidden"])
+        hit = c["bytes"].get((keys, tester))
         if hit is None:
             d = dict(c["base"])
-            if label:
+            if keys:
                 d["channels"] = {**d["channels"],
-                                 HIDDEN_KEY: dict(c["hidden"][label], hidden=True, label=label)}
+                                 **{k: _hidden_json(c["hidden"][n], n, k) for k, n in keys}}
             if tester:
                 d["tester"] = True        # the player's q key: picture versions
             d["version"] = {"type": "settings", "v": c["v"], "code": code}   # to notice a Save
             raw = json.dumps(d).encode()
-            hit = c["bytes"][(label, tester)] = (raw, gzip.compress(raw, 6))
+            if len(c["bytes"]) >= 256:     # many viewers, each their own set: the newest kept
+                c["bytes"].clear()
+            hit = c["bytes"][(keys, tester)] = (raw, gzip.compress(raw, 6))
         return hit
 
 

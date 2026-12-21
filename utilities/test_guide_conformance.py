@@ -133,7 +133,8 @@ def real_rows(movies: str) -> tuple[list[dict], float, list[dict]]:
     mgr = ChannelManager(movies)
     sched = web_player.schedule_json(mgr)
     rows, local = [], []
-    for k in sorted((k for k, c in sched["channels"].items() if not c.get("guide") and not c.get("hidden")), key=int):
+    for k in sorted((k for k, c in sched["channels"].items()          # web pages: live, not in the guides
+                     if not c.get("guide") and not c.get("hidden") and not c.get("page")), key=int):
         c = sched["channels"][k]
         rows.append({"num": str(k).zfill(2), "name": c.get("name") or "", "chan": c})
         local.append({"num": str(k).zfill(2), "name": c.get("name") or "",

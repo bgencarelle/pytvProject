@@ -159,11 +159,21 @@ to change channels.  It closes itself after 30 idle minutes too.
     interviewee – the pattern is editable);
   * a **hidden channel** per interviewee, named after the word after the
     number (`haru`).  Every video is still stored once.
-* **Hidden channels** (`movies/hidden/<name>/`) are never in channel
-  up/down and the schedule doesn't list them: the browser player opens one
-  only by its link, `/player?ch=<name>` – e.g.
-  `https://itow.example.com/player?ch=haru` (the page shows each one's
-  link; leaving it goes to the numbered channels).  Rename them in the page.  The local player doesn't show them.
+* **Hidden channels** (`movies/hidden/<name>/`) have a name and a number.
+  Nobody finds one by channel up/down, by typing its number or by
+  `?ch=<number>` – the browser player opens it only by its link,
+  `/player?ch=<name>` (e.g. `https://itow.example.com/player?ch=haru`; the
+  page shows each one's link).  **Once a viewer has opened it by its link,
+  it is theirs**: that browser remembers it, and from then on finds it at
+  its number in channel up/down, by its number and in the guides – other
+  viewers still don't.  **Any channel can be hidden and shown again**: the
+  **hidden** box beside its number moves it to `movies/hidden/<name>/`
+  (asking for the name in its link; it keeps its number) and back to
+  `chan_<number>` – its videos, looks and card go with it, on Save.  A
+  hidden channel's number is in its `channel.json` (`"number"`); one from
+  before numbers gets the next free one when the page opens (Save keeps
+  it) and until then is reachable only by its link, as before.  Rename
+  them in the page.  The local player doesn't show hidden channels.
 * **Four tabs.** **Channels** is the content: the library, which videos
   each channel plays, its number, name and groups.  **Channel looks** is
   how each channel appears – pick a channel (or a group) at the top, then
@@ -1164,7 +1174,8 @@ shows its file name).
   picture as you change them.  Bold and italic words use the font's own Bold and Italic files (see
   *Fonts* below).
 - **Hidden channels a viewer has opened** (`?ch=<name>`, remembered in
-  that browser) get a row of their own, in italics, for that viewer only.
+  that browser) get a row of their own, in italics, at their number, for
+  that viewer only.
   (The local player: see below.)
 - **How much time it shows**: *fit the videos* (the default: about five
   videos of the usual length across, so the words fit) or 5 minutes to

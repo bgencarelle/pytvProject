@@ -189,9 +189,12 @@ const effRef = () => S.sched.ref;
 const chanOf = (ch) => S.sched.channels[String(ch)];
 // channel up/down cycles through the numbered channels only; a hidden one
 // (opened by its link, /player?ch=<name>) is never in the cycle
+// up/down: every channel at a number – the public ones, and the hidden ones
+// this viewer has opened (the schedule only has those: ?hidden=); a hidden
+// one without a number (key -1, -2 …) only by its link
 const chanList = () => Object.keys(S.sched.channels)
-  .filter((k) => !S.sched.channels[k].hidden).map(Number).sort((a, b) => a - b);
-const chanLabel = (ch) => chanOf(ch)?.label || String(ch).padStart(2, '0');
+  .map(Number).filter((k) => k >= 0).sort((a, b) => a - b);
+const chanLabel = (ch) => Number(ch) < 0 ? chanOf(ch)?.label || '' : String(ch).padStart(2, '0');
 const chanName = (ch) => chanOf(ch)?.name || null;     // its own name, if it has one
 
 function nextReal(chan, idx, step) {
@@ -1488,7 +1491,7 @@ function typeDigit(d) {                 // "1", "2" → channel 12, like a TV
   clearTimeout(digitTimer);
   const go = () => {
     const n = Number(digits); digits = '';
-    if (chanOf(n) && !chanOf(n).hidden) act({ type: 'switch_channel', to: n });
+    if (chanOf(n)) act({ type: 'switch_channel', to: n });     // (a hidden one: once opened)
     else toast(`No channel ${n}`);
   };
   digitTimer = setTimeout(go, digits.length >= 3 ? 0 : 1300);
@@ -1712,23 +1715,20 @@ function seenHidden() {
   try { return JSON.parse(stGet('pytv.seenHidden') || '[]').filter((x) => typeof x === 'string'); }
   catch (_) { return []; }
 }
+// a hidden channel opened by its link is this viewer's from then on: in
+// up/down at its number, in the guides (remembered in the browser)
 function rememberHidden(label) {
   const xs = seenHidden().filter((x) => x.toLowerCase() !== label.toLowerCase());
-  stSet('pytv.seenHidden', JSON.stringify([label, ...xs].slice(0, 20)));
+  stSet('pytv.seenHidden', JSON.stringify([label, ...xs].slice(0, 100)));
 }
-async function loadGuideHidden() {
-  const seen = seenHidden();
-  if (!seen.length || !Object.values(S.sched.channels).some((c) => c.guide)) { S.guideHidden = []; return; }
-  try {
-    const r = await (await fetch('/api/guide?seen=' + encodeURIComponent(seen.join(',')), { cache: 'no-store' })).json();
-    S.guideHidden = r.hidden || [];
-  } catch (_) { /* keep what we had */ }
-}
+// (the opened hidden channels come with the schedule now: nothing to fetch)
+async function loadGuideHidden() { S.guideHidden = S.guideHidden || []; }
 function guideRows() {
-  const rows = chanList().filter((k) => !chanOf(k).guide && !chanOf(k).page)   // live pages: not scheduled
-    .map((k) => ({ chan: chanOf(k), num: chanLabel(k), name: chanName(k) || '' }));
-  for (const h of S.guideHidden || []) rows.push({ chan: h, num: '', name: h.name || h.label, hidden: true });
-  return rows;
+  const ks = Object.keys(S.sched.channels).map(Number);
+  const order = [...ks.filter((k) => k >= 0).sort((a, b) => a - b), ...ks.filter((k) => k < 0).sort((a, b) => b - a)];
+  return order.filter((k) => !chanOf(k).guide && !chanOf(k).page)   // live pages: not scheduled
+    .map((k) => ({ chan: chanOf(k), num: chanLabel(k), name: chanName(k) || chanOf(k).label || '',
+                   hidden: !!chanOf(k).hidden }));
 }
 const esc = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const hhmm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
@@ -2420,7 +2420,9 @@ async function main() {
   const qs = new URLSearchParams(location.search);
   const qch = (qs.get('ch') || '').trim();
   const named = qch && !/^\d+$/.test(qch);          // ?ch=<name>: a hidden channel
-  S.schedUrl = '/api/schedule' + (named ? '?hidden=' + encodeURIComponent(qch) : '');
+  // the hidden channels this viewer has opened, and the one this link opens
+  const asked = [...new Set([...(named ? [qch] : []), ...seenHidden()])];
+  S.schedUrl = '/api/schedule' + (asked.length ? '?hidden=' + encodeURIComponent(asked.join(',')) : '');
   // the schedule and the clock together: neither needs the other (the
   // clock: /api/time only; its tightest try is kept, so one slowed by the
   // schedule arriving meanwhile doesn't count)
@@ -2438,7 +2440,8 @@ async function main() {
   applyScreen(S.sched.screen);
   applyStart(S.sched.start_screen);
 
-  const hiddenKey = Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden);
+  const hiddenKey = named ? Object.keys(S.sched.channels).find((k) => S.sched.channels[k].hidden &&
+    String(S.sched.channels[k].label).toLowerCase() === qch.toLowerCase()) : undefined;
   // captions shown?  ?cc=1/0 in the link, else this viewer's last choice
   // ("c"), else the site default (configure.py)
   const ccq = qs.get('cc'), ccs = stGet('pytv.captions');
@@ -2446,7 +2449,7 @@ async function main() {
   S.cards = Object.values(S.sched.channels)        // preload card images
     .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
   const want = named ? Number(hiddenKey) : Number(qch || S.sched.start_channel);
-  if (named && hiddenKey) rememberHidden(S.sched.channels[hiddenKey].label);   // for the guide
+  if (named && hiddenKey) rememberHidden(S.sched.channels[hiddenKey].label);   // opened: this viewer's now
   await loadGuideHidden();
   S.ch = chanOf(want) ? want : chanList()[0];
   S.overlayUntil = wallNow() + S.sched.overlay_duration;

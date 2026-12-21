@@ -257,7 +257,54 @@ function keys() {
   const ks = Object.keys(S.plan);
   return [...ks.filter(k => !isHidden(k)).sort((a, b) => a - b), ...ks.filter(isHidden).sort((a, b) => a.localeCompare(b))];
 }
-const label = k => isHidden(k) ? '🔒 ' + hname(k) : k;
+const label = k => isHidden(k) ? `🔒 ${settingsOf(k).number ?? ''} ${hname(k)}`.replace('  ', ' ') : k;
+// the numbers in use: channels, hidden channels', the guides', web pages' (except one key's)
+function usedNumbers(except, pages = true) {
+  const s = new Set();
+  for (const k of keys()) if (k !== except) {
+    if (!isHidden(k)) s.add(Number(k));
+    else if (settingsOf(k).number != null) s.add(Number(settingsOf(k).number));
+  }
+  if (S.guide && S.guide.on) s.add(guideNumber(S.guide));
+  if (S.today && S.today.on) s.add(guideNumber(S.today));
+  if (pages) for (const p of S.pages || []) s.add(Number(p.number));
+  return s;
+}
+const freeNumber = (except) => { const u = usedNumbers(except); let n = Math.max(0, ...u) + 1; while (u.has(n)) n++; return Math.min(999, n); };
+// hide a channel (it moves to movies/hidden/<name>, keeping its number) or
+// show it again (back to its number); the folder moves when it is saved
+function toggleHidden(k) {
+  const st = settingsOf(k);
+  const from = S.moved[k] || (k in S.orig ? (isHidden(k) ? '~' + S.orig[k] : S.orig[k]) : null);
+  let nk;
+  if (isHidden(k)) {
+    let n = st.number;
+    if (n == null || usedNumbers(k).has(Number(n)) || String(n) in S.plan) n = freeNumber(k);
+    nk = String(n);
+  } else {
+    const def = ((st.name || '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '') || 'channel-' + k).slice(0, 40);
+    const name = (prompt(`Hide channel ${k}: the name in its link (…/player?ch=<name>) – letters, digits, - and _`, def) || '').trim();
+    if (!name) return;
+    if (!NAME_RE.test(name)) return void status('⚠ Names: letters, digits, - and _ (up to 40), starting with a letter or digit');
+    if (hiddenTaken(name)) return void status(`⚠ There is already a hidden channel “${name}”`);
+    st.number = Number(k);
+    nk = '~' + name;
+  }
+  moveKey(k, nk);
+  delete S.orig[nk];                       // not a rename or renumber: the folder moves
+  delete S.moved[nk];
+  if (from && from !== nk) S.moved[nk] = from;
+  else if (from === nk) S.orig[nk] = isHidden(nk) ? hname(nk) : nk;   // back where it was
+  markDirty(); render();
+  status(isHidden(nk) ? `Channel ${k} is hidden as “${hname(nk)}” (number ${st.number}) – only by its link until a viewer has opened it. Save to make it so.`
+                      : `${hname(k)} is channel ${nk} again, for everyone. Save to make it so.`);
+}
+function renumberHidden(input) {
+  const st = settingsOf(S.ch), v = input.value.trim(), n = Number(v);
+  if (!/^\d+$/.test(v) || n > 999) { status('⚠ Channel numbers go from 0 to 999'); input.value = st.number ?? ''; return; }
+  if (usedNumbers(S.ch).has(n)) { status(`⚠ Number ${n} is taken`); input.value = st.number ?? ''; return; }
+  st.number = n; markDirty(); render();
+}
 const hiddenTaken = (name, except) => keys().some(k => isHidden(k) && k !== except && hname(k).toLowerCase() === name.toLowerCase());
 function markDirty(v = true) { S.dirty = v; $('dirty').textContent = v ? 'unsaved changes' : ''; }
 
@@ -308,7 +355,7 @@ function loadState(st) {
     ...p.settings, captions: { ...p.settings.captions, font: fonted(p.settings.captions.font) },
     badge: { ...p.settings.badge, font: fonted(p.settings.badge.font) },
     title: { ...p.settings.title, font: fonted(p.settings.title.font) } } }));
-  S.plan = {}; S.orig = {};
+  S.plan = {}; S.orig = {}; S.moved = {};
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
     cards: clone(cs.cards || S.rulesDef), follow: cs.follow || '', card: cs.card && { ...cs.card, keep: true },
@@ -316,7 +363,8 @@ function loadState(st) {
     badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
     title: { ...(cs.title || TITLE_DEFAULT), font: cs.title && cs.title.font ? { folder: cs.title.font } : null },
     name: cs.name || '', transition: cs.transition ? { ...cs.transition } : null,
-    meta: JSON.parse(JSON.stringify(cs.meta || { names: {}, markers: {}, videos: {} })), shift: cs.shift || 0 };
+    meta: JSON.parse(JSON.stringify(cs.meta || { names: {}, markers: {}, videos: {} })), shift: cs.shift || 0,
+    number: cs.number ?? null };
   for (const [ch, items] of Object.entries(st.channels)) {
     S.plan[ch] = items.map(i => ({ ...i, keep: true }));
     S.orig[ch] = ch;                     // its number on disk (renumbering moves the folder)
@@ -328,6 +376,13 @@ function loadState(st) {
   }
   if (S.ch === null || !(S.ch in S.plan)) S.ch = keys()[0] ?? null;
   markDirty(false);
+  // hidden channels without a number (from before they had one): the next free ones
+  const unnumbered = keys().filter(k => isHidden(k) && settingsOf(k).number == null);
+  for (const k of unnumbered) settingsOf(k).number = freeNumber();
+  if (unnumbered.length) {
+    markDirty();
+    setTimeout(() => status(`${unnumbered.length} hidden channel(s) got a number (${unnumbered.map(k => hname(k) + ' ' + settingsOf(k).number).join(', ')}) – where viewers who open them by their link find them. Save to keep it.`), 0);
+  }
 }
 
 const st_settings = st => st.settings || {};
@@ -942,9 +997,7 @@ function renderGuide() {
 // ── web page channels (movies/pytv.json pages; web/player.js shows them) ──
 function renderPages() {
   const ch = () => { markDirty(); renderPages(); };
-  const used = new Set(keys().filter(k => !isHidden(k)).map(Number));
-  if (S.guide.on) used.add(guideNumber(S.guide));
-  if (S.today.on) used.add(guideNumber(S.today));
+  const used = usedNumbers(null, false);       // channels, hidden ones, guides (pages: checked below)
   const okUrl = (u) => /^https?:\/\/[^\s/]+/i.test(u || '');
   const rows = S.pages.map((p, i) => {
     const clash = used.has(Number(p.number)) || S.pages.some((q, j) => j < i && Number(q.number) === Number(p.number));
@@ -1498,7 +1551,9 @@ function renameHidden(input) {
   S.plan[k] = S.plan[old]; delete S.plan[old];
   if (old in S.settings) { S.settings[k] = S.settings[old]; delete S.settings[old]; }
   if (old in S.orig) { S.orig[k] = S.orig[old]; delete S.orig[old]; }
+  if (S.moved && old in S.moved) { S.moved[k] = S.moved[old]; delete S.moved[old]; }
   for (const g of S.groups || []) g.members = g.members.map(m => m === old ? k : m);
+  for (const s of Object.values(S.settings)) if (s && s.follow === old) s.follow = k;   // its followers follow it on
   S.ch = k; markDirty(); render();
 }
 // a new number for the channel shown (the number box beside "Channel");
@@ -1509,6 +1564,8 @@ function renumberOne(input) {
   if (!/^\d+$/.test(v) || n > 999) { status('⚠ Channel numbers go from 0 to 999'); input.value = old; return; }
   const k = String(n);
   if (k === old) { input.value = old; return; }
+  const hid = keys().find(h => isHidden(h) && Number(settingsOf(h).number) === n);
+  if (hid) { status(`⚠ Number ${n} is the hidden channel ${hname(hid)}'s – give it another first`); input.value = old; return; }
   const swap = k in S.plan;
   if (swap) {
     if (!confirm(`Channel ${k} is taken${settingsOf(k).name ? ` (${settingsOf(k).name})` : ''}. Swap channels ${old} and ${k}?`)) { input.value = old; return; }
@@ -1612,13 +1669,17 @@ function renderChannels() {
     return;
   }
   const items = [...S.plan[S.ch]].sort(byName);
+  const hideBox = el('label', { title: 'Hidden: only by its link (…/player?ch=<name>) – a viewer who has opened it finds it at its number from then on, in channel up/down and the guides. The local player leaves hidden channels out.' },
+    el('input', { type: 'checkbox', checked: isHidden(S.ch), onchange: e => { e.target.checked = isHidden(S.ch); toggleHidden(S.ch); } }), ' hidden ');
   const bar = isHidden(S.ch)
     ? [el('strong', { textContent: 'Hidden channel ' }),
+       el('input', { id: 'hnum', type: 'number', min: 0, max: 999, value: settingsOf(S.ch).number ?? '', style: 'width:4.5em',
+                     title: 'Its number: where a viewer who has opened it by its link finds it', onchange: e => renumberHidden(e.target) }),
        el('input', { id: 'hname', value: hname(S.ch), title: 'Rename: letters, digits, - and _', onchange: e => renameHidden(e.target) }),
-       el('span', { className: 'muted', textContent: ` link: …/player?ch=${hname(S.ch)} ` })]
+       el('span', { className: 'muted', textContent: ` link: …/player?ch=${hname(S.ch)} ` }), hideBox]
     : [el('strong', { textContent: 'Channel ' }),
        el('input', { id: 'cnum', type: 'number', min: 0, max: 999, value: S.ch, style: 'width:4.5em',
-                     title: 'Its number: type another to move it there (taken: swap the two)', onchange: e => renumberOne(e.target) })];
+                     title: 'Its number: type another to move it there (taken: swap the two)', onchange: e => renumberOne(e.target) }), hideBox];
   const st = settingsOf(S.ch);
   bar.push(el('label', { title: 'Shown as {name} in its badge and in the player\'s info (i)' }, ' name ',
     el('input', { value: st.name || '', maxLength: 40, placeholder: isHidden(S.ch) ? hname(S.ch) : 'e.g. Questions', style: 'width:10em',
@@ -2127,6 +2188,7 @@ function moveKey(old, k) {
   S.plan[k] = S.plan[old]; delete S.plan[old];
   if (old in S.settings) { S.settings[k] = S.settings[old]; delete S.settings[old]; }
   if (old in S.orig) { S.orig[k] = S.orig[old]; delete S.orig[old]; }
+  if (S.moved && old in S.moved) { S.moved[k] = S.moved[old]; delete S.moved[old]; }
   for (const g of S.groups || []) g.members = g.members.map(m => m === old ? k : m);
   for (const s of Object.values(S.settings)) if (s && s.follow === old) s.follow = k;   // its followers follow it on
   if (S.ch === old) S.ch = k;
@@ -2323,7 +2385,7 @@ $('gapply').onclick = () => {
 };
 
 function planBody() {
-  const channels = {}, hidden = {}, renames = {}, renumber = {}, settings = {};
+  const channels = {}, hidden = {}, renames = {}, renumber = {}, settings = {}, moves = [];
   const entry = e => e.keep ? { keep: e.name }
     : e.rename ? { root: e.src.root, rel: e.src.rel, name: e.name } : { root: e.src.root, rel: e.src.rel };
   for (const k of keys()) {
@@ -2331,6 +2393,8 @@ function planBody() {
     settings[k] = st.follow ? { follow: st.follow, shift: st.shift || 0, name: (st.name || '').trim() } : { cards: st.cards, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
                     captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
                     badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition, meta: st.meta, shift: st.shift || 0 };
+    if (isHidden(k)) settings[k].number = st.number ?? null;   // where viewers who opened it find it
+    if (S.moved[k]) moves.push({ from: S.moved[k], to: k });    // hidden ⇄ not
     if (isHidden(k)) {
       hidden[hname(k)] = S.plan[k].map(entry);
       if (S.orig[k] && S.orig[k] !== hname(k)) renames[S.orig[k]] = hname(k);
@@ -2339,7 +2403,7 @@ function planBody() {
       if (S.orig[k] && S.orig[k] !== k) renumber[S.orig[k]] = Number(k);
     }
   }
-  return { channels, hidden, renames, renumber, settings, site: { captions_default: $('ccdefault').checked,
+  return { channels, hidden, renames, renumber, moves, settings, site: { captions_default: $('ccdefault').checked,
                                                   card_templates: S.cardTpls.filter(t => !t.builtin || t.changed).map(({ builtin, changed, ...t }) => t),
                                                   transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, pages: S.pages, start: S.start, meta_presets: S.metaPresets,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
