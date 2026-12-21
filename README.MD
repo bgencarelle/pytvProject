@@ -368,7 +368,14 @@ to change channels.  It closes itself after 30 idle minutes too.
     look the same way: after changing it, run
     `python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;
     `--look config` for config.py's settings only).  Per-channel looks are
-    the browser's only.
+    the browser's only.  It also writes `movies/static_video.json`: how
+    the loop was made (size, frame rate, standard, the look).  The local
+    player compares that with the site's look when it starts and prints
+    one `Note:` line if the look has changed since, the sidecar is
+    missing, or the video was replaced – it never re-renders or touches
+    the video itself.  Only what is drawn counts: the burst length, the
+    type and the fades don't need a new loop; a try-out with `--gain` or
+    `--standard` doesn't warn while the site's look is unchanged.
     **TV standard**: *PAL* (288 lines, 25 fps, 50 Hz hum, nearly grey snow)
     or *NTSC* (240 lines, 29.97 fps, 60 Hz hum, rainbow speckles), each one
     field of the real picture so it stays cheap; picking one also sets its

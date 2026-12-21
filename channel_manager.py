@@ -505,6 +505,48 @@ def normalize_transition(t) -> dict:
     return out
 
 
+# ── the local player's static video, and the look it was made with ─────────
+# The keys of a change-over look that utilities/make_static.py renders into
+# static_video.mp4 (the rest – type, sec, the fades – only time it).
+STATIC_LOOK_KEYS = ("block", "blur", "scanlines", "jitter", "tear", "tear_shift", "flicker",
+                    "gain", "persist", "vignette", "tint", "standard", "chroma",
+                    "hum", "hiss", "tone")
+
+
+def static_look_hash(look: dict) -> str:
+    """A short hash of what of *look* (normalize_transition) is drawn into
+    the static video."""
+    import hashlib
+    look = normalize_transition(look)
+    key = json.dumps({k: look.get(k) for k in STATIC_LOOK_KEYS}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
+def static_video_problem(video: str, look: dict) -> str | None:
+    """Why *video* (static_video.mp4) may not show *look* (the site's
+    change-over now), from the sidecar make_static.py writes beside it
+    (static_video.json) – or None.  Only says so; changes nothing."""
+    side = os.path.splitext(video)[0] + ".json"
+    name = os.path.basename(video)
+    if not os.path.isfile(video):
+        return None                                   # no static video: nothing to compare
+    try:
+        with open(side, encoding="utf-8") as f:
+            s = json.load(f)
+        if not isinstance(s, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        return (f"{name} has no {os.path.basename(side)} – it may not show the site's channel-change "
+                "look; python3 utilities/make_static.py renders it (and the sidecar)")
+    if s.get("video_bytes") != os.path.getsize(video):
+        return f"{name} was replaced since {os.path.basename(side)} was written – run utilities/make_static.py"
+    if s.get("source_hash") != static_look_hash(look):
+        how = "config.py's look (--look config)" if s.get("look_source") == "config" else "an older site look"
+        return (f"{name} was made with {how}, not the site's channel-change look now – "
+                "python3 utilities/make_static.py renders it again")
+    return None
+
+
 GLOBAL_SETTINGS = "pytv.json"           # movies/pytv.json: site-wide settings
 CHANGED_STAMP = ".pytv-changed"        # touched by configure.py after saving
 LOADED_STAMP  = ".pytv-loaded"         # web_player.py: "I have that Save" (for configure.py)

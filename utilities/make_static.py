@@ -305,6 +305,10 @@ def main() -> None:
     # config.py's gain is scaled in TRANSITION_DEFAULT (it was tuned on the
     # old uint8-wrapped blur, mean ~85 instead of ~127.5)
     look = site_look(movies) if args.look == "site" else normalize_transition(TRANSITION_DEFAULT)
+    from channel_manager import static_look_hash
+    source_hash = static_look_hash(look)       # what was read, before --gain / --standard
+    overrides = {k: v for k, v in (("gain", args.gain), ("standard", args.standard), ("width", args.width
+                 if args.width != SD_WIDTH else None), ("height", args.height), ("fps", args.fps)) if v is not None}
     if args.gain is not None:
         look["gain"] = args.gain
     if args.standard is not None:
@@ -357,7 +361,35 @@ def main() -> None:
         rc = proc.wait()
     if rc != 0:
         sys.exit(f"ffmpeg failed (exit {rc})")
-    print("Saved", out)
+    side = write_sidecar(out, look, args, width, height, fps, duration, source_hash, overrides)
+    print("Saved", out, "and", side)
+
+
+def write_sidecar(out: str, look: dict, args, width: int, height: int, fps: str, duration: float,
+                  source_hash: str, overrides: dict) -> str:
+    """static_video.json beside the video: how it was made, so the local
+    player can say when the site's look has changed since (app.py)."""
+    import time
+    from channel_manager import STATIC_LOOK_KEYS, static_look_hash
+    side = os.path.splitext(out)[0] + ".json"
+    data = {
+        "made": time.strftime("%Y-%m-%d %H:%M:%S %z"),
+        "video": os.path.basename(out),
+        "video_bytes": os.path.getsize(out),
+        "standard": look.get("standard") or "none",
+        "width": width, "height": height, "fps": fps, "duration": round(duration, 3),
+        "codec": args.codec, "crf": args.crf, "preset": args.preset, "seed": args.seed,
+        "look_source": args.look,              # "site" (movies/pytv.json) or "config"
+        "source_hash": source_hash,            # the look read – the player compares this
+        "look_hash": static_look_hash(look),   # the look drawn (with the overrides)
+        "overrides": overrides,                # --gain, --standard … given
+        "look": {k: look.get(k) for k in STATIC_LOOK_KEYS},
+    }
+    tmp = side + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, side)
+    return side
 
 
 if __name__ == "__main__":

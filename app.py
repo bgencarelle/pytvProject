@@ -16,7 +16,7 @@ from gi.repository import Gst
 
 import config
 from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOADED_STAMP,
-                             TITLE_POS, code_changed, code_files)
+                             TITLE_POS, code_changed, code_files, static_video_problem)
 from ordering         import local_file
 from display          import Display, FrameClock, get_font, text_image
 from overlays         import badge_always, draw_badge, draw_overlay, draw_title, title_showing
@@ -185,6 +185,9 @@ class TVEmulator:
         # static resources ------------------------------------------------
         self.static_fp  = os.path.join(self.ch_mgr.root_dir, "static_video.mp4")
         self.static_len = _probe_len(self.static_fp)
+        why = static_video_problem(self.static_fp, self.ch_mgr.transition)
+        if why:                                     # says so once; the video is left as it is
+            print(f"Note: {why}", flush=True)
         self.min_static = getattr(config, "STATIC_BURST_SEC", 1.0)
 
         # transition / overlay -------------------------------------------
