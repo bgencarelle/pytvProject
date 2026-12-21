@@ -495,13 +495,20 @@ on, only does that.
 ### Web page channels
 
 A channel can be a web page – a live stream, an art piece, another site of
-yours – shown by the browser player.  Add them on the setup page (**Web
-page channels**: a number, a name, an address), kept in
+yours – shown by the browser player.  Add them on the setup page's
+**Channels** tab (**+ web page**: a number, a name, an address – a bare
+domain like `gencarelle.fun` gets `https://` in front), kept in
 `movies/pytv.json`:
 
 ```json
-"pages": [{"number": 30, "name": "Video Interleaving", "url": "https://gencarelle.fun/"}]
+"pages": [{"number": 30, "name": "Video Interleaving", "url": "https://gencarelle.fun"},
+          {"number": 31, "name": "ASCII", "url": "https://gencarelle.fun/ascii", "hidden": true, "link": "ascii"}]
 ```
+
+A page can be **hidden** (its box on the Channels tab), as a hidden
+channel is: reachable only by its link, `/player?ch=<link name>`, until a
+viewer has opened it, then at its number for that viewer – up/down, number
+entry, the guides.  Its link name can't be one a hidden channel has.
 
 Tuning to one plays the static while the page loads behind it (in an
 iframe); the static ends when it has loaded, as for a video.  It is

@@ -53,6 +53,20 @@ def main() -> int:
     check("no name → the host", got[1]["name"] == "example.org")
     check("20 at most", len(normalize_pages([{"number": i, "url": "https://a.example/"} for i in range(1, 40)])) == 20)
     check("not a list → none", normalize_pages({"number": 1}) == [] and normalize_pages(None) == [])
+    bare = normalize_pages([{"number": 1, "url": "gencarelle.fun"}, {"number": 2, "url": " gencarelle.fun/ascii "},
+                            {"number": 3, "url": "localhost:8080/x"}, {"number": 4, "url": "http://plain.example/"},
+                            {"number": 5, "url": "mailto:a@b.c"}])
+    check("a bare domain gets https://", [p["url"] for p in bare] == [
+        "https://gencarelle.fun", "https://gencarelle.fun/ascii", "https://localhost:8080/x", "http://plain.example/"],
+        str([p["url"] for p in bare]))
+    hid = normalize_pages([{"number": 1, "name": "Video Interleaving", "url": "a.example", "hidden": True},
+                           {"number": 2, "url": "b.example", "hidden": True, "link": "vi"},
+                           {"number": 3, "url": "c.example", "hidden": True, "link": "VI"},
+                           {"number": 4, "url": "d.example", "hidden": True, "link": "bad name!"},
+                           {"number": 5, "url": "e.example", "hidden": False, "link": "x"}])
+    check("hidden pages: a link name (from the name, kept, made unique, fixed)",
+          [p.get("link") for p in hid] == ["Video-Interleaving", "vi", "VI-2", "d-example", None]
+          and [bool(p.get("hidden")) for p in hid] == [True, True, True, True, False], str(hid))
 
     t = tempfile.mkdtemp()
     try:
@@ -87,6 +101,33 @@ def main() -> int:
         check("… no timeline id (not on the schedule)", "tl" not in p)
         check("the clashing pages aren't sent", s["channels"]["1"].get("page") is None
               and s["channels"]["5"].get("guide") is True)
+
+        print("hidden web pages")
+        with open(os.path.join(movies, "pytv.json"), "w") as f:
+            json.dump({"pages": [{"number": 7, "name": "VI", "url": "gencarelle.fun"},
+                                 {"number": 8, "name": "Secret page", "url": "gencarelle.fun/ascii", "hidden": True,
+                                  "link": "ascii"},
+                                 {"number": 1, "url": "x.example", "hidden": True, "link": "onchannel"}]}, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cm = ChannelManager(movies)
+        get = lambda h: json.loads(web_player.schedule_bytes(cm, h, False)[0])["channels"]
+        none = get("")
+        check("not opened: only the public page", "7" in none and "8" not in none
+              and not any(c.get("page", {}).get("url", "").endswith("ascii") for c in none.values()), str(list(none)))
+        check("… https:// filled in", none["7"]["page"]["url"] == "https://gencarelle.fun")
+        got = get("ASCII,onchannel")
+        p8 = got.get("8") or {}
+        check("opened by its link: at its number, hidden, a page", p8.get("hidden") is True and p8.get("label") == "ascii"
+              and p8.get("number") == 8 and p8.get("page", {}).get("url") == "https://gencarelle.fun/ascii", json.dumps(p8)[:200])
+        check("… one whose number a channel has: by its link only (-1)", got.get("-1", {}).get("label") == "onchannel"
+              and got["-1"].get("page"))
+        check("the local player: no pages", cm.all_numbers() == [1])
+        v1 = web_player.site_version(cm)
+        with open(os.path.join(movies, "pytv.json"), "w") as f:
+            json.dump({"pages": [{"number": 8, "url": "gencarelle.fun/ascii", "hidden": True, "link": "other"}]}, f)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cm2 = ChannelManager(movies)
+        check("a hidden page changed: a new version (open players notice)", web_player.site_version(cm2) != v1)
 
         print("the setup page's Save")
         import configure

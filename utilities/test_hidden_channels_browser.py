@@ -74,7 +74,10 @@ def main() -> int:
     chan(m, "hidden/legacy")
     shutil.copy(os.path.join(ROOT, "test_movies", "static_video.mp4"), m)
     with open(os.path.join(m, "pytv.json"), "w") as f:
-        json.dump({"guide": {"on": True, "number": 9}}, f)
+        json.dump({"guide": {"on": True, "number": 9},
+                   # a hidden web page (any page that loads: the player's own stylesheet)
+                   "pages": [{"number": 6, "name": "Hidden page", "url": "http://127.0.0.1:8098/web/player.css",
+                              "hidden": True, "link": "peek"}]}, f)
     from playlist_builder import build_all_playlists
     with contextlib.redirect_stdout(io.StringIO()):
         build_all_playlists(m)
@@ -138,6 +141,19 @@ def main() -> int:
             check("its link plays it", until(page, "S.started && S.phase === 'normal' && chanOf(S.ch)?.label === 'legacy'", 12))
             check("… not in up/down", -1 not in page.evaluate("chanList()") and 5 in page.evaluate("chanList()"))
 
+            print("a hidden web page")
+            page.goto(base + "/player?ch=1")
+            check("not opened: not at 6", tuned(page, 1) and 6 not in page.evaluate("chanList()"))
+            page.goto(base + "/player?ch=peek")
+            check("?ch=peek: the page, at 6", until(page, "S.started && S.phase === 'normal' && S.ch === 6 && "
+                                                    "document.getElementById('page').classList.contains('on')", 15))
+            page.goto(base + "/player?ch=1")
+            check("from then on: 6 in up/down", tuned(page, 1) and page.evaluate("chanList()") == [1, 2, 5, 6, 9],
+                  str(page.evaluate("chanList()")))
+            page.keyboard.type("6")
+            check("… and by its number", until(page, "S.phase === 'normal' && S.ch === 6", 8))
+            check("… and in the guide", ["06", True] in page.evaluate("guideRows().map(r => [r.num, r.hidden])"))
+
             print("another browser")
             other = b.new_context(viewport={"width": 640, "height": 480}).new_page()
             other.goto(base + "/player?ch=1")
@@ -191,6 +207,31 @@ def main() -> int:
             check("… chan_02 again", os.path.isdir(os.path.join(m, "chan_02")) and not os.path.exists(hd))
             other.goto(base + "/player?ch=1")
             check("… everyone's again", tuned(other, 1) and 2 in other.evaluate("chanList()"))
+            print("the setup page: web page channels on the Channels tab")
+            cp.evaluate("showTab('ch')")
+            cp.wait_for_timeout(300)
+            check("the hidden page is listed there, hidden, with its link",
+                  cp.evaluate("[...document.querySelectorAll('#pageset input')].some(i => i.value === 'peek')"))
+            cp.evaluate("document.getElementById('addpage').click()")
+            cp.wait_for_timeout(200)
+            box = cp.query_selector_all("#pageset input[placeholder='gencarelle.fun']")[-1]
+            box.fill("gencarelle.fun/ascii")
+            box.dispatch_event("change")
+            cp.wait_for_timeout(200)
+            check("a bare domain gets https://", cp.evaluate("S.pages[S.pages.length - 1].url") == "https://gencarelle.fun/ascii",
+                  cp.evaluate("S.pages[S.pages.length - 1].url"))
+            check("… a free number", cp.evaluate("S.pages[S.pages.length - 1].number") not in (1, 2, 5, 6, 9))
+            cp.evaluate("[...document.querySelectorAll('#pageset input[type=checkbox]')].pop().click()")
+            cp.wait_for_timeout(200)
+            check("hidden: a link name made for it", cp.evaluate("S.pages[S.pages.length - 1].link") == "gencarelle-fun",
+                  str(cp.evaluate("S.pages[S.pages.length - 1]")))
+            check("Save", save())
+            pages = json.load(open(os.path.join(m, "pytv.json"))).get("pages", [])
+            check("saved: hidden, its link, https://", any(p.get("url") == "https://gencarelle.fun/ascii" and p.get("hidden")
+                                                       and p.get("link") == "gencarelle-fun" for p in pages), str(pages))
+            cp.evaluate("showTab('look')")
+            check("not on the site tab any more", cp.evaluate("document.querySelectorAll('#pageset').length") == 1
+                  and not cp.evaluate("document.getElementById('pageset').offsetParent"))
             check("no script errors (setup page too)", not errors, "; ".join(errors[:3]))
             b.close()
     finally:

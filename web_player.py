@@ -85,24 +85,35 @@ HIDDEN_KEY = "-1"     # schedule key of a hidden channel without a number (never
 HIDDEN_ASK_MAX = 100  # hidden channels one viewer may have opened
 
 
-def hidden_keys(ch_mgr: ChannelManager, asked: str) -> list[tuple[str, str]]:
-    """[(schedule key, name)] of the hidden channels *asked* names (a,b,c –
-    the ones this viewer has opened: only by its link, the first time): a
-    numbered one at its number, one without at -1, -2 …"""
+def hidden_keys(ch_mgr: ChannelManager, asked: str) -> list[tuple[str, str, str]]:
+    """[(schedule key, name, "chan" | "page")] of the hidden channels and
+    hidden web pages *asked* names (a,b,c – the ones this viewer has
+    opened: only by its link, the first time): a numbered one at its
+    number, one without (or whose number is taken) at -1, -2 …"""
     nums = {name: n for n, name in ch_mgr.hidden_numbers().items()}
+    slots = {id(p): n for n, p in ch_mgr.page_slots().items()}
     out, seen, neg = [], set(), 0
     for want in [x.strip() for x in str(asked or "").split(",") if x.strip()][:HIDDEN_ASK_MAX]:
         found = ch_mgr.find_hidden(want)
-        if not found or found[0] in seen:
-            continue
-        name = found[0]
-        seen.add(name)
-        if name in nums:
-            out.append((str(nums[name]), name))
+        if found:
+            name, kind, n = found[0], "chan", nums.get(found[0])
         else:
+            page = ch_mgr.find_hidden_page(want)
+            if not page:
+                continue
+            name, kind, n = page["link"], "page", slots.get(id(page))
+        if name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        if n is None:
             neg -= 1
-            out.append((str(neg), name))
+            n = neg
+        out.append((str(n), name, kind))
     return out
+
+
+def _hidden_page_json(ch_mgr: ChannelManager, link: str) -> dict:
+    return _page_json(ch_mgr, ch_mgr.find_hidden_page(link))
 
 
 def _hidden_json(chan_json: dict, name: str, key: str) -> dict:
@@ -433,8 +444,9 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
         chans[str(tn)] = _guide_json(ch_mgr, ch_mgr.today)
     for n, page in ch_mgr.page_numbers().items():         # web pages, live
         chans[str(n)] = _page_json(ch_mgr, page)
-    for key, name in hidden_keys(ch_mgr, hidden):
-        chans[key] = _hidden_json(_chan_json(ch_mgr.hidden[name], f"/media/~{name}", memo), name, key)
+    for key, name, kind in hidden_keys(ch_mgr, hidden):
+        chans[key] = _hidden_json(_hidden_page_json(ch_mgr, name) if kind == "page" else
+                                  _chan_json(ch_mgr.hidden[name], f"/media/~{name}", memo), name, key)
     return {
         "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
         "reference_tz": getattr(config, "REFERENCE_TZ", None),
@@ -511,7 +523,7 @@ def _sched_cache(ch_mgr: ChannelManager) -> dict:
         memo: dict = {}
         base = schedule_json(ch_mgr, memo=memo)
         hidden = {k: _chan_json(c, f"/media/~{k}", memo) for k, c in sorted(ch_mgr.hidden.items())}
-        v = hashlib.sha1(json.dumps({**base, "hidden": hidden,           # their numbers too: a Save
+        v = hashlib.sha1(json.dumps({**base, "hidden": hidden, "pages": ch_mgr.pages,   # their numbers too: a Save
                                      "hidden_numbers": {str(k): n for k, n in ch_mgr.hidden_numbers().items()}},
                                     sort_keys=True,
                                     default=str).encode()).hexdigest()[:12]
@@ -530,13 +542,14 @@ def schedule_bytes(ch_mgr: ChannelManager, hidden: str, tester: bool) -> tuple[b
         code = code_version()
         if c["code"] != code:
             c["code"], c["bytes"] = code, {}
-        keys = tuple((k, n) for k, n in hidden_keys(ch_mgr, hidden) if n in c["hidden"])
+        keys = tuple(x for x in hidden_keys(ch_mgr, hidden) if x[2] == "page" or x[1] in c["hidden"])
         hit = c["bytes"].get((keys, tester))
         if hit is None:
             d = dict(c["base"])
             if keys:
                 d["channels"] = {**d["channels"],
-                                 **{k: _hidden_json(c["hidden"][n], n, k) for k, n in keys}}
+                                 **{k: _hidden_json(_hidden_page_json(ch_mgr, n) if kind == "page"
+                                                    else c["hidden"][n], n, k) for k, n, kind in keys}}
             if tester:
                 d["tester"] = True        # the player's q key: picture versions
             d["version"] = {"type": "settings", "v": c["v"], "code": code}   # to notice a Save

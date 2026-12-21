@@ -563,15 +563,36 @@ def normalize_number(v) -> int | None:
 PAGES_MAX = 20
 
 
+_URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+_OTHER_SCHEME = re.compile(r"^[a-z][a-z0-9+-]*:(?!\d)", re.IGNORECASE)   # javascript:, mailto: …
+
+
+def page_url(url) -> str:
+    """An address as typed: a bare domain ("gencarelle.fun/ascii",
+    "localhost:8080") gets https:// in front; anything else as it is."""
+    url = str(url or "").strip()[:2000]
+    if url and not _URL_SCHEME.match(url) and not _OTHER_SCHEME.match(url):
+        url = "https://" + url.lstrip("/")
+    return url
+
+
+def page_link(name: str, host: str) -> str:
+    """A hidden page's link name, made from its name (or host)."""
+    s = re.sub(r"[^A-Za-z0-9_-]+", "-", name or "").strip("-_") or re.sub(r"[^A-Za-z0-9_-]+", "-", host).strip("-_")
+    return (s or "page")[:40]
+
+
 def normalize_pages(v) -> list[dict]:
     """The site's page channels, each {"number": 1–999, "name", "url":
-    http(s) only}; broken ones and repeated numbers left out."""
+    http(s) only (a bare domain: https://), "hidden": only by its link,
+    "link": the name in it (?ch=<link>)}; broken ones and repeated
+    numbers left out, a repeated link made unique."""
     import urllib.parse
-    out, seen = [], set()
+    out, seen, links = [], set(), set()
     for p in (v if isinstance(v, list) else [])[:PAGES_MAX]:
         if not isinstance(p, dict):
             continue
-        url = str(p.get("url") or "").strip()[:2000]
+        url = page_url(p.get("url"))
         try:
             u = urllib.parse.urlsplit(url)
             n = int(p.get("number"))
@@ -580,7 +601,18 @@ def normalize_pages(v) -> list[dict]:
         if u.scheme not in ("http", "https") or not u.hostname or not 1 <= n <= 999 or n in seen:
             continue
         seen.add(n)
-        out.append({"number": n, "name": (str(p.get("name") or "").strip() or u.hostname)[:40], "url": url})
+        name = (str(p.get("name") or "").strip() or u.hostname)[:40]
+        page = {"number": n, "name": name, "url": url}
+        if p.get("hidden"):
+            link = str(p.get("link") or "").strip()
+            link = link if HIDDEN_RE.match(link) else page_link(name, u.hostname)
+            base, i = link, 2
+            while link.lower() in links:
+                link = f"{base[:36]}-{i}"
+                i += 1
+            links.add(link.lower())
+            page.update(hidden=True, link=link)
+        out.append(page)
     return out
 
 
@@ -1022,11 +1054,23 @@ class ChannelManager:
                 out[chan.number] = name
         return out
 
-    def page_numbers(self) -> dict:
-        """{number: page} – the web page channels (browser player only), at
-        numbers no channel, guide or hidden channel has."""
+    def page_slots(self) -> dict:
+        """{number: page} – every web page channel (browser player only),
+        hidden ones too, at numbers no channel, guide or hidden channel has."""
         taken = set(self.channels) | set(self.guide_numbers()) | set(self.hidden_numbers())
         return {p["number"]: p for p in self.pages if p["number"] not in taken}
+
+    def page_numbers(self) -> dict:
+        """{number: page} – the public web page channels."""
+        return {n: p for n, p in self.page_slots().items() if not p.get("hidden")}
+
+    def find_hidden_page(self, name: str) -> dict | None:
+        """A hidden web page channel by its link name, ignoring case (a
+        hidden channel of that name comes first: find_hidden)."""
+        for p in self.pages:
+            if p.get("hidden") and p["link"].lower() == name.lower():
+                return p
+        return None
 
     def all_numbers(self) -> list:
         """Every channel number to tune to: the channels and the guides."""
