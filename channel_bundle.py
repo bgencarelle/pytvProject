@@ -891,6 +891,74 @@ def _incoming(root: str, folder: str | None, vids: dict, lib_to: str) -> dict:
     return t
 
 
+# ── two playlists, compared ───────────────────────────────────────────────
+def _playlist_of(path: str):
+    """(the Channel, where it was read) from a playlist.json or a channel
+    folder (then its channel.json's shift counts too)."""
+    from channel_manager import TICK_HZ, _channel_of, normalize_shift
+    folder = os.path.isdir(path)
+    fp = os.path.join(path, PLAYLIST) if folder else path
+    data = _read_json(fp)
+    chan = _channel_of(os.path.dirname(fp), data) if isinstance(data, dict) else None
+    if chan is None or len(chan.durations_us) != len(chan.files):
+        raise ValueError(f"{fp}: not a playlist")
+    if folder:
+        chan.shift_us = normalize_shift((_read_json(os.path.join(path, SETTINGS)) or {}).get("shift")) * TICK_HZ
+    return chan, fp
+
+
+def compare_playlists(a: str, b: str) -> dict:
+    """Do two playlists (playlist.json files, or channel folders: their
+    shift too) give the same timeline?  {"same", "tl": [a, b], "diff":
+    the first difference – {"index", "field", "a", "b"} – or None}.  The
+    fields are what the timeline id is made of: each entry's name (NFC,
+    as timeline_id), length and card, then the total and the shift."""
+    import unicodedata
+    ca, fa = _playlist_of(a)
+    cb_, fb = _playlist_of(b)
+
+    def name(chan, i):
+        f = chan.files[i]
+        return f if f == PAUSE_SENTINEL else unicodedata.normalize("NFC", os.path.basename(f))
+
+    def card(chan, i):
+        return (chan.cards[i] if i < len(chan.cards) else "") or ""
+    diff = None
+    for i in range(max(len(ca.files), len(cb_.files))):
+        if i >= len(ca.files) or i >= len(cb_.files):
+            diff = {"index": i, "field": "files",
+                    "a": name(ca, i) if i < len(ca.files) else "(no entry: the end)",
+                    "b": name(cb_, i) if i < len(cb_.files) else "(no entry: the end)"}
+            break
+        for field, va, vb in (("files", name(ca, i), name(cb_, i)),
+                              ("durations_us", ca.durations_us[i], cb_.durations_us[i]),
+                              ("cards", card(ca, i), card(cb_, i))):
+            if va != vb:
+                diff = {"index": i, "field": field, "a": va, "b": vb}
+                break
+        if diff:
+            break
+    if not diff:
+        for field in ("total_us", "shift_us"):
+            if getattr(ca, field) != getattr(cb_, field):
+                diff = {"index": None, "field": field, "a": getattr(ca, field), "b": getattr(cb_, field)}
+                break
+    return {"a": fa, "b": fb, "tl": [timeline_id(ca), timeline_id(cb_)], "same": diff is None, "diff": diff,
+            "entries": [len(ca.files), len(cb_.files)]}
+
+
+def compare_report(r: dict) -> str:
+    lines = [f"A {r['a']}  ({r['entries'][0]} entries, timeline {r['tl'][0]})",
+             f"B {r['b']}  ({r['entries'][1]} entries, timeline {r['tl'][1]})"]
+    d = r["diff"]
+    if d is None:
+        lines.append("the same timeline")
+    else:
+        where = f"entry {d['index']}" if d["index"] is not None else "the channel"
+        lines += [f"first difference: {where}, {d['field']}", f"  A: {d['a']}", f"  B: {d['b']}"]
+    return "\n".join(lines)
+
+
 # ── what plays differently here ───────────────────────────────────────────
 def plays(root: str, data: bytes, quality: str | None = None) -> list[dict]:
     """Per channel of the export: what each video plays here (this

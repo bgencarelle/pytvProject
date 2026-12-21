@@ -884,6 +884,7 @@ python3 utilities/channels_sync.py export channels.zip                    # on t
 python3 utilities/channels_sync.py import channels.zip --library /media/videos          # a look
 python3 utilities/channels_sync.py import channels.zip --library /media/videos --apply
 python3 utilities/channels_sync.py ids          # each channel's timeline id, to compare
+python3 utilities/channels_sync.py compare A B  # two playlist.json (or channel folders): the first difference
 ```
 
 **With the videos** – some channels, some sizes (a Pi that has none of the

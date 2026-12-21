@@ -17,6 +17,7 @@ offline (the export goes over on a USB disk, scp, rsync …).
     python3 utilities/channels_sync.py missing /media/a /media/b --quality source --json
     python3 utilities/channels_sync.py sizes [--channels …]   # what each --videos choice weighs
     python3 utilities/channels_sync.py ids [--movies movies]  # timeline ids, to compare by eye
+    python3 utilities/channels_sync.py compare A B   # two playlist.json (or channel folders): the first difference
 
 --channels: all (the default), some or one: numbers (1 or 01), folder
 names (chan_01, hidden/EMC) or a hidden channel's name (EMC).
@@ -80,7 +81,7 @@ import channel_bundle as cb  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["export", "import", "diff", "sizes", "ids", "missing"])
+    ap.add_argument("what", choices=["export", "import", "diff", "sizes", "ids", "missing", "compare"])
     ap.add_argument("paths", nargs="*", help="the export (a .zip, or a folder); missing: the folders to search")
     ap.add_argument("--movies", default=os.path.join(ROOT, getattr(config, "MOVIES_PATH", "movies")))
     ap.add_argument("--channels", action="append", help="only these channels (1,2,hidden/EMC; repeatable)")
@@ -92,7 +93,7 @@ def main() -> int:
     ap.add_argument("--quality", help="import: only what this quality plays; missing: what it needs "
                                       "(480, source …; missing's default: LOCAL_QUALITY)")
     ap.add_argument("--bundle", help="missing: the channels of this export (a .zip or folder), not --movies")
-    ap.add_argument("--json", action="store_true", help="missing: the result as JSON")
+    ap.add_argument("--json", action="store_true", help="missing, compare: the result as JSON")
     ap.add_argument("--apply", action="store_true", help="import for real (else: show what it would do)")
     ap.add_argument("--no-site", action="store_true", help="keep this machine's site settings")
     ap.add_argument("--remove-others", action="store_true", help="empty channels the export doesn't have")
@@ -100,6 +101,8 @@ def main() -> int:
     movies = os.path.abspath(a.movies)
     if a.what == "missing":
         return missing(a, movies)
+    if a.what == "compare":
+        return compare(a)
     if not os.path.isdir(movies):
         sys.exit(f"no movies folder at {movies}")
     if len(a.paths) > 1:
@@ -167,6 +170,21 @@ def main() -> int:
         print("\n(a dry run – nothing changed; --apply to import)")
         return 0
     return 0 if all(c.get("same") for c in plan["channels"]) else 1
+
+
+def compare(a) -> int:
+    """The compare command: 0 the same timeline, 1 different, 2 bad input."""
+    import json
+    if len(a.paths) != 2:
+        print("⚠ give two playlists (playlist.json files or channel folders)", file=sys.stderr)
+        return 2
+    try:
+        r = cb.compare_playlists(*a.paths)
+    except (ValueError, OSError) as e:
+        print(f"⚠ {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(r, indent=1) if a.json else cb.compare_report(r))
+    return 0 if r["same"] else 1
 
 
 def missing(a, movies: str) -> int:
