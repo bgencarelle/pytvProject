@@ -36,6 +36,10 @@ video.on { visibility: visible; }
 #page { position: absolute; inset: 0; background: #000; visibility: hidden; }
 #page.on { visibility: visible; }
 #page iframe { width: 100%; height: 100%; border: 0; display: block; background: #000; pointer-events: none; }
+/* the glass over it: every tap, click, scroll and long press lands here
+   (and goes to the player), none reaches the page; nothing to select */
+#page .glass { position: absolute; inset: 0; background: transparent; touch-action: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 
 /* the guide channel (player.js drawGuide): a programme guide, as on cable –
    title, a box about one programme, a bar of times, a grid of channels.

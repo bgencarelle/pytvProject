@@ -505,9 +505,14 @@ page channels**: a number, a name, an address), kept in
 
 Tuning to one plays the static while the page loads behind it (in an
 iframe); the static ends when it has loaded, as for a video.  It is
-watch-only: the page takes no clicks or focus, so keys, taps and remotes
-keep changing channel; it is sandboxed (it can't open windows or move the
-player) and silent (it isn't allowed to play sound).  Leaving the channel
+**behind glass**: a clear pane over it takes every click, tap, scroll and
+long press, and focus never stays in it, so the page gets none of the
+viewer's input and keys, taps and remotes keep changing channel; it is
+sandboxed (it can't open windows, send forms, go full screen or move the
+player) and has no permissions (sound, camera, microphone, location …), so
+it is silent – except in a browser started with
+`--autoplay-policy=no-user-gesture-required` (as `runKiosk.sh` does),
+which lets any page play sound.  Leaving the channel
 removes the page, so its connections close – a stream's viewer slot is
 freed.  It is **live**: not on the schedule – the Guide and Today list
 it as one entry that is always on, its words its address
@@ -518,7 +523,8 @@ can allow it).  A page at a channel's or a guide's number is left out.
 **The local player doesn't show page channels** (it is offline, without a
 browser): they aren't in its lineup.
 `python3 utilities/test_page_channel_browser.py [--url …]` plays one in
-headless Chromium.
+headless Chromium; `utilities/test_page_channel_glass.py` checks the glass
+against a page that tries to take input, focus, sound and windows.
 
 ### Remotes: TV remotes, HDMI-CEC, IR on a Raspberry Pi
 

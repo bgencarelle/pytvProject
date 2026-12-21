@@ -709,9 +709,11 @@ function frozenCheck(v, t) {
 // The page loads in an iframe hidden behind the static burst; the burst
 // ends once it has loaded (or after STATIC_MAX, as for a video).  One page
 // at a time: leaving the channel removes it (its connections close – a
-// stream's viewer slot is freed).  Sandboxed (its scripts run, it can't
-// open windows or move this page), no autoplay (silent), and it takes no
-// pointer events and no focus, so keys and taps stay the player's.
+// stream's viewer slot is freed).  Behind glass: sandboxed (its scripts
+// run; it can't open windows, send forms, move this page or go full
+// screen), no permissions (sound, camera, microphone, location …), a pane
+// over it that takes every tap, click and scroll, and focus never left in
+// it (its own scripts can't take the keys) – keys and taps stay the player's.
 const pageEl = $('page');
 const PAGE_SETTLE = 0.4;      // s after "load": its first picture is drawn
 let pageFrame = null, pageUrl = null, pageLoadedAt = 0;
@@ -720,15 +722,33 @@ function pageLoad(chan) {
   pageDrop();
   const f = document.createElement('iframe');
   f.setAttribute('sandbox', 'allow-scripts allow-same-origin');
+  f.setAttribute('allow', "autoplay 'none'; fullscreen 'none'; camera 'none'; microphone 'none'; " +
+    "geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'; display-capture 'none'; " +
+    "payment 'none'; usb 'none'; serial 'none'; bluetooth 'none'; midi 'none'");
   f.referrerPolicy = 'no-referrer';
   f.tabIndex = -1;
+  f.setAttribute('aria-hidden', 'true');
+  f.inert = true;                            // not focusable, not in reach of keys
   f.title = chan.page.name || 'web page';
   f.onload = () => { if (f === pageFrame && f.src !== 'about:blank') pageLoadedAt = wallNow(); };
   f.src = chan.page.url;
   pageFrame = f; pageUrl = chan.page.url; pageLoadedAt = 0;
-  pageEl.replaceChildren(f);
+  const glass = document.createElement('div');
+  glass.className = 'glass';
+  glass.addEventListener('contextmenu', (e) => e.preventDefault());
+  pageEl.replaceChildren(f, glass);
   LOG(`page: ${chan.page.url}`);
 }
+// the keys stay the player's: focus that went into the page comes back
+function pageGuard() {
+  if (pageFrame && document.activeElement === pageFrame) {
+    pageFrame.blur();
+    window.focus();
+    document.body.focus?.();
+  }
+}
+addEventListener('blur', () => setTimeout(pageGuard, 0));
+setInterval(pageGuard, 250);
 const pageReady = () => !!pageFrame && pageLoadedAt > 0 && wallNow() - pageLoadedAt >= PAGE_SETTLE;
 function pageDrop() {
   if (!pageFrame) return;
