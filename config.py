@@ -124,14 +124,14 @@ CAPTIONS_DEFAULT      = True
 # Cards between videos for channels that don't choose their own (their
 # channel.json "cards", set on the setup page, wins; so does movies/pytv.json
 # "pause_cards" from older versions).  Off: videos play back to back.
-PAUSE_CARDS           = True
+PAUSE_CARDS           = False
 INFO_OVERLAY_DURATION = 8.0   # seconds to show overlay on “i”
 
 # ── Static‐transition defaults (blocky CRT snow + filtered hiss) ───────────
 
 STATIC_BURST_SEC           = .75
 STATIC_BLOCK_SIZE         = 1
-STATIC_CUTOFF_HZ          = 2000.0
+STATIC_CUTOFF_HZ          = 1600.0
 STATIC_SCANLINE_INTENSITY = 0.95
 STATIC_TEAR_BAND_PCT      = 0.10
 STATIC_TEAR_MAX_SHIFT     = 50
