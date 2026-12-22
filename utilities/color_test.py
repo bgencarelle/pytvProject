@@ -96,6 +96,7 @@ def make_clip(name: str, src: list[str]) -> None:
     for tag, n, _ in TAGS[1:]:
         ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={n}",
            "-movflags", "+faststart", os.path.join(WEB, f"colortest-{name}-{tag}.mp4"))
+        set_colr(os.path.join(WEB, f"colortest-{name}-{tag}.mp4"), n)   # the header's tag too
     # the local player's picture of its frame at 1 s: display.py's matrix on the decoded YCbCr
     import display as D
     from PIL import Image
