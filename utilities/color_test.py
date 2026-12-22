@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""
+color_test.py – a page to see which colour tag a browser shows as the local
+player does: web/colortest.html (the web player serves it at
+/web/colortest.html), with its clips and pictures next to it in web/.
+
+Apple's browsers (Safari, Chrome on macOS, iOS) colour-manage video: a clip
+tagged with the BT.709 transfer curve – as cameras, editors and PyTV's web
+copies tag it – is shown lighter and washed out (the "gamma shift"), while
+the local player (display.py: YCbCr → RGB, no colour management), Linux and
+Windows show its values as they are.  The page shows each test picture as
+the local player draws it (a PNG, worked out with display.py's own matrix)
+next to the same clip with four transfer tags: BT.709 (as now), sRGB, gamma
+2.2 and unspecified – the one that looks like the PNG on a device is the
+tag for the copies.  Only the tag differs: the pictures are the same bytes.
+
+    python3 utilities/color_test.py                   # colour bars + a grey ramp
+    python3 utilities/color_test.py --video FILE --at 12   # + a frame of a real video
+    python3 utilities/color_test.py --remove
+
+The files are generated (not in git: .gitignore).
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import html
+import io
+import os
+import subprocess
+import sys
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+WEB = os.path.join(ROOT, "web")
+W, H = 960, 540
+TAGS = [("709", 1, "BT.709 – as the copies are now"), ("srgb", 13, "sRGB"),
+        ("g22", 4, "gamma 2.2 (BT.470M)"), ("unspec", 2, "unspecified")]
+
+
+def ff(*args, out=None):
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", *args], capture_output=True)
+    if r.returncode:
+        sys.exit(f"ffmpeg: {r.stderr.decode()[-400:]}")
+    return r.stdout
+
+
+def make_clip(name: str, src: list[str]) -> None:
+    """A 2 s clip of *src* (ffmpeg input args), BT.709 / TV range, then the
+    same stream with each transfer tag (h264_metadata: no re-encode)."""
+    base = os.path.join(WEB, f"colortest-{name}-709.mp4")
+    ff(*src, "-t", "2", "-vf",
+       f"scale={W}:{H}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,"
+       f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+       "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709,format=yuv420p",
+       "-an", "-c:v", "libx264", "-crf", "12", "-g", "25", "-colorspace", "bt709", "-color_primaries", "bt709",
+       "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", base)
+    for tag, n, _ in TAGS[1:]:
+        ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={n}",
+           "-movflags", "+faststart", os.path.join(WEB, f"colortest-{name}-{tag}.mp4"))
+    # the local player's picture of its frame at 1 s: display.py's matrix on the decoded YCbCr
+    import display as D
+    from PIL import Image
+    raw = ff("-ss", "1", "-i", base, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv444p", "-")
+    yuv = np.frombuffer(raw, np.uint8).reshape(3, H, W).astype("f4") / 255
+    mat, off = D._yuv_matrix(*D._BT709, False)
+    M = np.array(mat, "f4").reshape(3, 3).T
+    rgb = np.einsum("ij,jhw->hwi", M, yuv - np.array(off, "f4")[:, None, None])
+    img = Image.fromarray((np.clip(rgb, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB")
+    buf = io.BytesIO()
+    img.save(buf, "PNG")                 # untagged: shown as sRGB, its values as they are
+    with open(os.path.join(WEB, f"colortest-{name}-local.png"), "wb") as f:
+        f.write(buf.getvalue())
+
+
+PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyTV colour test</title>
+<style>
+ body {{ background: #222; color: #eee; font: 15px/1.4 system-ui, sans-serif; margin: 1em; }}
+ h2 {{ font-size: 1.05em; margin: 1.2em 0 .4em; }}
+ .row {{ display: flex; flex-wrap: wrap; gap: 10px; }}
+ figure {{ margin: 0; width: min(46vw, 480px); }}
+ figure img, figure video {{ width: 100%; display: block; background: #000; }}
+ figcaption {{ font-size: .9em; padding: .2em 0; }}
+ .ref figcaption {{ font-weight: bold; }}
+ p {{ max-width: 46em; }}
+</style></head><body>
+<h1 style="font-size:1.3em">Which clip looks like the local player?</h1>
+<p>The first picture of each row is what the local player shows (its own colour
+conversion). The clips after it are the same picture with only the colour tag
+changed. On this device, which clip looks like the first picture &ndash; not
+lighter, not darker? Compare the grey steps and the black.</p>
+{rows}
+<p style="opacity:.7">{ua}</p>
+<script>document.querySelector('p:last-of-type').textContent = navigator.userAgent;</script>
+</body></html>
+"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--video", help="also a frame of this video")
+    ap.add_argument("--at", type=float, default=10.0, help="its time, s (default 10)")
+    ap.add_argument("--remove", action="store_true", help="remove the page and its files")
+    a = ap.parse_args()
+    for fp in glob.glob(os.path.join(WEB, "colortest*")):
+        os.remove(fp)
+    if a.remove:
+        print("removed web/colortest*")
+        return 0
+    contents = [("bars", "colour bars and a grey ramp", [
+        "-f", "lavfi", "-i", f"smptehdbars=size={W}x{H // 2}:rate=25",
+        "-f", "lavfi", "-i", f"color=c=black:size={W}x{H // 2}:rate=25",
+        "-filter_complex", "[1:v]geq=lum='X/W*255':cb=128:cr=128[r];[0:v][r]vstack"])]
+    if a.video:                                        # one frame of it, held (a still: easy to compare)
+        contents.append(("picture", os.path.basename(a.video),
+                         ["-ss", str(a.at), "-i", a.video,
+                          "-filter_complex", "[0:v]trim=end_frame=1,loop=loop=60:size=1:start=0,setpts=N/25/TB"]))
+    rows = []
+    for name, label, src in contents:
+        if "-filter_complex" in src:                   # stacked inputs: render to a plain clip first
+            i = src.index("-filter_complex")
+            tmp = os.path.join(WEB, f"colortest-{name}-src.mkv")
+            ff(*src[:i], "-filter_complex", src[i + 1], "-t", "2", "-r", "25", "-an", "-c:v", "ffv1", tmp)
+            make_clip(name, ["-i", tmp])
+            os.remove(tmp)
+        else:
+            make_clip(name, src)
+        figs = [f'<figure class="ref"><img src="colortest-{name}-local.png" alt="">'
+                f'<figcaption>the local player</figcaption></figure>']
+        for k, (tag, n, what) in enumerate(TAGS, 1):
+            figs.append(f'<figure><video src="colortest-{name}-{tag}.mp4" muted playsinline autoplay loop>'
+                        f'</video><figcaption>{k}. {html.escape(what)}</figcaption></figure>')
+        rows.append(f"<h2>{html.escape(label)}</h2><div class=row>{''.join(figs)}</div>")
+    with open(os.path.join(WEB, "colortest.html"), "w", encoding="utf-8") as f:
+        f.write(PAGE.format(rows="\n".join(rows), ua=""))
+    print("wrote web/colortest.html (served at /web/colortest.html) and its clips:")
+    for fp in sorted(glob.glob(os.path.join(WEB, "colortest*"))):
+        print(f"  {os.path.basename(fp):34} {os.path.getsize(fp) / 1024:7.0f} KB")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
