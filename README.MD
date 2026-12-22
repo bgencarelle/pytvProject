@@ -970,15 +970,42 @@ Enter, nothing to type.  It asks which way (this machine receives or
 sends), the other machine (from `~/.ssh/config`), its ssh port, what to
 bring (a web server; a machine for the local player, with its **max
 quality**: all, 1080p … 180p; the originals; or the settings alone) and
-where the originals go.  It shows the look, then asks before cloning for
-real and about removing the staging folders.  ssh logs in once for the
-whole wizard.  Only a machine, port or folder no menu has is typed,
+where the originals go.  PyTV is found on the other machine by itself.
+It then checks both machines and offers what the receiving one is
+missing: PyTV itself (copied there and its `bootstrap.sh` run), the
+`bootstrap.sh` setup, or the web player's service (`setup_server.sh`, by
+its address or with a domain).  It shows the look, then asks before
+cloning for real and about removing the staging folders.  ssh logs in
+once for the whole wizard; `sudo` on the other machine asks for its
+password at its own prompt.  Only a machine, port or folder no menu has is typed,
 after picking "other…".  The same clone without questions:
 
 **Machine to machine over SSH** (`utilities/pytv_clone.py`) does the
 export, the copy (rsync, resumable) and the import in one go: `pull` on
-the machine that receives, `push` on the one that sends.  Both need this
-repository.  ssh logs in **once** per run, with a key or the password
+the machine that receives, `push` on the one that sends.
+
+It finds where PyTV is on the other machine: `--remote-repo` if it is
+one, else the folder its `pytv-web` / `pytv-setup` services run in,
+`~/pytvProject`, or a search of its home.  On each machine it finds the
+movies folder its services play (their `--movies`, e.g. `/srv/films` from
+`setup_server.sh --movies`), else `config.py`'s.  Before cloning it shows
+both machines and checks the receiving one:
+
+- its Python environment (`.venv`, made by `bootstrap.sh`);
+- rsync on both;
+- the clock (chrony);
+- the web player's service (`web`) or GStreamer (`local`);
+- both run the same PyTV commit (a newer scheduler can play another
+  timeline).
+
+It says what to fix.  `--check` only does that (exit 0 ready, 3 no PyTV
+there, 4 not set up, 5 no web player service).  `--install` sets the
+receiving machine up first.  A `push` to a machine without PyTV copies
+this repository there (a git bundle at this commit, its `origin` as
+here, so its `bootstrap.sh` can `git pull`) and runs its `bootstrap.sh`,
+whose `sudo` asks for its password there.  `--install --server` also
+runs `setup_server.sh` (`--domain NAME`, else by its address).  A clone to
+a machine that isn't set up stops and says `--install`.  ssh logs in **once** per run, with a key or the password
 typed at ssh's own prompt (the tool never sees or keeps it).  Every later
 ssh and rsync step goes over that one connection, and it is closed at the
 end (`--no-share`: a fresh login each step).  When it finishes, the
@@ -1024,6 +1051,8 @@ python3 utilities/pytv_clone.py pull user@server --apply                  # … 
 python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply --originals-to /mnt/disk/videos
 python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply  # a Pi: up to 480p
 python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
+python3 utilities/pytv_clone.py push pi@kiosk.local --check               # is it set up?
+python3 utilities/pytv_clone.py push me@new-vps --install --server --domain tv.example.com --apply
 ```
 
 - `--channels`: all (the default), some or one – `1` or `01`, `chan_01`,

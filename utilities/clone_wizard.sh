@@ -11,7 +11,11 @@
 # its ssh port, what to bring – a web server (what the browser player
 # sends), a machine for the local player (a kiosk, a Pi: all files or up
 # to a max quality), the originals, or the settings alone – and where the
-# originals go.  Then it shows the look (what would come over, the import's
+# originals go.  PyTV is found on the other machine by itself, and the
+# movies folders on both.  It then checks the receiving machine is set up
+# and offers what is missing: PyTV itself (copied there, this commit, and
+# its bootstrap.sh run), bootstrap.sh, the web player's service
+# (setup_server.sh).  Then it shows the look (what would come over, the import's
 # plan) and asks before cloning for real; the end says "ready: plays in
 # step" or what isn't.
 #
@@ -152,11 +156,6 @@ fi
   full "the originals only" \
   settings "the channels and settings alone, no videos"
 
-if [ -z "$repo" ]; then
-  dflt="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import pytv_clone; print(pytv_clone.default_remote_repo())' "$ROOT/utilities")"
-  menu repo "The PyTV folder on $host" "$dflt" "$dflt" "$dflt  (as here)" "@other" "other… (type it)"
-  [ "$repo" = "@other" ] && typed repo "folder" ok_path
-fi
 
 if [ "$what" = local ] && [ -z "$quality" ]; then
   menu quality "Max quality to bring (the less, the less to send)" all \
@@ -178,7 +177,8 @@ cleanup() { $shared -O exit "$host" >/dev/null 2>&1; rm -rf "$mux"; }
 trap 'cleanup; stopped' INT
 trap cleanup EXIT
 
-args=("$direction" "$host" --remote-repo "$repo" --ssh "$shared -o ControlMaster=auto" --no-share)
+args=("$direction" "$host" --ssh "$shared -o ControlMaster=auto" --no-share)
+[ -n "$repo" ] && args+=(--remote-repo "$repo")
 case "$what" in
   settings) args+=(--preset web --no-media) ;;
   local) args+=(--preset local); [ -n "$quality" ] && [ "$quality" != all ] && args+=(--quality "$quality") ;;
@@ -194,6 +194,38 @@ if ! $shared -o ControlMaster=yes -N -f "$host"; then
   echo "⚠ can't log in to $host" >&2
   exit 2
 fi
+
+# is the receiving machine set up?  offer what is missing
+[ "$direction" = pull ] && recv="this machine" || recv="$host"
+echo
+echo "── checking both machines ──"
+"${TOOL[@]}" "${args[@]}" --check
+rc=$?
+asked5=0
+while [ $rc -ne 0 ]; do
+  case $rc in
+    3) menu go "PyTV isn't on $host. Install it there?" yes \
+         yes "yes – copy PyTV there (this commit) and run its bootstrap.sh (sudo asks its password there)" \
+         no "no – stop here"
+       [ "$go" = yes ] || { echo "nothing changed"; exit 0; }
+       "${TOOL[@]}" "${args[@]}" --install --check ;;
+    4) menu go "PyTV on $recv isn't set up. Run its bootstrap.sh now?" yes \
+         yes "yes – bootstrap.sh (sudo asks its password)" no "no – stop here"
+       [ "$go" = yes ] || { echo "nothing changed"; exit 0; }
+       "${TOOL[@]}" "${args[@]}" --install --bootstrap --check ;;
+    5) [ $asked5 -eq 1 ] && break                         # set up once: carry on
+       asked5=1
+       menu go "The web player isn't set up as a service on $recv. Set it up now (setup_server.sh)?" later \
+         ip "yes – reached by its address (no domain)" domain "yes – with a domain… (type it)" \
+         later "not now – clone anyway (start it yourself later)"
+       [ "$go" = later ] && break
+       dom=()
+       if [ "$go" = domain ]; then typed d "domain, e.g. tv.example.com" ok_host; dom=(--domain "$d"); fi
+       "${TOOL[@]}" "${args[@]}" --install --server ${dom[@]+"${dom[@]}"} --check ;;
+    *) echo; echo "it stopped (above) – nothing changed"; exit 2 ;;
+  esac
+  rc=$?
+done
 
 echo
 echo "── the look: nothing changes yet ──"

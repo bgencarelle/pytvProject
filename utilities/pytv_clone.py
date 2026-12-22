@@ -9,9 +9,23 @@ so both play the same channel at the same moment.
     python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply   # on a Pi
     python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply # from the server: all
 
-pull runs on the machine that receives, push on the one that sends.  Both
-sides need this repository (--remote-repo, default the same path under the
-remote home).  ssh logs in once – a key, or the password typed at its own
+pull runs on the machine that receives, push on the one that sends.
+
+Where PyTV is, on both machines, is found: the other machine's repository
+(--remote-repo if it is one, else where its pytv-web / pytv-setup services
+run, ~/pytvProject, or a search of its home), and on each machine the
+movies folder its services play (their --movies), else config.py's.
+Before the clone it checks the receiving machine is set up – its Python
+(.venv, bootstrap.sh), rsync, the clock (chrony), the web player's service
+(web preset) or GStreamer (local) – and that both run the same PyTV code,
+and says what to fix.  --check: only that (exit 0 ready, 3 no PyTV there,
+4 not set up, 5 no web player service).  --install: sets the receiving
+machine up first – a push to a machine without PyTV copies this
+repository there (git, at this commit; its origin as here) and runs its
+bootstrap.sh (sudo asks for its password there); --server also runs
+setup_server.sh (the web player's service; --domain NAME, else by IP).
+
+ssh logs in once – a key, or the password typed at its own
 prompt (this tool never sees it) – and every later ssh and rsync of the
 run goes over that one connection, closed at the end (--no-share: a
 fresh login each time).
@@ -72,6 +86,23 @@ sys.path.insert(0, ROOT)
 import config  # noqa: E402
 import channel_bundle as cb  # noqa: E402
 
+# PyTV on the other machine: --remote-repo, the services' folder, the usual
+# places, a search of the home – the first that is a PyTV repository
+FIND_REPO = r"""
+cand() { case "$1" in "~/"*) printf '%s\n' "$HOME/${1#\~/}" ;; "") ;; *) printf '%s\n' "$1" ;; esac; }
+{ cand "$1"
+  systemctl cat pytv-web pytv-setup 2>/dev/null | sed -n 's/^WorkingDirectory=//p'
+  for d in "$HOME/pytvProject" "$HOME/PyTV" "$HOME/pytv"; do echo "$d"; done
+  find "$HOME" -maxdepth 4 -path '*/utilities/pytv_clone.py' 2>/dev/null | sed 's|/utilities/pytv_clone.py$||'
+} | while IFS= read -r d; do [ -f "$d/utilities/channels_sync.py" ] && { echo "$d"; break; }; done
+"""
+NEW_INFO = ("import sys, json; sys.path.insert(0, 'utilities'); import pytv_clone; "
+            "print(json.dumps(pytv_clone.machine_info()))")
+
+
+class NoPyTV(Exception):
+    pass
+
 STAGE = ".pytv-clone"
 PRESETS = {
     #           export --videos, import --quality, a LOCAL_QUALITY hint, the static video
@@ -90,8 +121,9 @@ class Stop(Exception):
 
 
 def default_remote_repo() -> str:
+    """Where PyTV would be there: as here under the home (~/pytvProject)."""
     home = os.path.expanduser("~")
-    return ("~/" + os.path.relpath(ROOT, home)) if ROOT.startswith(home + os.sep) else ROOT
+    return "~/" + (os.path.relpath(ROOT, home) if ROOT.startswith(home + os.sep) else os.path.basename(ROOT))
 
 
 class Remote:
@@ -113,21 +145,225 @@ class Remote:
     def py(self, args: list[str], capture: bool = True) -> subprocess.CompletedProcess:
         return self.sh('"$P" ' + " ".join(shlex.quote(a) for a in args), capture)
 
+    def raw(self, cmd: str, tty: bool = False, capture: bool = True, stdin=None) -> subprocess.CompletedProcess:
+        """*cmd* there, anywhere (tty: a terminal, for sudo's prompt)."""
+        return subprocess.run(self.ssh + (["-t"] if tty else []) + [self.host, cmd], text=stdin is None,
+                              capture_output=capture, stdin=stdin)
+
+    def find_repo(self) -> str | None:
+        """Where PyTV is there (see FIND_REPO), or None."""
+        r = self.raw("sh -c " + shlex.quote(FIND_REPO) + " sh " + shlex.quote(self.repo or ""))
+        found = (r.stdout or "").strip().splitlines()
+        return found[0] if r.returncode == 0 and found else None
+
     def info(self) -> dict:
-        r = self.py(["-c", INFO])
+        r = self.py(["-c", NEW_INFO])
+        if r.returncode != 0 and r.returncode != 97:           # an older PyTV there
+            r = self.py(["-c", INFO])
         try:
-            return json.loads(r.stdout.strip().splitlines()[-1])
+            info = json.loads(r.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             raise Stop(f"can't run PyTV on {self.host} (repo {self.repo}): "
                        f"{(r.stderr or r.stdout).strip()[-300:]}") from None
+        # what is set up, asked of the shell (an older PyTV doesn't say)
+        got = self.sh('[ -x .venv/bin/python ] && echo venv; command -v rsync >/dev/null && echo rsync; '
+                      'echo "repo=$(pwd -P)"; echo "commit=$(git rev-parse HEAD 2>/dev/null)"')
+        lines = (got.stdout or "").splitlines()
+        kv = dict(ln.split("=", 1) for ln in lines if "=" in ln)
+        info.update(venv="venv" in lines, rsync="rsync" in lines)
+        info.setdefault("repo", kv.get("repo") or self.repo)
+        if not info.get("commit") and kv.get("commit"):
+            info["commit"] = kv["commit"]
+        return info
+
+
+def services(repo: str = ROOT) -> dict:
+    """PyTV's systemd services here: {unit: {"state", "dir", "movies"}} –
+    the folder each runs in and the --movies it plays."""
+    out = {}
+    if not shutil.which("systemctl"):
+        return out
+    for unit in ("pytv-web", "pytv-setup"):
+        try:
+            cat = subprocess.run(["systemctl", "cat", unit], capture_output=True, text=True, timeout=10)
+            if cat.returncode != 0:
+                continue
+            st = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        ent = {"state": st.stdout.strip() or "unknown", "dir": None, "movies": None}
+        for ln in cat.stdout.splitlines():
+            if ln.startswith("WorkingDirectory="):
+                ent["dir"] = ln.split("=", 1)[1].strip()
+            elif ln.startswith("ExecStart=") and "--movies" in ln:
+                try:
+                    parts = shlex.split(ln.split("=", 1)[1])
+                    ent["movies"] = parts[parts.index("--movies") + 1]
+                except (ValueError, IndexError):
+                    pass
+        out[unit] = ent
+    return out
+
+
+def machine_info(repo: str = ROOT) -> dict:
+    """What the clone needs to know of this machine: its reference, where
+    its movies are (as its services play them, else config.py's), its
+    PyTV code and what is set up."""
+    import chrony_status
+    repo = os.path.realpath(repo)
+    svc = services(repo)
+    movies, frm = None, "config.py"
+    for unit, ent in svc.items():                       # this repository's services
+        if ent["movies"] and ent["dir"] and os.path.realpath(ent["dir"]) == repo:
+            movies, frm = ent["movies"], f"the {unit} service"
+            break
+    if not movies:
+        movies = config.MOVIES_PATH if os.path.isabs(config.MOVIES_PATH) else os.path.join(repo, config.MOVIES_PATH)
+
+    def git(*args):
+        try:
+            r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, timeout=10)
+            return r.stdout.strip() if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    try:
+        import gi
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst  # noqa: F401
+        gst = True
+    except (ImportError, ValueError):
+        gst = False
+    track = chrony_status.tracking()
+    return {"ref": config.REFERENCE_START_TIME, "tz": config.REFERENCE_TZ, "repo": repo,
+            "movies": os.path.abspath(movies), "movies_from": frm,
+            "quality": getattr(config, "LOCAL_QUALITY", "source"), "home": os.path.expanduser("~"),
+            "synced": bool(track.get("synced")), "chrony": bool(track.get("available")),
+            "commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+            "venv": os.path.isfile(os.path.join(repo, ".venv", "bin", "python")), "gst": gst,
+            "rsync": bool(shutil.which("rsync")), "git": bool(shutil.which("git")),
+            "web_service": (svc.get("pytv-web") or {}).get("state"), "setup": True}
 
 
 def local_info() -> dict:
-    import chrony_status
-    movies = config.MOVIES_PATH if os.path.isabs(config.MOVIES_PATH) else os.path.join(ROOT, config.MOVIES_PATH)
-    return {"ref": config.REFERENCE_START_TIME, "tz": config.REFERENCE_TZ,
-            "movies": movies, "quality": getattr(config, "LOCAL_QUALITY", "source"),
-            "synced": bool(chrony_status.tracking().get("synced"))}
+    return machine_info(ROOT)
+
+
+def checklist(here: dict, there: dict, a, host: str) -> int:
+    """Both machines as the clone finds them, the receiving one checked for
+    the preset; returns 0 (ready to clone), 4 (not set up) or 5 (no web
+    player service – web preset)."""
+    recv = here if a.what == "pull" else there
+    names = ("here", host) if a.what == "pull" else (host, "here")
+    print("the two machines:")
+    for name, m, role in ((("here", here, "receives" if a.what == "pull" else "sends")),
+                          ((host, there, "sends" if a.what == "pull" else "receives"))):
+        if not m.get("setup", True):
+            print(f"  {name:<20} PyTV at {m.get('repo')} – not set up (no working .venv)")
+            continue
+        commit = (m.get("commit") or "?")[:8] + (" + local changes" if m.get("dirty") else "")
+        print(f"  {name:<20} {role}: PyTV at {m.get('repo', '?')} ({commit})")
+        print(f"  {'':<20} movies {m['movies']} (from {m.get('movies_from', 'config.py')})")
+    code, fix = 0, []
+    if not recv.get("setup", True) or not recv.get("venv", True):
+        code = 4
+        fix.append(f"{names[0]}: no .venv – run bootstrap.sh there (--install does)")
+    elif a.preset == "local" and not a.no_media and recv.get("gst") is False:
+        code = 4
+        fix.append(f"{names[0]}: the local player can't load GStreamer – run bootstrap.sh there (--install does)")
+    for name, m in ((names[0], recv), (names[1], there if recv is here else here)):
+        if m.get("rsync") is False:
+            fix.append(f"{name}: rsync is missing – sudo apt install rsync")
+            code = code or 4
+    if recv.get("setup", True) and not recv.get("synced", True):
+        fix.append(f"{names[0]}: the clock isn't synced (chrony) – the same timeline, not the same moment"
+                   + ("" if recv.get("chrony", True) else " – sudo apt install chrony"))
+    if a.preset == "web" and not a.no_media and recv.get("setup", True) and recv.get("web_service") != "active":
+        fix.append(f"{names[0]}: no web player service (pytv-web) – setup_server.sh "
+                   f"--movies {recv['movies']} (--install --server does)")
+        code = code or 5
+    if (here.get("commit") and there.get("commit") and here["commit"] != there["commit"]):
+        fix.append(f"the two run different PyTV code ({here['commit'][:8]} here, {there['commit'][:8]} "
+                   f"on {host}): bring them to the same (git pull, bootstrap.sh) – a newer scheduler can "
+                   "play another timeline")
+    for f in fix:
+        print(f"  ⚠ {f}")
+    if not fix:
+        print("  ✓ set up, the same PyTV code")
+    return code
+
+
+def install(a, remote: Remote, found: str | None) -> str:
+    """Set the receiving machine up (--install): PyTV copied there if it
+    hasn't it (push), its bootstrap.sh if no .venv, setup_server.sh with
+    --server.  Returns the repository there (push) or here (pull)."""
+    if a.what == "pull":
+        run = lambda cmd, tty=False: subprocess.run(["bash", "-c", cmd], cwd=ROOT)  # noqa: E731
+        repo = ROOT
+    else:
+        run = lambda cmd, tty=False: remote.raw(cmd, tty=tty, capture=False)  # noqa: E731
+        repo = found
+        if not repo:
+            repo = a.remote_repo or default_remote_repo()
+            copy_repo(remote, repo)
+    q = ('"$HOME"/' + shlex.quote(repo[2:])) if repo.startswith("~/") else shlex.quote(repo)
+    has_venv = (os.path.isfile(os.path.join(ROOT, ".venv", "bin", "python")) if a.what == "pull"
+                else remote.raw(f"[ -x {q}/.venv/bin/python ]").returncode == 0)
+    if not has_venv or a.bootstrap:
+        if a.no_bootstrap:
+            print("(--no-bootstrap: bootstrap.sh not run)")
+        else:
+            print(f"\n── bootstrap.sh on {'this machine' if a.what == 'pull' else a.host} (sudo may ask its password) ──",
+                  flush=True)
+            r = run(f"cd {q} && bash bootstrap.sh", tty=True)
+            if r.returncode != 0:
+                raise Stop(f"bootstrap.sh failed (exit {r.returncode}) – see above")
+    if a.server:
+        movies = a.remote_movies if a.what == "push" and a.remote_movies else None
+        args = ["--movies", movies] if movies else []
+        args += sum((["--domain", d] for d in a.domain), [])
+        print(f"\n── setup_server.sh on {'this machine' if a.what == 'pull' else a.host} (sudo asks its password) ──",
+              flush=True)
+        r = run(f"cd {q} && bash setup_server.sh " + " ".join(shlex.quote(x) for x in args), tty=True)
+        if r.returncode != 0:
+            raise Stop(f"setup_server.sh failed (exit {r.returncode}) – see above")
+    return repo
+
+
+def copy_repo(remote: Remote, dest: str) -> None:
+    """This repository to *dest* there: a git bundle at this commit, cloned
+    there, its origin set as here (so bootstrap.sh's git pull works)."""
+    def git(*args):
+        return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True)
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+    url = git("remote", "get-url", "origin").stdout.strip()
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        print("⚠ this repository has uncommitted changes – only what is committed goes over")
+    if remote.raw("command -v git").returncode != 0:
+        print(f"git isn't on {remote.host}: installing it (sudo asks its password there)", flush=True)
+        r = remote.raw("command -v apt-get >/dev/null && sudo apt-get install -y git", tty=True, capture=False)
+        if r.returncode != 0:
+            raise Stop(f"no git on {remote.host} – install it (sudo apt install git), then again")
+    q = ('"$HOME"/' + shlex.quote(dest[2:])) if dest.startswith("~/") else shlex.quote(dest)
+    if remote.raw(f"[ -e {q} ] && [ -n \"$(ls -A {q} 2>/dev/null)\" ]").returncode == 0:
+        raise Stop(f"{dest} on {remote.host} isn't empty and isn't PyTV – --remote-repo DIR for another folder")
+    with tempfile.TemporaryDirectory() as td:
+        bundle = os.path.join(td, "pytv.bundle")
+        r = git("bundle", "create", bundle, "HEAD", branch)
+        if r.returncode != 0:
+            raise Stop(f"git bundle failed: {r.stderr.strip()[-300:]}")
+        print(f"copying PyTV ({branch} at {git('rev-parse', '--short', 'HEAD').stdout.strip()}) to "
+              f"{remote.host}:{dest} …", flush=True)
+        with open(bundle, "rb") as f:
+            r = remote.raw("cat > ~/.pytv-install.bundle", stdin=f)
+        if r.returncode != 0:
+            raise Stop(f"couldn't send it to {remote.host}")
+    cmd = (f"git clone -q -b {shlex.quote(branch)} ~/.pytv-install.bundle {q}; rc=$?; "
+           f"rm -f ~/.pytv-install.bundle; [ $rc -eq 0 ] || exit $rc; cd {q}"
+           + (f" && git remote set-url origin {shlex.quote(url)}" if url else ""))
+    r = remote.raw(cmd)
+    if r.returncode != 0:
+        raise Stop(f"git clone on {remote.host} failed: {(r.stderr or r.stdout).strip()[-300:]}")
+    print(f"  ✓ PyTV at {remote.host}:{dest}")
 
 
 def media(a) -> tuple:
@@ -310,10 +546,17 @@ def main() -> int:
     ap.add_argument("--originals-to", help="where originals go on the receiving machine (<movies>/library)")
     ap.add_argument("--list", action="store_true", help="list every file the export brings")
     ap.add_argument("--no-share", action="store_true", help="a fresh ssh login for each step")
+    ap.add_argument("--check", action="store_true", help="only check both machines (exit 0 ready, 3 no PyTV "
+                                                         "there, 4 not set up, 5 no web player service)")
+    ap.add_argument("--install", action="store_true", help="set the receiving machine up first: PyTV copied "
+                                                           "there if missing, its bootstrap.sh if no .venv")
+    ap.add_argument("--bootstrap", action="store_true", help="with --install: run bootstrap.sh even if set up")
+    ap.add_argument("--no-bootstrap", action="store_true", help=argparse.SUPPRESS)   # tests
+    ap.add_argument("--server", action="store_true", help="with --install: also setup_server.sh (the web player)")
+    ap.add_argument("--domain", action="append", default=[], help="with --server: its domain (else by IP)")
     ap.add_argument("--movies", help="this machine's movies folder (default: config.py's)")
     ap.add_argument("--remote-movies", help="the other machine's movies folder (default: its config.py's)")
-    ap.add_argument("--remote-repo", default=default_remote_repo(),
-                    help="the PyTV repository there (default: %(default)s)")
+    ap.add_argument("--remote-repo", help="the PyTV repository there (default: found)")
     ap.add_argument("--ssh", default="ssh", help="how to reach it (default: ssh)")
     ap.add_argument("--clean", action="store_true", help="remove the .pytv-clone folders afterwards")
     a = ap.parse_args()
@@ -327,12 +570,46 @@ def main() -> int:
         return 2
     share = Shared(a.ssh, a.host, not a.no_share)
     a.ssh = share.ssh                                   # rsync -e too
-    remote = Remote(a.host, a.ssh, a.remote_repo)
+    if (a.server or a.bootstrap) and not a.install:
+        ap.error("--server / --bootstrap go with --install")
+    remote = Remote(a.host, a.ssh, a.remote_repo or default_remote_repo())
     try:
         share.open()
-        here, there = local_info(), remote.info()
+        found = remote.find_repo()
+        if found and found != remote.repo:
+            print(f"PyTV on {a.host}: {found} (found)")
+        if not found and a.what == "pull":
+            raise Stop(f"no PyTV on {a.host} (the sending machine) – nothing to clone from there")
+        if a.install:
+            got = install(a, remote, found)
+            if a.what == "push":
+                found = got
+        if not found:
+            raise NoPyTV(f"PyTV isn't on {a.host} – --install copies it there (git, this commit) and runs "
+                         "its bootstrap.sh")
+        remote.repo = found
+        here = local_info()
+        try:
+            there = remote.info()
+        except Stop:
+            if a.what == "pull":
+                raise
+            there = {"setup": False, "repo": found}          # there, not set up (no .venv)
+        if a.movies:                                         # the folders used, as given
+            here.update(movies=os.path.abspath(a.movies), movies_from="--movies")
+        if a.remote_movies and there.get("setup", True):
+            there.update(movies=a.remote_movies, movies_from="--remote-movies")
+        code = checklist(here, there, a, a.host)
+        if a.check:
+            return code
+        recv, name = (here, "this machine") if a.what == "pull" else (there, a.host)
+        if not recv.get("setup", True) or recv.get("venv") is False:
+            raise Stop(f"PyTV on {name} isn't set up (no .venv) – --install runs its bootstrap.sh")
         same_reference(here, there, a.host)
         return (pull if a.what == "pull" else push)(a, remote, here, there)
+    except NoPyTV as e:
+        print(f"⚠ {e}", file=sys.stderr)
+        return 3
     except (Stop, ValueError, OSError) as e:
         print(f"⚠ {e}", file=sys.stderr)
         return 2

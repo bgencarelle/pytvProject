@@ -65,7 +65,7 @@ def main() -> int:
         with open(fake, "w") as f:
             # as ssh: options (rsync passes "-l user"), the host, then the command
             # (and logs each call: the shared login is checked from it)
-            f.write('#!/bin/bash\necho "$*" >> "${FAKE_LOG:-/dev/null}"\nwhile [[ "$1" == -* ]]; do [[ "$1" == -[lpioFO] ]] && shift; shift; done\n'
+            f.write('#!/bin/bash\necho "$*" | tr "\\n" " " >> "${FAKE_LOG:-/dev/null}"; echo >> "${FAKE_LOG:-/dev/null}"\nwhile [[ "$1" == -* ]]; do [[ "$1" == -[lpioFO] ]] && shift; shift; done\n'
                     'shift\nexec env $FAKE_ENV bash -c "$*"\n')
         os.chmod(fake, 0o755)
         src, lib = os.path.join(t, "src"), os.path.join(t, "lib")
@@ -86,14 +86,21 @@ def main() -> int:
                         "--rungs", "480", "--min-free", "0"], check=True, capture_output=True)
         want = ids(src)
         log = os.path.join(t, "ssh.log")
+        # no systemd services seen here (this machine's own would be found): a stand-in systemctl
+        stub = os.path.join(t, "stub")
+        os.makedirs(stub)
+        with open(os.path.join(stub, "systemctl"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(stub, "systemctl"), 0o755)
+        PATH = stub + os.pathsep + os.environ["PATH"]
 
-        def run(what, dst, preset, *extra, env=""):
+        def run(what, dst, preset, *extra, env="", repo=ROOT):
             os.makedirs(dst, exist_ok=True)
             here, there = (dst, src) if what == "pull" else (src, dst)
             r = subprocess.run(TOOL + [what, "user@box", "--preset", preset, "--ssh", fake,
-                                       "--remote-repo", ROOT, "--movies", here, "--remote-movies", there,
-                                       *extra], capture_output=True, text=True,
-                               env=dict(os.environ, FAKE_ENV=env, FAKE_LOG=log))
+                                       *(["--remote-repo", repo] if repo else []), "--movies", here,
+                                       "--remote-movies", there, *extra], capture_output=True, text=True,
+                               env=dict(os.environ, FAKE_ENV=env, FAKE_LOG=log, PATH=PATH))
             return r.returncode, r.stdout + r.stderr
 
         print("pull, a look")
@@ -156,7 +163,8 @@ def main() -> int:
               calls and "ControlMaster=yes" in calls[0] and " -N -f " in calls[0]
               and sum("ControlMaster=yes" in c for c in calls) == 1, calls[0] if calls else "")
         check("every ssh and rsync after it: over that connection",
-              len(calls) > 3 and all("ControlPath=" in c for c in calls), str(len(calls)))
+              len(calls) > 3 and all("ControlPath=" in c for c in calls),
+              " | ".join(c[:90] for c in calls if "ControlPath=" not in c))
         check("closed at the end, its socket folder removed",
               calls[-1].split(" -O ")[-1].startswith("exit")
               and set(x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")) == socks)
@@ -273,15 +281,18 @@ def main() -> int:
             os.makedirs(dst, exist_ok=True)
             open(log, "w").close()
             r = subprocess.run(wiz + ["--movies", dst, *extra], input=answers, capture_output=True, text=True,
-                               env=dict(os.environ, FAKE_LOG=log, HOME=home))
+                               env=dict(os.environ, FAKE_LOG=log, HOME=home, PATH=PATH))
             return r.returncode, r.stdout + r.stderr, open(log).read().splitlines()
 
         wz = os.path.join(t, "wz")
         # which way, machine, port, what, originals, clone?
-        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\nno\n")
+        # (no web player service here: asked to set it up – "not now")
+        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\nlater\nno\n")
         check("the machines in ~/.ssh/config offered (no wildcards), other… last",
               "1. box" in out and "2. kiosk" in out and "3. other…" in out and "*" not in out.split("machine")[1][:80],
               out[:900])
+        check("both machines checked; the missing web player service offered",
+              "checking both machines" in out and "isn't set up as a service on this machine" in out, out[-600:])
         check("picked no: the look only, nothing changed", code == 0 and "the look" in out
               and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
         # by number, defaults: pull, box, 22, local, max quality all, movies/library, yes, yes
@@ -340,6 +351,69 @@ def main() -> int:
               "⚠ 1–2" in out and "stopped" in out and code == 2 and not os.path.exists(os.path.join(t, "wz4", "chan_01")),
               out[-300:])
 
+        print("finding PyTV, setting the receiving machine up")
+        h2 = os.path.join(t, "h2")
+        os.makedirs(h2)
+        os.symlink(ROOT, os.path.join(h2, "PyTV"))
+        code, out = run("pull", os.path.join(t, "f1"), "web", env="HOME=" + h2, repo="~/elsewhere")
+        check("the other machine's PyTV found (~/PyTV, not the folder given)", code == 0
+              and f"PyTV on user@box: {h2}/PyTV (found)" in out, out[:400])
+        check("… both machines shown: where PyTV and the movies are", "PyTV at" in out and f"movies {src}" in out
+              and "movies " + os.path.join(t, "f1") in out, out[-900:])
+        svc = os.path.join(t, "svc")
+        os.makedirs(svc)
+        with open(os.path.join(svc, "systemctl"), "w") as f:
+            f.write("#!/bin/sh\ncase \"$1\" in\n  cat) printf 'WorkingDirectory=%s\\nExecStart=/x/python web_player.py "
+                    "--movies /srv/films --build\\n' \"$PYTV_TEST_REPO\" ;;\n  is-active) echo active ;;\nesac\n")
+        os.chmod(os.path.join(svc, "systemctl"), 0o755)
+        probe = ("import sys, json; sys.path.insert(0, 'utilities'); import pytv_clone; "
+                 "m = pytv_clone.machine_info(); print(json.dumps([m['movies'], m['movies_from'], m['web_service']]))")
+        r = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True,
+                           env=dict(os.environ, PATH=svc + os.pathsep + os.environ["PATH"], PYTV_TEST_REPO=ROOT))
+        check("the movies folder its services play (their --movies), not config.py's",
+              r.stdout.strip() and json.loads(r.stdout.strip().splitlines()[-1])
+              == ["/srv/films", "the pytv-web service", "active"], r.stdout[-200:] + r.stderr[-300:])
+        r = subprocess.run([sys.executable, "-c", probe], cwd=ROOT, capture_output=True, text=True,
+                           env=dict(os.environ, PATH=svc + os.pathsep + os.environ["PATH"],
+                                    PYTV_TEST_REPO="/another/install"))
+        check("… another install's services don't count",
+              r.stdout.strip() and json.loads(r.stdout.strip().splitlines()[-1])[1] == "config.py", r.stdout[-200:])
+
+        h3 = os.path.join(t, "h3")
+        os.makedirs(h3)
+        fresh = os.path.join(h3, "pytvProject")
+        code, out = run("push", os.path.join(t, "f2"), "local", env="HOME=" + h3, repo=None)
+        check("push to a machine without PyTV: exit 3, says --install", code == 3 and "PyTV isn't on user@box" in out
+              and "--install" in out, out[-300:])
+        code, out = run("push", os.path.join(t, "f2"), "local", "--check", env="HOME=" + h3, repo=None)
+        check("… --check: 3", code == 3, out[-200:])
+        code, out = run("push", src, "local", "--install", "--no-bootstrap", "--check", env="HOME=" + h3, repo=None)
+        git = lambda d, *x: subprocess.run(["git", "-C", d, *x], capture_output=True, text=True).stdout.strip()  # noqa: E731
+        check("--install: PyTV copied there, this commit, its origin as here",
+              git(fresh, "rev-parse", "HEAD") == git(ROOT, "rev-parse", "HEAD")
+              and git(fresh, "remote", "get-url", "origin") == git(ROOT, "remote", "get-url", "origin")
+              and os.path.isfile(os.path.join(fresh, "utilities", "channels_sync.py")), out[-300:])
+        check("… not set up yet (no .venv): --check 4, says bootstrap.sh", code == 4 and "bootstrap.sh" in out, out[-300:])
+        check("… the bundle cleaned up", not os.path.exists(os.path.join(h3, ".pytv-install.bundle")))
+        code, out = run("push", os.path.join(t, "f2"), "local", "--install", "--no-bootstrap", env="HOME=" + h3, repo=None)
+        check("… a clone there now stops: not set up", code == 2 and "isn't set up" in out, out[-900:])
+        os.symlink(os.path.join(ROOT, ".venv"), os.path.join(fresh, ".venv"))      # as bootstrap.sh makes it
+        code, out = run("push", src, "local", "--check", env="HOME=" + h3, repo=None)
+        check("set up (its .venv): --check 0 for local", code == 0 and "✓ set up" in out, out[-300:])
+        code, out = run("push", src, "web", "--check", env="HOME=" + h3, repo=None)
+        check("… web: 5, no web player service, says setup_server.sh", code == 5 and "setup_server.sh" in out, out[-300:])
+        r = subprocess.run(TOOL + ["push", "user@box", "--ssh", fake, "--movies", src, "--preset", "local", "--apply"],
+                           capture_output=True, text=True, env=dict(os.environ, FAKE_ENV="HOME=" + h3, FAKE_LOG=log,
+                                                                    PATH=PATH))
+        check("a clone to it: into its own movies folder (found), same ids, ready", r.returncode == 0
+              and ids(os.path.join(fresh, "movies")) == want and "ready: plays in step" in r.stdout,
+              (r.stdout + r.stderr)[-400:])
+        # the wizard, PyTV nowhere there (its home: only the ssh config): offered, picked no
+        code, out, calls = wizard(os.path.join(t, "f3"), "push\nbox\n22\nweb\n\nno\n", "--remote-repo", "")
+        check("the wizard: PyTV not there – offers to install it; no: nothing changed",
+              code == 0 and "PyTV isn't on box. Install it there?" in out and "nothing changed" in out
+              and not os.path.exists(os.path.join(home, "pytvProject")), out[-400:])
+
         print("the reference differs")
         e = os.path.join(t, "e")
         code, out = run("pull", e, "local", "--quality", "480", "--apply", env="PYTV_REFERENCE_TZ=UTC")
@@ -351,9 +425,11 @@ def main() -> int:
         print("bad input")
         home_stage = os.path.join(ROOT, "movies", ".pytv-clone")
         had = os.path.exists(home_stage)
+        os.makedirs(os.path.join(t, "nobody"))
         r = subprocess.run(TOOL + ["pull", "user@box", "--ssh", fake, "--remote-repo", os.path.join(t, "nope"),
-                                   "--movies", e], capture_output=True, text=True, cwd=t)
-        check("no PyTV there → exit 2, says so", r.returncode == 2 and "no PyTV repository" in r.stderr,
+                                   "--movies", e], capture_output=True, text=True, cwd=t,
+                           env=dict(os.environ, FAKE_ENV="HOME=" + os.path.join(t, "nobody"), PATH=PATH))
+        check("no PyTV on the sending machine → exit 2, says so", r.returncode == 2 and "no PyTV on user@box" in r.stderr,
               (r.stdout + r.stderr)[-300:])
         check("… and nothing run anywhere else", not entries(e) and os.path.exists(home_stage) == had)
         check("config.py never edited",
