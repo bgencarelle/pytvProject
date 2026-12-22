@@ -272,6 +272,30 @@ def main() -> int:
             check(f"--originals with {' '.join(bad)}: refused (every original already, or none)",
                   code == 2 and "--originals" in out, out[-200:])
 
+        print("again: only what changed goes over (rsync --compare-dest: what is in place already)")
+        sent = lambda out: [int(x.replace(",", "")) for x in re.findall(  # noqa: E731
+            r"Number of regular files transferred: ([\d,]+)", out)]
+        for way in ("pull", "push"):
+            ag = os.path.join(t, "again-" + way)
+            code1, out1 = run(way, ag, "local", "--apply", "--clean")
+            code2, out2 = run(way, ag, "local", "--apply", "--clean")
+            look = run(way, ag, "local")[1]
+            check(f"{way}: a clone again (staging removed between): only the settings go over, the videos stay",
+                  code1 == 0 and code2 == 0 and sent(out1) and sent(out1)[-1] >= 5 and sent(out2)
+                  and sent(out2)[-1] <= 2 and ids(ag) == want and "ready: plays in step" in out2,
+                  f"{sent(out1)} {sent(out2)} {out2[-500:]}")
+            check(f"… {way}: the look says nothing more would come (all already there)",
+                  sent(look) and sent(look)[-1] <= 2 and "already here" in look, look[-900:])
+        # a file changed there: that one goes over again
+        ag = os.path.join(t, "again-pull")
+        victim = sorted(os.path.join(dp, n) for dp, _, fs in os.walk(os.path.join(ag, ".web"))
+                        for n in fs if n.endswith(".mp4"))[0]
+        with open(victim, "ab") as f:
+            f.write(b"x")                       # not the same any more
+        code3, out3 = run("pull", ag, "local", "--apply", "--clean")
+        check("… a copy changed here: just that one comes again (and the settings)",
+              code3 == 0 and sent(out3) and 1 <= sent(out3)[-1] <= 3, f"{sent(out3)} {out3[-400:]}")
+
         print("--no-media")
         nm = os.path.join(t, "nm")
         code, out = run("pull", nm, "local", "--apply", "--no-media", "--library", lib)
@@ -331,7 +355,8 @@ def main() -> int:
         wq = os.path.join(t, "wq")
         code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\n\nautostart\nno\n\nyes\nyes\n")
         check("local, max quality 480 (picked by name): the 480p copies only, ready", code == 0 and ids(wq) == want
-              and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out and "Max quality" in out, out[-300:])
+              and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out and "Which quality to bring?" in out and "480p only – one file a video" in out
+              and "(480p only – one file a video)" in out, out[-300:])
         lt = os.path.join(home, ".local", "bin", "pytv-autostart")
         check("… then autostart picked (asked before the login): set up on the receiving machine, at quality 480",
               "After the clone, set this machine up to run by itself?" in out
@@ -376,7 +401,7 @@ def main() -> int:
         os.waitpid(pid, 0)
         txt = seen.decode(errors="replace")
         check("at a terminal: picked with the arrow keys, highlighted, nothing typed",
-              "The receiving machine" in txt and "Max quality" in txt and "logging in to kiosk" in txt
+              "The receiving machine" in txt and "Which quality to bring?" in txt and "logging in to kiosk" in txt
               and "Bring the original files as well?" in txt and "\x1b[7m ❯" in txt, txt[-300:])
         check("… the login failing (ssh /bin/false): what now? – change the machine, the port, or try again",
               "can't log in to kiosk" in txt and "What now?" in txt and "try again as it is" in txt, txt[-500:])

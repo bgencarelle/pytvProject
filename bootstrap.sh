@@ -15,6 +15,10 @@
 # Exit immediately if any command fails
 set -e
 
+# An active conda environment or another venv: left out for this run, so
+# the .venv is built from the system's Python (it has GStreamer's bindings)
+[ -f utilities/leave_envs.sh ] && . utilities/leave_envs.sh
+
 # --- 1. Get Project Files from Git ---
 
 echo "Updating project files from Git..."

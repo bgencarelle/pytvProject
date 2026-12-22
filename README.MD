@@ -84,6 +84,12 @@ Creates `movies/` with empty channel folders (`chan_01` … `chan_57`); add
 your video files to them, or use the setup page below.  Empty folders are
 not channels.
 
+An active conda environment (`(base)` in the prompt) or another venv
+doesn't matter: `bootstrap.sh`, `runPytv.sh` and the clone wizard leave
+it out for their own run (`utilities/leave_envs.sh` – they say so) and
+use PyTV's `.venv`, built from the system's Python, which has
+GStreamer's bindings.  Your shell stays as it was.
+
 #### Choosing channels in a web page (optional)
 
 ```bash
@@ -1059,10 +1065,11 @@ and the site's settings (pages, guides), fonts and sounds:
   local player's `movies/static_video.mp4` (and its `static_video.json`)
   and the captions.  `--quality all` (the default): everything, every
   original and every copy, so the machine can play any size.
-  `--quality 480` (or `1080`, `720`, `360`, `180`): only what a player
-  set to that size plays – each video's copy up to it (none that small:
-  its lightest), or its original where that is no bigger – far less to
-  send.  Then set `LOCAL_QUALITY = "480"` in that machine's `config.py`
+  `--quality 480` (or `1080`, `720`, `360`, `180`): one quality only –
+  one file a video, the one a player set to that size plays: its copy of
+  that size, else the next smaller (none that small: its lightest), or
+  its original where that is no bigger – far less to send.  (The wizard:
+  "Which quality to bring?" – every size, or one.)  Then set `LOCAL_QUALITY = "480"` in that machine's `config.py`
   (the clone says so; it never edits it).
 - `full` – the originals only.
 - `--originals` (with `web`, or `local` up to a size): every original
@@ -1091,13 +1098,17 @@ than its place is moved there, not copied, so there are never two copies
 at once.  Before anything is sent it checks every disk it writes to on
 the receiving machine (the staging folder, `movies/.web`, the originals'
 folder) has room for what comes, with 0.5 GB to spare, and stops if not;
-the look shows it.
+the look shows it.  A clone again sends only what changed: rsync
+compares with where the files are now on the receiving machine
+(`--compare-dest`: `movies/.web`, the originals' folder, `movies`), not
+just the staging folder – which the import empties and `--clean`
+removes – so a file the same there (size and time) isn't sent again.
 
 ```bash
 python3 utilities/pytv_clone.py pull user@server                          # a web server: a look
 python3 utilities/pytv_clone.py pull user@server --apply                  # … for real
 python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply --originals-to /mnt/disk/videos
-python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply  # a Pi: up to 480p
+python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply  # a Pi: 480p only, one file a video
 python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
 python3 utilities/pytv_clone.py push pi@kiosk.local --check               # is it set up?
 python3 utilities/pytv_clone.py push me@new-vps --install --server --domain tv.example.com --apply

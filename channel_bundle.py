@@ -920,6 +920,9 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
                 names = [e.get("file") for e in (ent.get("rungs") or {}).values()] + [ent.get("srt")]
                 for name in filter(None, names):
                     s, d = _in(os.path.join(folder, COPIES_DIR), name), _in(web, name)
+                    if s and d and not os.path.isfile(s) and os.path.isfile(d):
+                        tally["skipped"] += 1           # not sent: the same there already (a clone)
+                        continue
                     if not (s and d and os.path.isfile(s)):
                         continue
                     if os.path.isfile(d) and os.stat(d).st_size != os.stat(s).st_size:
@@ -933,6 +936,8 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
                     d = _in(lib_to, ent["original"])
                     if s and d and os.path.isfile(s):
                         _put(s, d, tally, how)
+                    elif s and d and os.path.isfile(d):
+                        tally["skipped"] += 1
 
     def merge(plan, man, notes):
         if not vids:
@@ -1013,6 +1018,9 @@ def _incoming(root: str, folder: str | None, vids: dict, lib_to: str) -> dict:
             pairs.append((_in(os.path.join(folder, ORIGINALS_DIR), ent["original"]),
                           _in(lib_to, ent["original"])))
         for s, d in pairs:
+            if s and d and not os.path.isfile(s) and os.path.isfile(d):
+                t["skipped"] += 1                     # not sent: the same there already
+                continue
             if not (s and d and os.path.isfile(s)):
                 continue
             size = os.stat(s).st_size

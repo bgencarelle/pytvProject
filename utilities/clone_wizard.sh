@@ -9,8 +9,8 @@
 #
 # It asks which way (this machine receives or sends), the other machine,
 # its ssh port, what to bring – a web server (what the browser player
-# sends), a machine for the local player (a kiosk, a Pi: all files or up
-# to a max quality), the originals, or the settings alone – and where the
+# sends), a machine for the local player (a kiosk, a Pi: every size, or
+# one quality: one file a video), the originals, or the settings alone – and where the
 # originals go.  PyTV is found on the other machine by itself, and the
 # movies folders on both.  It then checks the receiving machine is set up
 # and offers what is missing: PyTV itself (copied there, this commit, and
@@ -40,6 +40,7 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
+. "$HERE/leave_envs.sh"          # an active conda / venv: left out (PyTV's own .venv, or the system's python3)
 PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY=python3
 TOOL=("$PY" "$ROOT/utilities/pytv_clone.py")
 
@@ -171,14 +172,18 @@ ask_what() {
   local again="${1:-}"
   { [ -n "$again" ] || [ -z "$what" ]; } && menu what "What should it bring?" "${what:-web}" \
     web "a web server: what the browser player sends (copies up to the best picture)" \
-    local "a machine for the local player (a kiosk, a Pi): all files, or up to a max quality" \
+    local "a machine for the local player (a kiosk, a Pi): every size, or one quality only" \
     full "the originals only" \
     settings "the channels and settings alone, no videos"
   if [ "$what" = local ]; then
-    { [ -n "$again" ] || [ -z "$quality" ]; } && menu quality "Max quality to bring (the less, the less to send)" \
+    # one size: one file a video – the one a player set to that size plays (that size's copy,
+    # else the next smaller; the original where it's no bigger)
+    { [ -n "$again" ] || [ -z "$quality" ]; } && menu quality "Which quality to bring?" \
       "${quality:-all}" \
-      all "all – every original and copy: plays any size" \
-      1080 "1080p" 720 "720p" 480 "480p – a Raspberry Pi" 360 "360p – a small, weak machine" 180 "180p"
+      all "every size – all originals and copies: it can play at any setting (the most to send)" \
+      1080 "1080p only – one file a video" 720 "720p only – one file a video" \
+      480 "480p only – one file a video: a Raspberry Pi" 360 "360p only – one file a video: a small, weak machine" \
+      180 "180p only – one file a video"
   else
     quality=""
   fi
@@ -251,7 +256,7 @@ while true; do
   echo
   echo "── the plan ──"
   echo "  $direction: $( [ "$direction" = pull ] && echo "from $host to this machine" || echo "from this machine to $host" )$( [ -n "$port" ] && [ "$port" != 22 ] && echo " (port $port)")"
-  echo "  bring: $what${quality:+ (max quality $quality)}$( [ "$with_orig" = yes ] && echo ', every original too')$( [ -n "$originals" ] && echo ", the originals to $originals")"
+  echo "  bring: $what$( [ -n "$quality" ] && { [ "$quality" = all ] && echo ' (every size)' || echo " (${quality}p only – one file a video)"; })$( [ "$with_orig" = yes ] && echo ', every original too')$( [ -n "$originals" ] && echo ", the originals to $originals")"
   echo "  then: ${plan_then:-nothing more}"
   [ $assume_yes -eq 1 ] && break
   menu ok "Is this right?" go \

@@ -14,6 +14,9 @@ if [ ! -d "$VENV_NAME" ]; then
   exit 1
 fi
 
+# an active conda environment or another venv: left out (this one is PyTV's)
+[ -f utilities/leave_envs.sh ] && . utilities/leave_envs.sh
+
 # Activate venv
 source $VENV_NAME/bin/activate
 

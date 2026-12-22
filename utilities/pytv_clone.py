@@ -60,7 +60,8 @@ over, rsync says what the videos would weigh, and the import shows its
 plan; the export says what it brings by kind (copies, originals,
 captions, static) with the total, every file with --list, and each video
 it can't bring (no original, no copy there).  With --apply the export
-goes over (rsync --partial: an interrupted run resumes) and is imported:
+goes over (rsync --partial: an interrupted run resumes; a file already in
+place there, the same size and time, isn't sent again) and is imported:
 the receiving machine's players pick it up by themselves.  --clean
 removes the .pytv-clone folders afterwards.
 
@@ -525,12 +526,32 @@ def same_reference(here: dict, there: dict, host: str) -> None:
                    "REFERENCE_START_TIME / REFERENCE_TZ the same in both config.py first.")
 
 
-def rsync(src: str, dst: str, ssh: str, dry: bool, only: list[str] | None = None) -> str:
-    """rsync -a --partial *src*/ to *dst*/; *only*: these files alone.
+def basis_script(movies: str, originals_to: str | None) -> tuple[str, str]:
+    """(the basis folder, a shell script making it) on the receiving
+    machine: the staging folder's layout, pointing at where an import puts
+    each file – copies/ → movies/.web, originals/ → the library, static/ →
+    movies.  rsync --compare-dest skips what is there already, so a clone
+    again sends only what changed (the staging folder is emptied by the
+    import, or removed)."""
+    b = os.path.join(movies, STAGE, "basis")
+    q = shlex.quote
+    lib = originals_to or os.path.join(movies, "library")
+    return b, (f"rm -rf {q(b)} && mkdir -p {q(b)} && cd {q(b)} && "
+               f"{{ [ -d {q(os.path.join(movies, cb.WEB_DIR))} ] && ln -s {q(os.path.join(movies, cb.WEB_DIR))} "
+               f"{q(cb.COPIES_DIR)}; [ -d {q(lib)} ] && ln -s {q(lib)} {q(cb.ORIGINALS_DIR)}; "
+               f"ln -s {q(movies)} {q(cb.STATIC_DIR)}; true; }}")
+
+
+def rsync(src: str, dst: str, ssh: str, dry: bool, only: list[str] | None = None,
+          basis: str | None = None) -> str:
+    """rsync -a --partial *src*/ to *dst*/; *only*: these files alone;
+    *basis*: files the same there (size and time) are not sent.
     Returns its summary (dry: what would come over)."""
     # --delete: the staging folder mirrors this export (not an older run's files)
     # --copy-links: a staged symlink (a file on another disk) is sent as the file
     cmd = ["rsync", "-a", "--copy-links", "--partial", "--delete", "-e", ssh]
+    if basis:
+        cmd.append("--compare-dest=" + basis)
     if only:
         cmd += ["--include=" + n for n in only] + ["--exclude=*"]
     cmd += ["--dry-run", "--stats"] if dry else ["--info=progress2", "--stats"]
@@ -562,7 +583,9 @@ def pull(a, remote: Remote, here: dict, there: dict) -> int:
     print("\n".join("  " + ln for ln in r.stdout.strip().splitlines()))
     os.makedirs(l_stage, exist_ok=True)
     src = f"{a.host}:{r_stage}"
-    stats = rsync(src, l_stage, a.ssh, True)
+    basis, make = basis_script(movies, a.originals_to)
+    subprocess.run(["bash", "-c", make], check=False)
+    stats = rsync(src, l_stage, a.ssh, True, basis=basis)
     if not a.apply:
         print("would come over:\n" + "\n".join("  " + ln for ln in stats.splitlines()))
     room(to_come(stats), [l_stage, os.path.join(movies, cb.WEB_DIR), a.originals_to or os.path.join(movies, "library")],
@@ -570,10 +593,13 @@ def pull(a, remote: Remote, here: dict, there: dict) -> int:
     if not a.apply:
         rsync(src, l_stage, a.ssh, False, only=[cb.BUNDLE_ZIP, cb.COPIES_JSON])
     else:
-        print(rsync(src, l_stage, a.ssh, False))
+        print(rsync(src, l_stage, a.ssh, False, basis=basis))
     plan = cb.import_folder(movies, l_stage, a.library, apply=a.apply, site=not a.no_site,
                             originals_to=a.originals_to, quality=quality, move=True)
     print(cb.report(plan))
+    t = plan.get("incoming") or {}
+    if not a.apply and (t.get("files") or t.get("skipped")):
+        print(f"would put {t['files']} file(s) here ({t['bytes'] / 1e9:.2f} GB), {t['skipped']} already here")
     if not a.apply and videos != "none":
         print("(the videos come over with --apply: until then they count as missing)")
     if hint and here["quality"] != hint:
@@ -612,7 +638,9 @@ def push(a, remote: Remote, here: dict, there: dict) -> int:
         print(f"  ⚠ missing here (no original, no copy): {k}")
     remote.sh("mkdir -p " + shlex.quote(r_stage))
     dst = f"{a.host}:{r_stage}"
-    stats = rsync(l_stage, dst, a.ssh, True)
+    basis, make = basis_script(r_movies, a.originals_to)
+    remote.sh(make)
+    stats = rsync(l_stage, dst, a.ssh, True, basis=basis)
     if not a.apply:
         print("would go over:\n" + "\n".join("  " + ln for ln in stats.splitlines()))
     room(to_come(stats), [r_stage, os.path.join(r_movies, cb.WEB_DIR), a.originals_to or os.path.join(r_movies, "library")],
@@ -620,7 +648,7 @@ def push(a, remote: Remote, here: dict, there: dict) -> int:
     if not a.apply:
         rsync(l_stage, dst, a.ssh, False, only=[cb.BUNDLE_ZIP, cb.COPIES_JSON])
     else:
-        print(rsync(l_stage, dst, a.ssh, False))
+        print(rsync(l_stage, dst, a.ssh, False, basis=basis))
     args = ["utilities/channels_sync.py", "import", r_stage, "--movies", r_movies]
     args += ["--move"] if "move" in remote.can() else []
     args += ["--quality", quality] if quality else []
