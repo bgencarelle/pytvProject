@@ -28,7 +28,7 @@
 #
 # Anything given on the command line isn't asked (scripts, tests):
 #   --direction pull|push  --host user@host  --port N  --what web|local|full|settings
-#   --quality all|1080|720|480|360|180  --remote-repo PATH  --originals-to DIR
+#   --quality all|1080|720|480|360|180  --originals  --remote-repo PATH  --originals-to DIR
 #   --ssh "ssh -i key"  --movies DIR  --remote-movies DIR  --yes
 # Not at a terminal, a menu takes the option's number or name, one per line.
 # (bash 3.2 and up: macOS too.)
@@ -39,7 +39,7 @@ ROOT="$(dirname "$HERE")"
 PY="$ROOT/.venv/bin/python"; [ -x "$PY" ] || PY=python3
 TOOL=("$PY" "$ROOT/utilities/pytv_clone.py")
 
-direction="" host="" port="" what="" quality="" repo="" originals="" originals_set=0
+direction="" host="" port="" what="" quality="" with_orig="" repo="" originals="" originals_set=0
 ssh_cmd="ssh" movies="" remote_movies="" assume_yes=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +48,7 @@ while [ $# -gt 0 ]; do
     --port) port="$2"; shift ;;
     --what) what="$2"; shift ;;
     --quality) quality="$2"; shift ;;
+    --originals) with_orig=yes ;;
     --remote-repo) repo="$2"; shift ;;
     --originals-to) originals="$2"; originals_set=1; shift ;;
     --ssh) ssh_cmd="$2"; shift ;;
@@ -166,6 +167,13 @@ if [ "$what" = local ] && [ -z "$quality" ]; then
     1080 "1080p" 720 "720p" 480 "480p – a Raspberry Pi" 360 "360p – a small, weak machine" 180 "180p"
 fi
 
+# the originals too? (web and local up to a size bring copies; the rest has them already)
+if [ -z "$with_orig" ] && { [ "$what" = web ] || { [ "$what" = local ] && [ "$quality" != all ]; }; }; then
+  menu with_orig "Bring the original files as well?" no \
+    no "no – only what plays there (far less to send)" \
+    yes "yes – every original too: that machine can serve them, make its own copies, keep a backup"
+fi
+
 if [ $originals_set -eq 0 ] && [ "$what" != settings ]; then
   menu originals "Where the originals go on the receiving machine" "" "" "its movies/library – the usual" \
     "@other" "other… (type a folder)"
@@ -188,6 +196,7 @@ case "$what" in
   *) args+=(--preset "$what") ;;
 esac
 [ -n "$originals" ] && args+=(--originals-to "$originals")
+[ "$with_orig" = yes ] && args+=(--originals)
 [ -n "$movies" ] && args+=(--movies "$movies")
 [ -n "$remote_movies" ] && args+=(--remote-movies "$remote_movies")
 

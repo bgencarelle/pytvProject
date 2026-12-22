@@ -263,19 +263,23 @@ COPIES_FORMAT = "pytv-copies"
 
 def parse_videos(spec) -> tuple[list[str] | str, bool]:
     """*spec* ("none", "source", "480", "720,480", "copies", "all", "web",
-    "plays:480") → (copy sizes – a list, "all", "web" or "plays:480" – , and
-    the originals too?).  "web": what the browser player sends (web_needs),
+    "plays:480", "web+source", "plays:480+source") → (copy sizes – a list,
+    "all", "web" or "plays:480" – , and the originals too?).  "web": what the browser player sends (web_needs),
     nothing else; "plays:480": what a local player set to LOCAL_QUALITY 480
     plays (needs(): a copy up to 480, or the original where it is no
     bigger), nothing else."""
     sp = str(spec or "").strip().lower()
+    # "web+source", "plays:480+source": that, and every original too
+    plus = sp.endswith("+source") and (sp.startswith("web") or sp.startswith("plays:"))
+    if plus:
+        sp = sp[:-len("+source")]
     if sp == "web":
-        return "web", False
+        return "web", plus
     if sp.startswith("plays:"):
         q = sp.split(":", 1)[1].rstrip("p")
         if not (q.isdigit() and 100 <= int(q) <= 4320):
             raise ValueError(f"--videos plays:{q}: a height, e.g. plays:480")
-        return f"plays:{q}", False
+        return f"plays:{q}", plus
     sizes, source = [], False
     for x in str(spec or "none").lower().replace(" ", "").split(","):
         x = x.rstrip("p")
@@ -421,9 +425,10 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
                           and copy_path(root, e.get("file")) and os.path.isfile(copy_path(root, e.get("file")))}
                 if sizes == "web":
                     pick, want_orig = web_needs(usable, there, cap)
+                    want_orig = want_orig or source
                 else:
                     got = needs({**ent, "rungs": usable}, there, sizes.split(":")[1])
-                    pick, want_orig = ([], True) if got == ["original"] else (got, False)
+                    pick, want_orig = ([], True) if got == ["original"] else (got, source)
                 if not usable and not there:
                     summary["missing"].append(k)
             else:

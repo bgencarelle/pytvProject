@@ -1059,6 +1059,10 @@ and the site's settings (pages, guides), fonts and sounds:
   send.  Then set `LOCAL_QUALITY = "480"` in that machine's `config.py`
   (the clone says so; it never edits it).
 - `full` – the originals only.
+- `--originals` (with `web`, or `local` up to a size): every original
+  too, besides the copies.  That machine can then serve the originals,
+  make its own copies, or keep them as a backup.  The wizard asks
+  "Bring the original files as well?" for those two.
 - `--no-media` – the channels and settings alone: the receiver finds its
   own videos with `--library`.
 

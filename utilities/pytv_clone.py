@@ -46,6 +46,9 @@ Presets – each brings the channels, the site's settings, fonts and sounds:
            size (else its lightest), or the original where it is no
            bigger – far less to send; set LOCAL_QUALITY = "480" there
   full     … the originals only
+--originals (web, local up to a size): every original too, besides the
+copies – that machine can then serve the originals, make its own copies,
+or keep them as a backup.
 --no-media: the channels and settings alone, no videos – the receiving
 machine finds its own (--library DIR, as channels_sync.py import).
 Originals go to --originals-to DIR there (default <movies>/library);
@@ -410,7 +413,11 @@ def media(a) -> tuple:
     if a.no_media:
         return ("none", None, None, False)
     if a.preset == "local" and a.quality != "all":
+        if a.originals:                    # the import takes all the export has (its originals too)
+            return (f"plays:{a.quality}+source", None, a.quality, True)
         return (f"plays:{a.quality}", a.quality, a.quality, True)
+    if a.preset == "web" and a.originals:
+        return ("web+source", None, None, False)
     return PRESETS[a.preset]
 
 
@@ -640,6 +647,8 @@ def main() -> int:
                     help="a folder of videos on the receiving machine (repeatable)")
     ap.add_argument("--no-site", action="store_true", help="keep the receiving machine's site settings")
     ap.add_argument("--no-media", action="store_true", help="the channels and settings alone, no videos")
+    ap.add_argument("--originals", action="store_true",
+                    help="web, local up to a size: every original too (a backup; its own copies)")
     ap.add_argument("--quality", default="all",
                     help="local: all (the default), or a height – only what a player set to it plays")
     ap.add_argument("--originals-to", help="where originals go on the receiving machine (<movies>/library)")
@@ -669,6 +678,8 @@ def main() -> int:
         ap.error("--quality: all, or a height (1080, 720, 480, 360, 180)")
     if a.quality != "all" and a.preset != "local":
         ap.error("--quality goes with --preset local")
+    if a.originals and (a.no_media or a.preset == "full" or (a.preset == "local" and a.quality == "all")):
+        ap.error("--originals: those bring every original already (or no videos: --no-media)")
     if not shutil.which("rsync"):
         print("⚠ rsync not found (apt install rsync)", file=sys.stderr)
         return 2
