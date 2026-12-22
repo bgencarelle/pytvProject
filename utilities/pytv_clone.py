@@ -349,6 +349,8 @@ def install(a, remote: Remote, found: str | None) -> str:
         movies = a.remote_movies if a.what == "push" and a.remote_movies else None
         args = ["--movies", movies] if movies else []
         args += sum((["--domain", d] for d in a.domain), [])
+        if a.domain:
+            args.append("--certbot")      # its certificate too (its DNS must point there)
         print(f"\n── setup_server.sh on {'this machine' if a.what == 'pull' else a.host} (sudo asks its password) ──",
               flush=True)
         r = run(f"cd {q} && bash setup_server.sh " + " ".join(shlex.quote(x) for x in args), tty=True)

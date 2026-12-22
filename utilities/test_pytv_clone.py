@@ -458,6 +458,31 @@ def main() -> int:
             check(f"{bad[0]} alone: refused", code == 2 and why in out, out[-200:])
         code, out = run("push", src, "web", "--check", env="HOME=" + h3, repo=None)
         check("… web: 5, no web player service, says setup_server.sh", code == 5 and "setup_server.sh" in out, out[-300:])
+        ss = os.path.join(fresh, "setup_server.sh")                          # a stand-in: records its arguments
+        real_ss = open(ss).read() if os.path.isfile(ss) else None
+        with open(ss, "w") as f:
+            f.write('#!/bin/bash\nprintf "%s\\n" "$@" > "$(dirname "$0")/.server-args"\n')
+        code, out = run("push", src, "web", "--server", "--domain", "tv.example.com", env="HOME=" + h3, repo=None)
+        got = open(os.path.join(fresh, ".server-args")).read().split() if os.path.isfile(
+            os.path.join(fresh, ".server-args")) else []
+        check("--server --domain: setup_server.sh there, with the domain and its certificate (--certbot)",
+              got[-3:] == ["--domain", "tv.example.com", "--certbot"], f"{got} {out[-300:]}")
+        code, out = run("push", src, "web", "--server", env="HOME=" + h3, repo=None)
+        got = open(os.path.join(fresh, ".server-args")).read().split()
+        check("… --server alone: by its address (no --domain, no --certbot)",
+              "--domain" not in got and "--certbot" not in got, f"{got}")
+        if real_ss is not None:
+            open(ss, "w").write(real_ss)
+        os.remove(os.path.join(fresh, ".server-args"))
+        # setup_server.sh: a name another nginx site has too
+        sd = os.path.join(t, "sites"); os.makedirs(sd)
+        open(os.path.join(sd, "vi"), "w").write("server {\n    listen 80;\n    server_name testing3.example.org "
+                                                "www.testing3.example.org;\n}\n")
+        has = lambda n: subprocess.run(["bash", os.path.join(ROOT, "setup_server.sh"), "--site-has-name",  # noqa: E731
+                                        os.path.join(sd, "vi"), n]).returncode == 0
+        check("setup_server.sh sees a name another site has (videoInterleaving's), and only that name",
+              has("testing3.example.org") and has("WWW.testing3.example.org") and not has("example.org")
+              and not has("tv.testing3.example.org"))
         r = subprocess.run(TOOL + ["push", "user@box", "--ssh", fake, "--movies", src, "--preset", "local", "--apply"],
                            capture_output=True, text=True, env=dict(os.environ, FAKE_ENV="HOME=" + h3, FAKE_LOG=log,
                                                                     PATH=PATH))

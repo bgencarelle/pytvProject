@@ -51,6 +51,9 @@
 #   Not done, because a mistake there can lock you out: SSH password /
 #   root-login changes.  Do those yourself once key login works.
 # Re-running is safe: certbot's SSL lines in the PyTV site are kept.
+# A domain another enabled nginx site has too (videoInterleaving's, on a
+# machine set up for it) stops it, nothing changed: nginx would send that
+# name to the other site.  Use a name of PyTV's own, or turn that site off.
 #
 # Domains (as videoInterleaving's setup_nginx.sh): a re-run keeps every
 # name the PyTV site already has; --add-domain NAME adds one (repeat it for
@@ -59,6 +62,19 @@
 # cover yet and prints the one certbot command that brings it up to date
 # (the same certificate, all names); --certbot runs it.  No www. names are
 # added by themselves – add them like any other if their DNS exists.
+
+# site_has_name FILE NAME: FILE (an nginx site) has NAME in a server_name line
+site_has_name() {
+    awk -v want="${2,,}" '
+        /^[[:space:]]*server_name[[:space:]]/ {
+            line = tolower($0)
+            sub(/^[[:space:]]*server_name[[:space:]]+/, "", line); sub(/;.*/, "", line)
+            n = split(line, names, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) if (names[i] == want) found = 1
+        }
+        END { exit !found }' "$1" 2>/dev/null
+}
+[ "${1:-}" = "--site-has-name" ] && { site_has_name "$2" "$3"; exit; }   # for the tests
 
 # --- re-run as root (like videoInterleaving's setup_nginx.sh) ---
 if [ "$(id -u)" -ne 0 ]; then
@@ -444,6 +460,35 @@ if [ "$USE_NGINX" = true ]; then
     for d in "${EXISTING[@]}"; do
         case " $SERVER_NAME " in *" $d "*) ;; *) log_info "Domain: $d  (dropped)" ;; esac
     done
+
+    # A name another enabled site has too (videoInterleaving's, say): nginx
+    # sends it to one of them – over https to whichever has the certificate –
+    # and PyTV's answers 502 or not at all.  Stop before writing anything.
+    CLASH=0
+    for f in /etc/nginx/sites-enabled/*; do
+        [ -e "$f" ] || continue
+        [ "$(readlink -f "$f")" = "$(readlink -f "$SITE_AVAILABLE" 2>/dev/null || echo "$SITE_AVAILABLE")" ] && continue
+        [ "$(basename "$f")" = pytv ] && continue
+        for d in "${NAMES[@]}"; do
+            if site_has_name "$f" "$d"; then
+                log_error "$d is also in $f – nginx sends it there, not to PyTV."
+                CLASH=1
+            fi
+        done
+    done
+    if [ "$CLASH" -eq 1 ]; then
+        log_error "Give PyTV a name of its own (--domain tv.example.com, its DNS pointing here),"
+        log_error "or take the name out of that site – or, if that site isn't used on this"
+        log_error "machine, turn it off (the file stays in sites-available):"
+        for f in /etc/nginx/sites-enabled/*; do
+            [ "$(basename "$f")" = pytv ] && continue
+            for d in "${NAMES[@]}"; do
+                site_has_name "$f" "$d" && { echo "   sudo rm $f && sudo systemctl reload nginx"; break; }
+            done
+        done
+        log_error "Nothing changed."
+        exit 1
+    fi
 
     # Keep certbot's SSL lines from the HTTPS server block, as
     # videoInterleaving's script does.
