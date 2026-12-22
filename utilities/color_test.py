@@ -112,6 +112,46 @@ def make_clip(name: str, src: list[str]) -> None:
         f.write(buf.getvalue())
 
 
+MEASURE = r"""<h2>Measured on this device</h2>
+<p id=mres>measuring… (keep this page open a few seconds)</p>
+<script>
+// each colour-bars clip drawn into a canvas, its pixels read back and set
+// against the still picture's (the local player's) at the same points: the
+// browser's own numbers, sent to the server (client-debug.log)
+(async () => {
+  const W = 960, H = 540, pts = [];
+  for (let i = 0; i < 16; i++) pts.push([Math.round(20 + i * 920 / 15), 405]);           // the grey ramp
+  for (let i = 0; i < 9; i++) pts.push([Math.round(53 + i * 106.7), 60]);               // the bars
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const cx = cv.getContext('2d', {willReadFrequently: true});
+  const read = (el) => { cx.clearRect(0, 0, W, H); cx.drawImage(el, 0, 0, W, H);
+    return pts.map(([x, y]) => Array.from(cx.getImageData(x, y, 1, 1).data.slice(0, 3))); };
+  const img = document.querySelector('img[src="colortest-bars-local.png"]');
+  await img.decode();
+  const ref = read(img), out = [navigator.userAgent];
+  const rows = [];
+  for (const v of document.querySelectorAll('video')) {
+    const src = v.getAttribute('src');
+    if (!src.startsWith('colortest-bars')) continue;
+    const name = v.parentNode.querySelector('figcaption').textContent.split(' (')[0];
+    if (v.readyState < 2) await new Promise((r) => { v.addEventListener('loadeddata', r, {once: true}); setTimeout(r, 6000); });
+    let got;
+    try { got = read(v); } catch (e) { rows.push(`${name}: not readable (${e.name})`); out.push(`${src} unreadable ${e.name}`); continue; }
+    if (got.every((p) => p[0] + p[1] + p[2] === 0)) { rows.push(`${name}: blank in a canvas`); out.push(`${src} blank`); continue; }
+    let d = 0, lg = 0, n = 0;
+    got.forEach((p, i) => { for (let c = 0; c < 3; c++) d += Math.abs(p[c] - ref[i][c]); });
+    for (let i = 2; i < 15; i++) { const a = ref[i][1] / 255, b = got[i][1] / 255; if (a > .03 && b > .03 && a < .97) { lg += Math.log(b) / Math.log(a); n++; } }
+    const diff = d / (got.length * 3), g = n ? lg / n : NaN;
+    rows.push(`${name}: off by ${diff.toFixed(1)} on average; greys as the local player's to the power ${g.toFixed(3)}`);
+    out.push(`${src} diff ${diff.toFixed(2)} pow ${g.toFixed(4)} ref ${JSON.stringify(ref.slice(0, 16).map((p) => p[1]))} got ${JSON.stringify(got.map((p) => p.join('/')))}`);
+  }
+  document.getElementById('mres').innerHTML = rows.map((r) => r.replace(/&/g, '&amp;').replace(/</g, '&lt;')).join('<br>') + '<br>(sent to the server – nothing more to do)';
+  fetch('/api/log?s=colortest&l=' + encodeURIComponent(out.join('\n')));
+})();
+</script>
+"""
+
+
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -139,7 +179,7 @@ if (!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'
   for (const v of document.querySelectorAll('video.hls'))
     v.parentNode.querySelector('figcaption').textContent += ' (this browser has no HLS: not shown)';
 </script>
-</body></html>
+{measure}</body></html>
 """
 
 
@@ -187,7 +227,7 @@ def main() -> int:
         rows.append(f"<h2>{html.escape(label)} – as the player plays it in Safari / iPhone (HLS)</h2>"
                     f"<div class=row>{''.join(figs)}</div>")
     with open(os.path.join(WEB, "colortest.html"), "w", encoding="utf-8") as f:
-        f.write(PAGE.format(rows="\n".join(rows), ua=""))
+        f.write(PAGE.format(rows="\n".join(rows), ua="", measure=MEASURE))
     print("wrote web/colortest.html (served at /web/colortest.html) and its clips:")
     for fp in sorted(glob.glob(os.path.join(WEB, "colortest*"))):
         print(f"  {os.path.basename(fp):34} {os.path.getsize(fp) / 1024:7.0f} KB")
