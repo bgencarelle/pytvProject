@@ -663,6 +663,19 @@ lack copies):
 .venv/bin/python utilities/web_copies.py --rungs 360,180           # add the slow-line sizes
 ```
 
+**Colour:** each copy's picture is tagged sRGB (H.264's transfer tag; the
+matrix and range stay BT.709 / TV, as the original's).  Apple's browsers –
+Safari, Chrome on macOS, iPhone and iPad – colour-manage video and show
+the usual BT.709 tag lighter and washed out (the "gamma shift"); tagged
+sRGB they show the colours as the local player does, which Linux,
+Windows and Android browsers do either way.  Only the tag changes, never
+the picture.  Copies made before are rewritten on the next run (no
+re-encode, seconds each; after a Save the setup page's run does it).
+`utilities/color_test.py` writes a page (`/web/colortest.html`) with
+colour bars, a frame of a video (`--video FILE --at S`) and the same
+picture under four tags, to see on any device which looks like the local
+player; `--remove` takes it away.
+
 Picture quality is `--crf`: lower is finer and bigger.  18 is about
 indistinguishable from the original, 20 (the default) very close, 23
 x264's usual.  Copies made at another setting are made again on the next

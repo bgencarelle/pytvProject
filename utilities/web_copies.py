@@ -126,7 +126,16 @@ COPY_AUDIO = {"aac", "mp3", "opus"}
 # 80 ms late (B-frames) and the sound 21 ms (AAC's lead-in), and check()
 # turns the copy down
 FRAG_MOVFLAGS = "+frag_keyframe+delay_moov+default_base_moof+global_sidx"
-FMT = "frag"                        # an index entry's "fmt": made in that layout
+# the picture's transfer tag (H.264's VUI): sRGB, not BT.709 as cameras and
+# the originals have it.  Apple's browsers (Safari, Chrome on macOS, iOS)
+# colour-manage video and show BT.709 lighter, washed out (the "gamma
+# shift"); tagged sRGB they show the values as they are – as the local
+# player (display.py: no colour management), Linux and Windows do anyway.
+# Only the tag: the picture's bytes, matrix and range are as they were
+# (utilities/color_test.py shows it per device).
+SRGB_BSF = "h264_metadata=transfer_characteristics=13"
+FMT = "frag-srgb"                   # an index entry's "fmt": made in that layout, so tagged
+                                    # (an older "frag" copy: rewritten, no re-encode)
 
 
 # ── what the channels play ──────────────────────────────────────────────────
@@ -318,7 +327,8 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
                 "-g", str(max(1, round(fps))), "-sc_threshold", "0",
                 # every frame keeps its time: no frames added or dropped
                 "-fps_mode", "passthrough",
-                *audio[r], "-movflags", FRAG_MOVFLAGS, "-map_metadata", "-1", tmps[r]]
+                *audio[r], "-bsf:v", SRGB_BSF,
+                "-movflags", FRAG_MOVFLAGS, "-map_metadata", "-1", tmps[r]]
     nice = ["nice", "-n", "19"] if shutil.which("nice") else []
     p = subprocess.Popen(nice + cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                          text=True, start_new_session=True)   # Ctrl-C is ours to pass on
@@ -361,15 +371,16 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
 
 
 def remux_frag(fp: str) -> None:
-    """Rewrite one copy in place in the fragmented layout (FRAG_MOVFLAGS):
-    the same packets, nothing re-encoded.  The new file must line up with
+    """Rewrite one copy in place in the fragmented layout (FRAG_MOVFLAGS),
+    its picture tagged sRGB (SRGB_BSF): the same packets, nothing re-encoded.  The new file must line up with
     the old one (check) before it replaces it."""
     tmp = fp + ".part.mp4"
     PARTS.add(tmp)
     nice = ["nice", "-n", "19"] if shutil.which("nice") else []
     try:
         p = subprocess.run(nice + ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                                   "-i", fp, "-map", "0", "-c", "copy", "-movflags", FRAG_MOVFLAGS,
+                                   "-i", fp, "-map", "0", "-c", "copy", "-bsf:v", SRGB_BSF,
+                                   "-movflags", FRAG_MOVFLAGS,
                                    "-map_metadata", "-1", tmp],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         if p.returncode:
@@ -964,7 +975,8 @@ def main() -> int:
             if isinstance(e, dict) and e.get("file") and e.get("fmt") != FMT
             and (real, rung) not in again and os.path.isfile(os.path.join(out_dir, e["file"]))]
     if conv:
-        print(f"{len(conv)} copies to rewrite so they start quickly (no re-encode) …")
+        print(f"{len(conv)} copies to rewrite – quick to start, the colours as the local player's in "
+              "Apple's browsers too (no re-encode) …")
         done_n, bad = 0, 0
         try:
             for k, (real, rung, fp) in enumerate(conv, 1):
