@@ -4,9 +4,10 @@ pytv_clone.py – copy one PyTV machine's channels to another over SSH: the
 channels, the site's settings, fonts and sounds, and by preset the videos –
 so both play the same channel at the same moment.
 
-    python3 utilities/pytv_clone.py pull user@server --preset pi-480           # on the Pi: a look
-    python3 utilities/pytv_clone.py pull user@server --preset pi-480 --apply   # … for real
-    python3 utilities/pytv_clone.py push pi@pi.local --preset full --apply     # from the server
+    python3 utilities/pytv_clone.py pull user@server                           # a web server: a look
+    python3 utilities/pytv_clone.py pull user@server --apply                   # … for real
+    python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply   # on a Pi
+    python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply # from the server: all
 
 pull runs on the machine that receives, push on the one that sends.  Both
 sides need this repository (--remote-repo, default the same path under the
@@ -20,10 +21,12 @@ Presets – each brings the channels, the site's settings, fonts and sounds:
            site's best picture (setup page, max_quality), the original
            where it is sent (best picture "source", or no copy) – a web
            server that plays the same as soon as it is done
-  local    … and everything: originals, every copy, captions and the
-           local player's static video – migrating a machine (a kiosk)
-  pi-480   … the 480p copies only: the videos play from their copies
-           ("copy only"); set LOCAL_QUALITY = "480" in that config.py
+  local    … for the local player (a kiosk), with its static video:
+           --quality all (the default): everything – originals, every
+           copy, captions; --quality 480 (or 1080, 720, 360, 180): only
+           what a player set to it plays – each video's copy up to that
+           size (else its lightest), or the original where it is no
+           bigger – far less to send; set LOCAL_QUALITY = "480" there
   full     … the originals only
 --no-media: the channels and settings alone, no videos – the receiving
 machine finds its own (--library DIR, as channels_sync.py import).
@@ -73,8 +76,7 @@ STAGE = ".pytv-clone"
 PRESETS = {
     #           export --videos, import --quality, a LOCAL_QUALITY hint, the static video
     "web":    ("web", None, None, False),
-    "local":  ("all", None, None, True),
-    "pi-480": ("480", "480", "480", False),
+    "local":  ("all", None, None, True),           # --quality 480: ("plays:480", "480", "480", True)
     "full":   ("source", "source", "source", False),
 }
 INFO = ("import json, os, config, chrony_status; print(json.dumps({'ref': config.REFERENCE_START_TIME, "
@@ -129,8 +131,13 @@ def local_info() -> dict:
 
 
 def media(a) -> tuple:
-    """The preset's (export --videos, import --quality, hint, static), --no-media applied."""
-    return ("none", None, None, False) if a.no_media else PRESETS[a.preset]
+    """The preset's (export --videos, import --quality, hint, static),
+    --quality and --no-media applied."""
+    if a.no_media:
+        return ("none", None, None, False)
+    if a.preset == "local" and a.quality != "all":
+        return (f"plays:{a.quality}", a.quality, a.quality, True)
+    return PRESETS[a.preset]
 
 
 def export_args(a, videos: str, static: bool) -> list[str]:
@@ -298,6 +305,8 @@ def main() -> int:
                     help="a folder of videos on the receiving machine (repeatable)")
     ap.add_argument("--no-site", action="store_true", help="keep the receiving machine's site settings")
     ap.add_argument("--no-media", action="store_true", help="the channels and settings alone, no videos")
+    ap.add_argument("--quality", default="all",
+                    help="local: all (the default), or a height – only what a player set to it plays")
     ap.add_argument("--originals-to", help="where originals go on the receiving machine (<movies>/library)")
     ap.add_argument("--list", action="store_true", help="list every file the export brings")
     ap.add_argument("--no-share", action="store_true", help="a fresh ssh login for each step")
@@ -308,6 +317,11 @@ def main() -> int:
     ap.add_argument("--ssh", default="ssh", help="how to reach it (default: ssh)")
     ap.add_argument("--clean", action="store_true", help="remove the .pytv-clone folders afterwards")
     a = ap.parse_args()
+    a.quality = str(a.quality).lower().rstrip("p")
+    if a.quality != "all" and not (a.quality.isdigit() and 100 <= int(a.quality) <= 4320):
+        ap.error("--quality: all, or a height (1080, 720, 480, 360, 180)")
+    if a.quality != "all" and a.preset != "local":
+        ap.error("--quality goes with --preset local")
     if not shutil.which("rsync"):
         print("⚠ rsync not found (apt install rsync)", file=sys.stderr)
         return 2

@@ -262,11 +262,20 @@ COPIES_FORMAT = "pytv-copies"
 
 
 def parse_videos(spec) -> tuple[list[str] | str, bool]:
-    """*spec* ("none", "source", "480", "720,480", "copies", "all", "web") →
-    (copy sizes – a list, "all" or "web" – , and the originals too?).
-    "web": what the browser player sends (web_needs), nothing else."""
-    if str(spec or "").strip().lower() == "web":
+    """*spec* ("none", "source", "480", "720,480", "copies", "all", "web",
+    "plays:480") → (copy sizes – a list, "all", "web" or "plays:480" – , and
+    the originals too?).  "web": what the browser player sends (web_needs),
+    nothing else; "plays:480": what a local player set to LOCAL_QUALITY 480
+    plays (needs(): a copy up to 480, or the original where it is no
+    bigger), nothing else."""
+    sp = str(spec or "").strip().lower()
+    if sp == "web":
         return "web", False
+    if sp.startswith("plays:"):
+        q = sp.split(":", 1)[1].rstrip("p")
+        if not (q.isdigit() and 100 <= int(q) <= 4320):
+            raise ValueError(f"--videos plays:{q}: a height, e.g. plays:480")
+        return f"plays:{q}", False
     sizes, source = [], False
     for x in str(spec or "none").lower().replace(" ", "").split(","):
         x = x.rstrip("p")
@@ -392,15 +401,20 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
             new["dur_us"] = int(ent.get("dur_us") or v["dur_us"])     # as it plays there
             new["rungs"] = {}
             want_orig = source
-            if sizes == "web":
-                # as web_player.web_copies() sees them: a copy of an original
-                # changed since is left out (its original is sent instead)
+            if sizes == "web" or str(sizes).startswith("plays:"):
+                # as web_player.web_copies() / ordering.local_file() see them: a
+                # copy of an original changed since is left out (its original
+                # plays instead)
                 there = os.path.isfile(k)
                 fresh = not there or ent.get("src") == {"size": os.stat(k).st_size,
                                                         "mtime_ns": os.stat(k).st_mtime_ns}
                 usable = {r: e for r, e in rungs.items() if isinstance(e, dict) and fresh
                           and copy_path(root, e.get("file")) and os.path.isfile(copy_path(root, e.get("file")))}
-                pick, want_orig = web_needs(usable, there, cap)
+                if sizes == "web":
+                    pick, want_orig = web_needs(usable, there, cap)
+                else:
+                    got = needs({**ent, "rungs": usable}, there, sizes.split(":")[1])
+                    pick, want_orig = ([], True) if got == ["original"] else (got, False)
                 if not usable and not there:
                     summary["missing"].append(k)
             else:
@@ -412,7 +426,7 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
                 if fp and os.path.isfile(fp) and _in(cdir, e["file"]):
                     put(fp, _in(cdir, e["file"]), f"{r}p copies")
                     new["rungs"][r] = {**e, "bytes": os.stat(fp).st_size}
-                elif sizes not in ("all", "web"):
+                elif isinstance(sizes, list):
                     summary["lack"][r] = summary["lack"].get(r, 0) + 1
             if sizes == "all" and not new["rungs"]:
                 summary["no_copies"] += 1

@@ -98,7 +98,7 @@ def main() -> int:
 
         print("pull, a look")
         b = os.path.join(t, "b")
-        code, out = run("pull", b, "pi-480")
+        code, out = run("pull", b, "local", "--quality", "480")
         check("exit 0", code == 0, out[-300:])
         check("nothing here but the staging folder", {e.split(os.sep)[0] for e in entries(b)} == {".pytv-clone"},
               str(sorted(entries(b))[:6]))
@@ -109,8 +109,8 @@ def main() -> int:
               "would come over" in out and "Total transferred file size" in out and "found" in out
               and "a look" in out)
 
-        print("pull pi-480 --apply")
-        code, out = run("pull", b, "pi-480", "--apply")
+        print("pull local --quality 480 --apply (a Pi)")
+        code, out = run("pull", b, "local", "--quality", "480", "--apply")
         check("exit 0: every channel the same timeline", code == 0, out[-400:])
         check("timeline ids as on the source", ids(b) == want, f"{ids(b)} vs {want}")
         from ordering import local_file
@@ -139,18 +139,18 @@ def main() -> int:
         check("no --library: found where they were (one machine here) → exit 0", code == 0 and ids(w2) == want,
               out[-300:])
 
-        print("push pi-480")
+        print("push local --quality 480")
         d = os.path.join(t, "d")
-        code, out = run("push", d, "pi-480")
+        code, out = run("push", d, "local", "--quality", "480")
         check("a look: exit 0, no channel there yet", code == 0 and not os.path.exists(os.path.join(d, "chan_01")),
               out[-300:])
-        code, out = run("push", d, "pi-480", "--apply")
+        code, out = run("push", d, "local", "--quality", "480", "--apply")
         check("--apply: exit 0, ids as here", code == 0 and ids(d) == want, out[-400:])
 
         print("one ssh login for the run")
         open(log, "w").close()
         socks = set(x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-"))
-        code, out = run("pull", os.path.join(t, "s"), "pi-480", "--apply")
+        code, out = run("pull", os.path.join(t, "s"), "local", "--quality", "480", "--apply")
         calls = open(log).read().splitlines()
         check("logged in once, first (ControlMaster, in the background)",
               calls and "ControlMaster=yes" in calls[0] and " -N -f " in calls[0]
@@ -161,7 +161,7 @@ def main() -> int:
               calls[-1].split(" -O ")[-1].startswith("exit")
               and set(x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")) == socks)
         open(log, "w").close()
-        run("pull", os.path.join(t, "s2"), "pi-480", "--no-share")
+        run("pull", os.path.join(t, "s2"), "local", "--quality", "480", "--no-share")
         check("--no-share: no connection sharing", "ControlPath" not in open(log).read())
 
         # the source as a web server: copies 480 and 180, best picture 360, one video
@@ -220,6 +220,28 @@ def main() -> int:
         check("the static video and its sidecar", all(
             open(os.path.join(lo, n)).read() == "static " + n for n in ("static_video.mp4", "static_video.json")))
 
+        print("local --quality: only the files a player set to it plays")
+        def local_q(q):
+            dst = os.path.join(t, "lq" + q)
+            code, out = run("pull", dst, "local", "--quality", q, "--apply")
+            rungs, _ = brought(dst)
+            origs = sorted(n for _, _, fs in os.walk(os.path.join(dst, "library")) for n in fs)
+            return code, out, dst, rungs, origs
+        code, out, lq, rungs, origs = local_q("360")
+        check("360: exit 0, ids as on the source", code == 0 and ids(lq) == want, out[-300:])
+        check("… the 180p copies only (the 480p ones are bigger)", rungs == {"180"}, str(rungs))
+        check("… an original only for the video without copies", origs == ["e.mp4"], str(origs))
+        check("… the static video too", os.path.isfile(os.path.join(lq, "static_video.mp4")))
+        check("… plays them: a 180p copy, the original for e", local_file(os.path.join(lq, "chan_01", "a.mp4"), "360", lq)[1]
+              == "180p copy" and local_file(os.path.join(lq, "hidden", "EMC", "e.mp4"), "360", lq)[1] == "original")
+        check("… hint: LOCAL_QUALITY = \"360\"", 'LOCAL_QUALITY = "360"' in out)
+        code, out, lq, rungs, origs = local_q("480")
+        check("480: the 480p copies only", code == 0 and rungs == {"480"} and origs == ["e.mp4"], f"{rungs} {origs}")
+        code, out = run("pull", os.path.join(t, "lqx"), "local", "--quality", "999x")
+        check("a bad --quality: refused", code == 2 and "--quality" in out, out[-200:])
+        code, out = run("pull", os.path.join(t, "lqx"), "web", "--quality", "480")
+        check("--quality without local: refused", code == 2 and "goes with --preset local" in out, out[-200:])
+
         print("--no-media")
         nm = os.path.join(t, "nm")
         code, out = run("pull", nm, "local", "--apply", "--no-media", "--library", lib)
@@ -254,7 +276,7 @@ def main() -> int:
         code, out, calls = wizard(wz, "pull\nuser@box\n22\nweb\n\nn\n")
         check("answered no: the look only, nothing changed", code == 0 and "the look" in out
               and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
-        code, out, calls = wizard(wz, "1\nuser@box\n\n2\n\ny\ny\n")
+        code, out, calls = wizard(wz, "1\nuser@box\n\n2\n\n\ny\ny\n")
         check("by number (pull, local), defaults: cloned, ids as on the source, ready",
               code == 0 and ids(wz) == want and "ready: plays in step" in out
               and os.path.isfile(os.path.join(wz, "static_video.mp4")), out[-400:])
@@ -262,6 +284,10 @@ def main() -> int:
               sum("ControlMaster=yes" in c for c in calls) == 1 and calls[-1].split(" -O ")[-1].startswith("exit")
               and all("ControlPath=" in c for c in calls), str(len(calls)))
         check("staging removed (asked: yes)", not os.path.exists(os.path.join(wz, ".pytv-clone")))
+        wq = os.path.join(t, "wq")
+        code, out, calls = wizard(wq, "pull\nuser@box\n22\nlocal\n480\n\ny\ny\n")
+        check("local, up to 480 (typed as the size): the 480p copies only, ready", code == 0 and ids(wq) == want
+              and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out, out[-300:])
         code, out, calls = wizard(os.path.join(t, "wz2"), "pull\nnot a host\nuser@box\nx\n22\n9\nsettings\n")
         check("a bad answer is asked again; stdin ends: stopped",
               out.count("⚠") >= 3 and "stopped" in out and not os.path.exists(os.path.join(t, "wz2", "chan_01")),
@@ -269,10 +295,10 @@ def main() -> int:
 
         print("the reference differs")
         e = os.path.join(t, "e")
-        code, out = run("pull", e, "pi-480", "--apply", env="PYTV_REFERENCE_TZ=UTC")
+        code, out = run("pull", e, "local", "--quality", "480", "--apply", env="PYTV_REFERENCE_TZ=UTC")
         check("stops: exit 2, says why", code == 2 and "reference differs" in out, out[-300:])
         check("… and nothing was done", not entries(e))
-        code, out = run("push", e, "pi-480", "--apply", env="PYTV_REFERENCE_TZ=UTC")
+        code, out = run("push", e, "local", "--quality", "480", "--apply", env="PYTV_REFERENCE_TZ=UTC")
         check("push too", code == 2 and not entries(e))
 
         print("bad input")

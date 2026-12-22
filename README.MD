@@ -966,9 +966,9 @@ python3 utilities/channels_sync.py diff /media/usb/pytv              # what play
 
 **Step by step:** `python3 utilities/clone_wizard.py` asks which way
 (this machine receives or sends), the other machine (`user@host`, its ssh
-port), what to bring (a web server, a whole machine for the local player,
-a Pi's 480p copies, the originals, or the settings alone) and where the
-originals go.  It shows the look, asks before cloning for real, and asks
+port), what to bring (a web server, a machine for the local player – all
+files, or only those up to a size –, the originals, or the settings
+alone) and where the originals go.  It shows the look, asks before cloning for real, and asks
 about removing the staging folders.  ssh logs in once for the whole
 wizard.  The same clone without questions:
 
@@ -988,11 +988,16 @@ and the site's settings (pages, guides), fonts and sounds:
   `max_quality`; none that small: its lightest), and its original only
   where the player sends it (best picture `source`, or a video with no
   copies).  Captions too.  No static video: the browser draws its own.
-- **`local`** – migrating a machine (a kiosk): everything.  Every
-  original, every copy, the captions and the local player's
-  `movies/static_video.mp4` (with its `static_video.json`).
-- `pi-480` – the 480p copies only, played copy-only (set
-  `LOCAL_QUALITY = "480"` there); `full` – the originals only.
+- **`local`** – a machine for the local player (a kiosk, a Pi), with the
+  local player's `movies/static_video.mp4` (and its `static_video.json`)
+  and the captions.  `--quality all` (the default): everything, every
+  original and every copy, so the machine can play any size.
+  `--quality 480` (or `1080`, `720`, `360`, `180`): only what a player
+  set to that size plays – each video's copy up to it (none that small:
+  its lightest), or its original where that is no bigger – far less to
+  send.  Then set `LOCAL_QUALITY = "480"` in that machine's `config.py`
+  (the clone says so; it never edits it).
+- `full` – the originals only.
 - `--no-media` – the channels and settings alone: the receiver finds its
   own videos with `--library`.
 
@@ -1014,7 +1019,7 @@ where it can, mirroring each run (an older run's files don't come along);
 python3 utilities/pytv_clone.py pull user@server                          # a web server: a look
 python3 utilities/pytv_clone.py pull user@server --apply                  # … for real
 python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply --originals-to /mnt/disk/videos
-python3 utilities/pytv_clone.py pull user@server --preset pi-480 --apply  # on a Pi: 480p copies only
+python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply  # a Pi: up to 480p
 python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
 ```
 
