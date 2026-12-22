@@ -51,7 +51,7 @@ import time
 import zipfile
 
 from channel_manager import (CHANGED_STAMP, HIDDEN_DIR, PAUSE_SENTINEL, ChannelManager,
-                             timeline_id)
+                             normalize_max_quality, timeline_id)
 from ordering import VIDEO_RE, WEB_DIR, WEB_INDEX, channel_videos, copy_path, local_file
 
 FORMAT = "pytv-channels"
@@ -262,13 +262,18 @@ COPIES_FORMAT = "pytv-copies"
 
 
 def parse_videos(spec) -> tuple[list[str] | str, bool]:
-    """*spec* ("none", "source", "480", "720,480", "copies", "all") →
-    (copy sizes – a list, or "all" – , and the originals too?)."""
+    """*spec* ("none", "source", "480", "720,480", "copies", "all", "web") →
+    (copy sizes – a list, "all" or "web" – , and the originals too?).
+    "web": what the browser player sends (web_needs), nothing else."""
+    if str(spec or "").strip().lower() == "web":
+        return "web", False
     sizes, source = [], False
     for x in str(spec or "none").lower().replace(" ", "").split(","):
         x = x.rstrip("p")
         if x in ("", "none"):
             continue
+        if x == "web":
+            raise ValueError("--videos web goes alone")
         if x == "source":
             source = True
         elif x in ("all", "copies"):
@@ -277,8 +282,26 @@ def parse_videos(spec) -> tuple[list[str] | str, bool]:
             if sizes != "all":
                 sizes.append(x)
         else:
-            raise ValueError(f"--videos: {x!r} is not none, source, copies, all or a height")
+            raise ValueError(f"--videos: {x!r} is not none, source, copies, all, web or a height")
     return sizes, source
+
+
+def web_needs(rungs: dict, there: bool, cap: str) -> tuple[list[str], bool]:
+    """What the browser player (web_player.py) can send for one video whose
+    copies are *rungs* ({rung: entry}, usable ones) and whose original is
+    *there*, with the best picture *cap* (pytv.json "max_quality"):
+    (the copies, the original too?).  "source": every copy, the original;
+    a height: every copy up to it (none: its lightest), the original only
+    if it has no copies (web_player capped(), offered())."""
+    sizes = sorted((r for r in rungs if str(r).isdigit()), key=int, reverse=True)
+    if cap == "source" or not str(cap).isdigit():
+        return sizes, there
+    fit = [r for r in sizes if int(r) <= int(cap)]
+    return (fit or sizes[-1:]), there and not sizes
+
+
+STATIC_DIR = "static"
+STATIC_FILES = ("static_video.mp4", "static_video.json")   # the local player's static (and how it was made)
 
 
 def _put(src: str, dst: str, tally: dict) -> bool:
@@ -316,10 +339,13 @@ def _load_index(root: str) -> dict:
 
 
 def export_folder(root: str, out: str, channels: list[str] | None = None, videos="none",
-                  log=None) -> dict:
+                  log=None, static: bool = False) -> dict:
     """The channels (see the top) and, by *videos* (parse_videos), their
-    copies and/or originals, into the folder *out*.  Returns a summary:
-    files and bytes put there, skipped, and the sizes some videos lack."""
+    copies and/or originals, into the folder *out*; *static*: the local
+    player's static video too (<out>/static/).  Returns a summary: files
+    and bytes put there, skipped, the sizes some videos lack, by kind
+    ("480p copies", "originals", "captions", "static": [n, bytes]), each
+    file (its path in *out*, bytes) and each original needed but not here."""
     import captions
     root = os.path.realpath(root)
     sizes, source = parse_videos(videos)
@@ -330,9 +356,28 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
     man, _ = read_bundle(data)
     tally = {"files": 0, "bytes": 0, "skipped": 0}
     summary = {"channels": [c["dir"] for c in man["channels"]], "videos": 0, "lack": {}, "tally": tally,
-               "zip": os.path.join(out, BUNDLE_ZIP), "no_copies": 0, "no_original": 0}
+               "zip": os.path.join(out, BUNDLE_ZIP), "no_copies": 0, "no_original": 0,
+               "kinds": {}, "files": [], "missing": []}
+
+    def put(src_fp, dst_fp, kind):
+        _put(src_fp, dst_fp, tally)
+        n = os.stat(src_fp).st_size
+        k = summary["kinds"].setdefault(kind, [0, 0])
+        k[0] += 1
+        k[1] += n
+        summary["files"].append((os.path.relpath(dst_fp, out), n))
+
+    if static:
+        for name in STATIC_FILES:
+            fp = os.path.join(root, name)
+            if os.path.isfile(fp):
+                put(fp, os.path.join(out, STATIC_DIR, name), "static")
     if not sizes and not source:
+        _prune(out, summary["files"], drop_json=True)
         return summary
+    cap = "source"
+    if sizes == "web":
+        cap = normalize_max_quality((man.get("site") or {}).get("max_quality"))
     index = _load_index(root)
     cdir = os.path.join(out, COPIES_DIR)
     entries: dict = {}
@@ -346,14 +391,28 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
             new = {x: ent[x] for x in ("src", "orig", "dur_src", "skip") if x in ent}
             new["dur_us"] = int(ent.get("dur_us") or v["dur_us"])     # as it plays there
             new["rungs"] = {}
-            for r in (sorted(rungs, key=lambda r: -int(r) if str(r).isdigit() else 0)
-                      if sizes == "all" else sizes):
+            want_orig = source
+            if sizes == "web":
+                # as web_player.web_copies() sees them: a copy of an original
+                # changed since is left out (its original is sent instead)
+                there = os.path.isfile(k)
+                fresh = not there or ent.get("src") == {"size": os.stat(k).st_size,
+                                                        "mtime_ns": os.stat(k).st_mtime_ns}
+                usable = {r: e for r, e in rungs.items() if isinstance(e, dict) and fresh
+                          and copy_path(root, e.get("file")) and os.path.isfile(copy_path(root, e.get("file")))}
+                pick, want_orig = web_needs(usable, there, cap)
+                if not usable and not there:
+                    summary["missing"].append(k)
+            else:
+                pick = (sorted(rungs, key=lambda r: -int(r) if str(r).isdigit() else 0)
+                        if sizes == "all" else sizes)
+            for r in pick:
                 e = rungs.get(r)
                 fp = copy_path(root, (e or {}).get("file"))
                 if fp and os.path.isfile(fp) and _in(cdir, e["file"]):
-                    _put(fp, _in(cdir, e["file"]), tally)
+                    put(fp, _in(cdir, e["file"]), f"{r}p copies")
                     new["rungs"][r] = {**e, "bytes": os.stat(fp).st_size}
-                elif sizes != "all":
+                elif sizes not in ("all", "web"):
                     summary["lack"][r] = summary["lack"].get(r, 0) + 1
             if sizes == "all" and not new["rungs"]:
                 summary["no_copies"] += 1
@@ -365,16 +424,18 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
                 if srt:
                     name = k.lstrip(os.sep) + " [captions].srt"
             if name and srt and _in(cdir, name):
-                _put(srt, _in(cdir, name), tally)
+                put(srt, _in(cdir, name), "captions")
                 new["srt"] = name
-            if source:
+            if want_orig:
                 if os.path.isfile(k):
                     rel = k.lstrip(os.sep)
-                    _put(k, os.path.join(out, ORIGINALS_DIR, rel), tally)
+                    put(k, os.path.join(out, ORIGINALS_DIR, rel), "originals")
                     new["original"] = rel
                     new.setdefault("src", {"size": os.stat(k).st_size, "mtime_ns": os.stat(k).st_mtime_ns})
                 else:
                     summary["no_original"] += 1
+                    if not new["rungs"] and k not in summary["missing"]:
+                        summary["missing"].append(k)
             entries[k] = new
             summary["videos"] += 1
             if log and summary["videos"] % 50 == 0:
@@ -382,7 +443,28 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
     with open(os.path.join(out, COPIES_JSON), "w", encoding="utf-8") as f:
         json.dump({"format": COPIES_FORMAT, "version": 1, "made": man.get("made"),
                    "sizes": sizes, "source": source, "videos": entries}, f, indent=1)
+    _prune(out, summary["files"])
     return summary
+
+
+def _prune(out: str, files: list, drop_json: bool = False) -> None:
+    """An export folder used again: what this export didn't put there goes
+    (another run's copies, originals, static video – they would be sent and
+    imported with it).  Only inside its own sub-folders."""
+    keep = {os.path.normpath(rel) for rel, _ in files}
+    if drop_json and os.path.isfile(os.path.join(out, COPIES_JSON)):
+        os.remove(os.path.join(out, COPIES_JSON))
+    for sub in (COPIES_DIR, ORIGINALS_DIR, STATIC_DIR):
+        top = os.path.join(out, sub)
+        for dp, ds, fs in os.walk(top, topdown=False):
+            for n in fs:
+                fp = os.path.join(dp, n)
+                if os.path.normpath(os.path.relpath(fp, out)) not in keep:
+                    os.remove(fp)
+            if dp != top and not os.listdir(dp):
+                os.rmdir(dp)
+        if os.path.isdir(top) and not os.listdir(top):
+            os.rmdir(top)
 
 
 def export_sizes(root: str, channels: list[str] | None = None) -> dict:
@@ -787,6 +869,17 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
         return plan
     tally = {"files": 0, "bytes": 0, "skipped": 0}
     pre_notes: list[str] = []
+    for name in STATIC_FILES if folder else ():           # the local player's static
+        s_fp = os.path.join(folder, STATIC_DIR, name)
+        if os.path.isfile(s_fp):
+            d_fp = os.path.join(root, name)
+            if not (os.path.isfile(d_fp) and _same_file(s_fp, d_fp)):
+                tmp = d_fp + ".part"
+                shutil.copy2(s_fp, tmp)
+                os.replace(tmp, d_fp)
+                tally["files"] += 1
+                tally["bytes"] += os.stat(d_fp).st_size
+                pre_notes.append(f"{name}: the exporting machine's")
     if folder:
         web = os.path.join(root, WEB_DIR)
         os.makedirs(web, exist_ok=True)
@@ -845,6 +938,15 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
     plan["copies_tally"] = tally if folder else None
     plan["plays"] = plays(root, data)
     return plan
+
+
+def _same_file(a: str, b: str) -> bool:
+    """The same bytes (size first: a static video is small)."""
+    if os.path.getsize(a) != os.path.getsize(b):
+        return False
+    import hashlib
+    h = lambda p: hashlib.sha1(open(p, "rb").read()).digest()   # noqa: E731
+    return h(a) == h(b)
 
 
 def _only(ent: dict, quality) -> dict:

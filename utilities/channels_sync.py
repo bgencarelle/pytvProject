@@ -24,7 +24,10 @@ names (chan_01, hidden/EMC) or a hidden channel's name (EMC).
 
 --videos: none (the default: the zip alone), source (the originals), one
 or more copy sizes (480, or 720,480: utilities/web_copies.py's copies),
-copies (every size there is) or all (every size and the originals).  With
+copies (every size there is), all (every size and the originals) or web
+(what the browser player sends: the copies up to the site's best picture,
+the originals only where it sends them – see channel_bundle.web_needs).
+--static: the local player's static video too.  --list: every file.  With
 videos the export is a folder – channels.zip, copies.json, pytv-copies/,
 originals/ – since the files are big: on the same disk they are hard
 links, else copies, and a file already there with the same size is
@@ -85,7 +88,9 @@ def main() -> int:
     ap.add_argument("paths", nargs="*", help="the export (a .zip, or a folder); missing: the folders to search")
     ap.add_argument("--movies", default=os.path.join(ROOT, getattr(config, "MOVIES_PATH", "movies")))
     ap.add_argument("--channels", action="append", help="only these channels (1,2,hidden/EMC; repeatable)")
-    ap.add_argument("--videos", default="none", help="none, source, 480 / 720,480, copies, all")
+    ap.add_argument("--videos", default="none", help="none, source, 480 / 720,480, copies, all, web")
+    ap.add_argument("--static", action="store_true", help="export: the local player's static video too")
+    ap.add_argument("--list", action="store_true", help="export: list every file")
     ap.add_argument("--library", action="append", default=[], help="a folder of videos here (repeatable)")
     ap.add_argument("--originals-to", help="import: where the export's originals go (movies/library)")
     ap.add_argument("--originals-in-place", action="store_true",
@@ -126,7 +131,7 @@ def main() -> int:
     if not a.zip:
         sys.exit("give the export (a .zip, or a folder)")
     if a.what == "export":
-        if not sizes and not source and a.zip.lower().endswith(".zip"):
+        if not sizes and not source and not a.static and a.zip.lower().endswith(".zip"):
             data = cb.export_bundle(movies, chans)
             with open(a.zip, "wb") as f:
                 f.write(data)
@@ -134,10 +139,20 @@ def main() -> int:
         else:
             if os.path.isfile(a.zip):
                 sys.exit(f"{a.zip} is a file: with videos the export is a folder")
-            s = cb.export_folder(movies, a.zip, chans, a.videos, log=print)
+            s = cb.export_folder(movies, a.zip, chans, a.videos, log=print, static=a.static)
             t = s["tally"]
             print(f"wrote {a.zip}: {len(s['channels'])} channel(s), {s['videos']} video(s); "
                   f"{t['files']} file(s) put there ({t['bytes'] / 1e9:.2f} GB), {t['skipped']} already there")
+            total = sum(b for _, b in s["kinds"].values())
+            for kind, (n, b) in sorted(s["kinds"].items(), key=lambda x: -x[1][1]):
+                print(f"  {kind:<16} {n:>6} file(s)  {b / 1e9:8.2f} GB")
+            if s["kinds"]:
+                print(f"  {'in all':<16} {sum(n for n, _ in s['kinds'].values()):>6} file(s)  {total / 1e9:8.2f} GB")
+            if a.list:
+                for rel, b in s["files"]:
+                    print(f"    {b / 1e6:9.1f} MB  {rel}")
+            for k in s["missing"]:
+                print(f"  ⚠ missing here (no original, no copy): {k}")
             for r, n in sorted(s["lack"].items()):
                 print(f"  ⚠ {n} video(s) have no {r}p copy (utilities/web_copies.py --rungs {r} makes them)")
             if s["no_copies"]:

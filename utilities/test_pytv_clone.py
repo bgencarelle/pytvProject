@@ -64,7 +64,8 @@ def main() -> int:
         fake = os.path.join(t, "fakessh")
         with open(fake, "w") as f:
             # as ssh: options (rsync passes "-l user"), the host, then the command
-            f.write('#!/bin/bash\nwhile [[ "$1" == -* ]]; do [[ "$1" == -[lpioF] ]] && shift; shift; done\n'
+            # (and logs each call: the shared login is checked from it)
+            f.write('#!/bin/bash\necho "$*" >> "${FAKE_LOG:-/dev/null}"\nwhile [[ "$1" == -* ]]; do [[ "$1" == -[lpioFO] ]] && shift; shift; done\n'
                     'shift\nexec env $FAKE_ENV bash -c "$*"\n')
         os.chmod(fake, 0o755)
         src, lib = os.path.join(t, "src"), os.path.join(t, "lib")
@@ -84,6 +85,7 @@ def main() -> int:
         subprocess.run([sys.executable, os.path.join(ROOT, "utilities", "web_copies.py"), "--movies", src,
                         "--rungs", "480", "--min-free", "0"], check=True, capture_output=True)
         want = ids(src)
+        log = os.path.join(t, "ssh.log")
 
         def run(what, dst, preset, *extra, env=""):
             os.makedirs(dst, exist_ok=True)
@@ -91,7 +93,7 @@ def main() -> int:
             r = subprocess.run(TOOL + [what, "user@box", "--preset", preset, "--ssh", fake,
                                        "--remote-repo", ROOT, "--movies", here, "--remote-movies", there,
                                        *extra], capture_output=True, text=True,
-                               env=dict(os.environ, FAKE_ENV=env))
+                               env=dict(os.environ, FAKE_ENV=env, FAKE_LOG=log))
             return r.returncode, r.stdout + r.stderr
 
         print("pull, a look")
@@ -144,6 +146,98 @@ def main() -> int:
               out[-300:])
         code, out = run("push", d, "pi-480", "--apply")
         check("--apply: exit 0, ids as here", code == 0 and ids(d) == want, out[-400:])
+
+        print("one ssh login for the run")
+        open(log, "w").close()
+        socks = set(x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-"))
+        code, out = run("pull", os.path.join(t, "s"), "pi-480", "--apply")
+        calls = open(log).read().splitlines()
+        check("logged in once, first (ControlMaster, in the background)",
+              calls and "ControlMaster=yes" in calls[0] and " -N -f " in calls[0]
+              and sum("ControlMaster=yes" in c for c in calls) == 1, calls[0] if calls else "")
+        check("every ssh and rsync after it: over that connection",
+              len(calls) > 3 and all("ControlPath=" in c for c in calls), str(len(calls)))
+        check("closed at the end, its socket folder removed",
+              calls[-1].split(" -O ")[-1].startswith("exit")
+              and set(x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")) == socks)
+        open(log, "w").close()
+        run("pull", os.path.join(t, "s2"), "pi-480", "--no-share")
+        check("--no-share: no connection sharing", "ControlPath" not in open(log).read())
+
+        # the source as a web server: copies 480 and 180, best picture 360, one video
+        # without copies, a static video
+        subprocess.run([sys.executable, os.path.join(ROOT, "utilities", "web_copies.py"), "--movies", src,
+                        "--rungs", "180", "--min-free", "0"], check=True, capture_output=True)
+        clip(os.path.join(lib, "e.mp4"), 9)
+        os.symlink(os.path.join(lib, "e.mp4"), os.path.join(src, "hidden", "EMC", "e.mp4"))
+        with open(os.path.join(src, "pytv.json"), "w") as f:
+            json.dump({"remote_key": "secret-of-src", "pause_cards": True, "max_quality": "360"}, f)
+        for n in ("static_video.mp4", "static_video.json"):
+            with open(os.path.join(src, n), "w") as f:
+                f.write("static " + n)
+        with contextlib.redirect_stdout(io.StringIO()):
+            build_all_playlists(src)
+        want = ids(src)
+
+        def brought(movies):
+            """The copies (by rung) and originals that came: from movies/.web/index.json."""
+            idx = json.load(open(os.path.join(movies, ".web", "index.json")))
+            rungs = {r for e in idx.values() for r in (e.get("rungs") or {})}
+            return rungs, os.path.isdir(os.path.join(movies, "library"))
+
+        print("pull web: what the web player sends")
+        code, out = run("pull", os.path.join(t, "wl"), "web")
+        check("a look: by kind, the total", "180p copies" in out and "in all" in out and "originals" in out,
+              out[:600])
+        check("… not the 480p copies (better than the best picture)", "480p copies" not in out)
+        code, out = run("pull", os.path.join(t, "wl"), "web", "--list")
+        check("--list: every file", "pytv-copies/" in out and "originals/" in out and " MB " in out)
+        wb = os.path.join(t, "wb")
+        code, out = run("pull", wb, "web", "--apply")
+        check("--apply: exit 0, ids as on the source", code == 0 and ids(wb) == want, out[-400:])
+        check("… ready", "ready: plays in step" in out or "isn't synced" in out, out[-200:])
+        rungs, origs = brought(wb)
+        check("the 180p copies only", rungs == {"180"}, str(rungs))
+        orig = [os.path.relpath(os.path.join(dp, n), os.path.join(wb, "library"))
+                for dp, _, fs in os.walk(os.path.join(wb, "library")) for n in fs]
+        check("an original only for the video without copies", origs and [os.path.basename(x) for x in orig]
+              == ["e.mp4"], str(orig))
+        check("no static video (the web player draws its own)", not os.path.exists(os.path.join(wb, "static_video.mp4")))
+        import web_player
+        mp = web_player.web_copies(wb)["map"]
+        check("the web player there finds the copies", len(mp) == 3 and all("180" in v for v in mp.values()),
+              str({os.path.basename(k): sorted(v) for k, v in mp.items()}))
+
+        print("push local: everything, to --originals-to")
+        lo, keep = os.path.join(t, "lo"), os.path.join(t, "big-disk")
+        code, out = run("push", lo, "local", "--apply", "--originals-to", keep)
+        check("exit 0, ids as here", code == 0 and ids(lo) == want, out[-400:])
+        rungs, _ = brought(lo)
+        check("every copy", rungs == {"480", "180"}, str(rungs))
+        got = sorted(n for _, _, fs in os.walk(keep) for n in fs)
+        check("every original, in --originals-to (not movies/library)",
+              got == ["a.mp4", "b.mp4", "c.mp4", "e.mp4"] and not os.path.exists(os.path.join(lo, "library")), str(got))
+        check("the static video and its sidecar", all(
+            open(os.path.join(lo, n)).read() == "static " + n for n in ("static_video.mp4", "static_video.json")))
+
+        print("--no-media")
+        nm = os.path.join(t, "nm")
+        code, out = run("pull", nm, "local", "--apply", "--no-media", "--library", lib)
+        check("the channels alone: exit 0, same ids, no videos came", code == 0 and ids(nm) == want
+              and not [f for _, _, fs in os.walk(os.path.join(nm, ".web")) for f in fs if f.endswith((".mp4", ".json"))]
+              and not os.path.exists(os.path.join(nm, "library"))
+              and not os.path.exists(os.path.join(nm, "static_video.mp4")), out[-300:])
+
+        print("a video the source can't bring")
+        os.rename(os.path.join(lib, "e.mp4"), os.path.join(t, "e.away"))
+        try:
+            code, out = run("pull", os.path.join(t, "ms"), "web")
+            check("named: no original, no copy", "missing here (no original, no copy)" in out
+                  and "e.mp4" in out, out[-500:])
+            code, out = run("pull", os.path.join(t, "ms"), "web", "--apply")
+            check("--apply: exit 1, not ready", code == 1 and "not ready" in out, out[-300:])
+        finally:
+            os.rename(os.path.join(t, "e.away"), os.path.join(lib, "e.mp4"))
 
         print("the reference differs")
         e = os.path.join(t, "e")

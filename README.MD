@@ -965,22 +965,48 @@ python3 utilities/channels_sync.py diff /media/usb/pytv              # what play
 ```
 
 **Machine to machine over SSH** (`utilities/pytv_clone.py`) does the
-export, the copy (rsync, resumable) and the import in one go – `pull` on
-the machine that receives, `push` on the one that sends; both need this
-repository and SSH with a key.  Presets: `web` (channels and settings, no
-videos: the receiver finds its own with `--library`), `pi-480` (with the
-480p copies, played copy-only – set `LOCAL_QUALITY = "480"` there) and
-`full` (with the originals, into `movies/library`).  Without `--apply` it
-only looks (what would come over, the import's plan).  It stops when the
-two `config.py` have a different `REFERENCE_START_TIME` / `REFERENCE_TZ`,
-never sends the remote key, never edits `config.py`, and reports each
-channel's timeline id.  It stages in `movies/.pytv-clone/` on both sides
-(hard links where it can; `--clean` removes it afterwards).
+export, the copy (rsync, resumable) and the import in one go: `pull` on
+the machine that receives, `push` on the one that sends.  Both need this
+repository.  ssh logs in **once** per run, with a key or the password
+typed at ssh's own prompt (the tool never sees or keeps it).  Every later
+ssh and rsync step goes over that one connection, and it is closed at the
+end (`--no-share`: a fresh login each step).  When it finishes, the
+receiving machine plays in step at once: its players pick the channels up
+by themselves.  Every preset brings the channels, hidden ones included,
+and the site's settings (pages, guides), fonts and sounds:
+
+- **`web`** (the default) – a web server: what the browser player sends.
+  That is each video's copies up to the site's best picture (setup page,
+  `max_quality`; none that small: its lightest), and its original only
+  where the player sends it (best picture `source`, or a video with no
+  copies).  Captions too.  No static video: the browser draws its own.
+- **`local`** – migrating a machine (a kiosk): everything.  Every
+  original, every copy, the captions and the local player's
+  `movies/static_video.mp4` (with its `static_video.json`).
+- `pi-480` – the 480p copies only, played copy-only (set
+  `LOCAL_QUALITY = "480"` there); `full` – the originals only.
+- `--no-media` – the channels and settings alone: the receiver finds its
+  own videos with `--library`.
+
+Originals go to `--originals-to DIR` on the receiving machine (default
+`movies/library`); copies always into its `movies/.web`, where its
+players look.  Without `--apply` it only looks: what the export brings by
+kind (copies of each size, originals, captions, static) and in all,
+every file with `--list`, each video the source can't bring (no original
+and no copy there), and the import's plan.  It stops when the two
+`config.py` have a different `REFERENCE_START_TIME` / `REFERENCE_TZ`,
+never sends the remote key and never edits `config.py`.  It ends with
+**`ready: plays in step`** or what isn't ready: a channel on another
+timeline, a video missing, or the receiving machine's clock not synced
+(chrony).  It stages in `movies/.pytv-clone/` on both sides, hard links
+where it can, mirroring each run (an older run's files don't come along);
+`--clean` removes it afterwards.
 
 ```bash
-python3 utilities/pytv_clone.py pull user@server --preset pi-480          # on the Pi: a look
-python3 utilities/pytv_clone.py pull user@server --preset pi-480 --apply
-python3 utilities/pytv_clone.py push pi@pi.local --preset full --apply    # from the server
+python3 utilities/pytv_clone.py pull user@server                          # a web server: a look
+python3 utilities/pytv_clone.py pull user@server --apply                  # … for real
+python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply --originals-to /mnt/disk/videos
+python3 utilities/pytv_clone.py pull user@server --preset pi-480 --apply  # on a Pi: 480p copies only
 python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
 ```
 
@@ -988,7 +1014,9 @@ python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # anot
   `hidden/EMC`, or just `EMC` for a hidden channel.
 - `--videos`: `none` (the default: the zip alone), `source` (the
   originals), one or more copy sizes (`480`, `720,480`), `copies` (every
-  size there is) or `all` (every size and the originals).
+  size there is), `all` (every size and the originals) or `web` (what the
+  browser player sends, as the clone's `web` preset).  `--static` adds the
+  local player's static video, `--list` lists every file.
 
 The folder holds `channels.zip` (as above), `copies.json` (each video's
 entry from `movies/.web/index.json`, only the sizes exported, with its
