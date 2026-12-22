@@ -13,6 +13,9 @@ the local player draws it (a PNG, worked out with display.py's own matrix)
 next to the same clip with four transfer tags: BT.709 (as now), sRGB, gamma
 2.2 and unspecified – the one that looks like the PNG on a device is the
 tag for the copies.  Only the tag differs: the pictures are the same bytes.
+A second row per picture plays it as Safari and iPhones get the copies –
+fragmented, as HLS (hls.py) – with the transfer tag in the H.264 stream
+and in the MP4 header's colr box set apart: old, now, both sRGB, neither.
 
     python3 utilities/color_test.py                   # colour bars + a grey ramp
     python3 utilities/color_test.py --video FILE --at 12   # + a frame of a real video
@@ -45,6 +48,39 @@ def ff(*args, out=None):
     if r.returncode:
         sys.exit(f"ffmpeg: {r.stderr.decode()[-400:]}")
     return r.stdout
+
+
+# the HLS row (Safari and iPhones play the copies as HLS, hls.py): the copy's
+# layout, the transfer tag in the H.264 stream and, separately, in the MP4
+# header's colr box – the copies now: stream sRGB, box BT.709
+HLS_TAGS = [("old", 1, 1, "stream BT.709, header BT.709 – the copies before"),
+            ("now", 13, 1, "stream sRGB, header BT.709 – the copies now"),
+            ("both", 13, 13, "stream sRGB, header sRGB"),
+            ("none", 2, 2, "stream unspecified, header unspecified")]
+FRAG = "+frag_keyframe+delay_moov+default_base_moof+global_sidx"
+
+
+def set_colr(fp: str, trc: int) -> None:
+    """The MP4 header's colr (nclx) transfer field, in place (2 bytes)."""
+    with open(fp, "r+b") as f:
+        b = f.read(1 << 16)
+        i = b.find(b"colrnclx")
+        if i < 0:
+            sys.exit(f"{fp}: no colr box")
+        f.seek(i + 10)
+        f.write(trc.to_bytes(2, "big"))
+
+
+def make_hls(name: str) -> None:
+    import hls
+    base = os.path.join(WEB, f"colortest-{name}-709.mp4")
+    for tag, sps, box, _ in HLS_TAGS:
+        mp4 = os.path.join(WEB, f"colortest-{name}-hls-{tag}.mp4")
+        ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={sps}",
+           "-movflags", FRAG, mp4)
+        set_colr(mp4, box)
+        with open(mp4[:-4] + ".m3u8", "wb") as f:
+            f.write(hls.playlist(mp4, os.path.basename(mp4)))
 
 
 def make_clip(name: str, src: list[str]) -> None:
@@ -96,7 +132,12 @@ changed. On this device, which clip looks like the first picture &ndash; not
 lighter, not darker? Compare the grey steps and the black.</p>
 {rows}
 <p style="opacity:.7">{ua}</p>
-<script>document.querySelector('p:last-of-type').textContent = navigator.userAgent;</script>
+<script>
+document.querySelector('p:last-of-type').textContent = navigator.userAgent;
+if (!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))
+  for (const v of document.querySelectorAll('video.hls'))
+    v.parentNode.querySelector('figcaption').textContent += ' (this browser has no HLS: not shown)';
+</script>
 </body></html>
 """
 
@@ -136,6 +177,14 @@ def main() -> int:
             figs.append(f'<figure><video src="colortest-{name}-{tag}.mp4" muted playsinline autoplay loop>'
                         f'</video><figcaption>{k}. {html.escape(what)}</figcaption></figure>')
         rows.append(f"<h2>{html.escape(label)}</h2><div class=row>{''.join(figs)}</div>")
+        make_hls(name)
+        figs = [f'<figure class="ref"><img src="colortest-{name}-local.png" alt="">'
+                f'<figcaption>the local player</figcaption></figure>']
+        for k, (tag, _, _, what) in enumerate(HLS_TAGS, 1):
+            figs.append(f'<figure><video class=hls src="colortest-{name}-hls-{tag}.m3u8" muted playsinline '
+                        f'autoplay loop></video><figcaption>H{k}. {html.escape(what)}</figcaption></figure>')
+        rows.append(f"<h2>{html.escape(label)} – as the player plays it in Safari / iPhone (HLS)</h2>"
+                    f"<div class=row>{''.join(figs)}</div>")
     with open(os.path.join(WEB, "colortest.html"), "w", encoding="utf-8") as f:
         f.write(PAGE.format(rows="\n".join(rows), ua=""))
     print("wrote web/colortest.html (served at /web/colortest.html) and its clips:")
