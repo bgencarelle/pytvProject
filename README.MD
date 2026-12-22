@@ -84,6 +84,20 @@ Creates `movies/` with empty channel folders (`chan_01` … `chan_57`); add
 your video files to them, or use the setup page below.  Empty folders are
 not channels.
 
+**Updating:** run `bash bootstrap.sh` again, from anywhere.  It brings
+the code up to date (a fast-forward from the branch's upstream), updates
+the system packages and the `.venv`, then puts what runs the old code
+onto the new: `pytv-web` / `pytv-setup` restarted if they run from this
+copy, a running local player told (it restarts itself in place), the
+autostart launcher rewritten if `setup_autostart.sh` changed – and if
+`setup_server.sh` changed, it says the command that applies it.  It ends
+with what changed (old commit → new).  Local changes in the update's
+way, or local commits that went another way: it stops, says what to do,
+and changes nothing.  No network: it says so and sets up the code that
+is there.  An existing `movies/` is left as it is (the 57 empty channel
+folders are made on a fresh install only).  `--no-pull`: the code as it
+is (the clone uses it, so both machines run the same commit).
+
 An active conda environment (`(base)` in the prompt) or another venv
 doesn't matter: `bootstrap.sh`, `runPytv.sh` and the clone wizard leave
 it out for their own run (`utilities/leave_envs.sh` – they say so) and

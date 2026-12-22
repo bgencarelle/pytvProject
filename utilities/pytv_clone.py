@@ -347,7 +347,7 @@ def install(a, remote: Remote, found: str | None) -> str:
         else:
             print(f"\n── bootstrap.sh on {'this machine' if a.what == 'pull' else a.host} (sudo may ask its password) ──",
                   flush=True)
-            r = run(f"cd {q} && bash bootstrap.sh", tty=True)
+            r = run(f"cd {q} && bash bootstrap.sh --no-pull", tty=True)   # this commit, as here
             if r.returncode != 0:
                 raise Stop(f"bootstrap.sh failed (exit {r.returncode}) – see above")
     if a.server:

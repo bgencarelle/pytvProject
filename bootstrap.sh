@@ -1,19 +1,47 @@
 #!/bin/bash
 #
-# PyTV Bootstrap Script
+# PyTV Bootstrap Script – sets PyTV up, and keeps an installation up to date:
+# run it again whenever (bash bootstrap.sh, from anywhere).
 #
-# This script will set up or update the PyTV environment from
-# within the project directory.
+# 1. Updates the code: git fetch, then a fast-forward to the branch's
+#    upstream.  Local changes in the way, or local commits that diverge:
+#    stops and says what to do (nothing changed).  No network: says so and
+#    sets up the code that is here.  When bootstrap.sh itself was updated,
+#    the new one carries on.
+# 2. Installs or updates the system dependencies – macOS (Homebrew) or
+#    Linux (APT): GStreamer, OpenGL, chrony (the clock in sync across
+#    devices), ffmpeg.
+# 3. A fresh install: movies/ with the 57 channel folders (chan_01 … chan_57);
+#    an existing one's movies are left as they are.
+# 4. The Python environment (.venv, from the system's Python, which has
+#    GStreamer's bindings; rebuilt if it can't load them) and its packages.
+# 5. After an update, what runs the old code is brought onto the new: the
+#    pytv-web / pytv-setup services restarted (sudo), a running local player
+#    told (it restarts itself in place), the autostart launcher rewritten if
+#    setup_autostart.sh changed; setup_server.sh changed: says to re-run it.
+#    Then what changed, old commit → new.
 #
-# 1. Updates the Git repository via pull.
-# 2. Installs all system dependencies for macOS (via Homebrew) or Linux (via APT),
-#    including chrony for clock sync between devices and ffmpeg for test videos.
-# 3. Creates the 57 channel directories (movies/chan_01 to movies/chan_57).
-# 4. Creates a Python virtual environment (.venv) and installs Python packages.
-#
+#   bash bootstrap.sh              # set up, or update
+#   bash bootstrap.sh --no-pull    # this code as it is (the clone: both machines the same commit)
 
 # Exit immediately if any command fails
 set -e
+
+cd "$(dirname "${BASH_SOURCE[0]}")"            # the repository, wherever it is run from
+
+NO_PULL=false
+OLD_HEAD=""                                     # (set when the updated bootstrap.sh carries on)
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --no-pull) NO_PULL=true ;;
+        --updated-from) OLD_HEAD="$2"; shift ;;
+        -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "unknown option: $1 (--help)"; exit 2 ;;
+    esac
+    shift
+done
+FRESH=false; [ -d .venv ] || FRESH=true
+UPDATE_NOTE=""
 
 # An active conda environment or another venv: left out for this run, so
 # the .venv is built from the system's Python (it has GStreamer's bindings)
@@ -36,15 +64,59 @@ if [ ! -d ".git" ]; then
     exit 1
 fi
 
-# Pull the latest changes (skipped on a local branch with no upstream,
-# e.g. one with patches applied by `git am`)
-if git rev-parse --abbrev-ref --symbolic-full-name @{u} &> /dev/null; then
-    git pull
+if [ -n "$OLD_HEAD" ]; then
+    echo "(bootstrap.sh was updated – the new one carries on)"
+elif [ "$NO_PULL" = true ]; then
+    OLD_HEAD="$(git rev-parse HEAD)"
+    UPDATE_NOTE="--no-pull: the code as it is ($(git rev-parse --short HEAD))"
+    echo "$UPDATE_NOTE"
+elif ! git rev-parse --abbrev-ref --symbolic-full-name @{u} &> /dev/null; then
+    OLD_HEAD="$(git rev-parse HEAD)"
+    UPDATE_NOTE="no upstream for this branch: the code as it is ($(git rev-parse --short HEAD))"
+    echo "Current branch has no upstream; skipping the update."
 else
-    echo "Current branch has no upstream; skipping git pull."
+    OLD_HEAD="$(git rev-parse HEAD)"
+    UP="$(git rev-parse --abbrev-ref --symbolic-full-name @{u})"
+    if ! git fetch --quiet; then
+        UPDATE_NOTE="not updated: git fetch failed (no network?) – the code as it is ($(git rev-parse --short HEAD))"
+        echo "WARNING: $UPDATE_NOTE"
+    elif git merge-base --is-ancestor HEAD "$UP"; then
+        if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$UP")" ]; then
+            if ! git merge --ff-only --quiet "$UP"; then
+                echo ""
+                echo "ERROR: the update can't be put in: local changes are in its way:"
+                git status --short --untracked-files=no | sed 's/^/    /'
+                echo "  Keep them:  git stash && bash bootstrap.sh && git stash pop"
+                echo "  Drop them:  git checkout -- . && bash bootstrap.sh"
+                echo "Nothing changed."
+                exit 1
+            fi
+        fi
+    elif git merge-base --is-ancestor "$UP" HEAD; then
+        UPDATE_NOTE="local commits not in $UP yet: nothing to update"
+        echo "$UPDATE_NOTE"
+    else
+        echo ""
+        echo "ERROR: this copy and $UP have gone different ways (local commits):"
+        git log --oneline "$UP..HEAD" | sed 's/^/    here: /' | head -5
+        echo "  To take the update:  git pull --rebase && bash bootstrap.sh"
+        echo "  (or throw the local commits away:  git reset --hard $UP)"
+        echo "Nothing changed."
+        exit 1
+    fi
+    # bootstrap.sh itself updated: the new one does the rest (bash reads a
+    # script as it goes – the old one must not carry on in the new file)
+    if ! git diff --quiet "$OLD_HEAD" HEAD -- bootstrap.sh; then
+        exec bash bootstrap.sh --updated-from "$OLD_HEAD"
+    fi
 fi
-
-echo "Successfully updated project."
+NEW_HEAD="$(git rev-parse HEAD)"
+if [ "$OLD_HEAD" != "$NEW_HEAD" ]; then
+    echo "Updated: $(git rev-parse --short "$OLD_HEAD") → $(git rev-parse --short "$NEW_HEAD")" \
+         "($(git rev-list --count "$OLD_HEAD..$NEW_HEAD") commit(s))"
+else
+    echo "The code is up to date ($(git rev-parse --short HEAD))."
+fi
 
 
 # --- 2. Install System Dependencies ---
@@ -67,7 +139,7 @@ case "$(uname -s)" in
      fi
 
      echo "Updating Homebrew..."
-     brew update
+     brew update || echo "WARNING: brew update failed (no network?) – installing from what it has"
 
      echo "Installing GStreamer dependencies..."
      brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav pygobject3
@@ -92,7 +164,7 @@ case "$(uname -s)" in
      fi
 
      echo "Updating APT package list..."
-     sudo apt-get update
+     sudo apt-get update || echo "WARNING: apt-get update failed (no network?) – installing from what it has"
 
      echo "Installing GStreamer dependencies..."
      sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
@@ -124,23 +196,20 @@ esac
 echo "System dependencies installed."
 
 
-# --- 3. Create Channel Directories (01-57) ---
+# --- 3. Channel Directories (01-57): a fresh install only ---
 
-echo "Creating 57 channel directories (movies/chan_01 to movies/chan_57)..."
-mkdir -p movies
-
-for i in $(seq 1 57); do
-    # Format the number with a leading zero (e.g., 01, 08, 57)
-    CHAN_DIR=$(printf "chan_%02d" $i)
-
-    # Create the directory
-    mkdir -p "movies/$CHAN_DIR"
-
-    # Add a .gitkeep file so the empty directory can be tracked by Git
-    touch "movies/$CHAN_DIR/.gitkeep"
-done
-
-echo "Channel directories created."
+if [ -d movies ]; then
+    echo "movies/ is there: its channels are left as they are."
+else
+    echo "Creating 57 channel directories (movies/chan_01 to movies/chan_57)..."
+    mkdir -p movies
+    for i in $(seq 1 57); do
+        CHAN_DIR=$(printf "chan_%02d" $i)      # chan_01 … chan_57
+        mkdir -p "movies/$CHAN_DIR"
+        touch "movies/$CHAN_DIR/.gitkeep"      # so the empty folder can be kept by Git
+    done
+    echo "Channel directories created."
+fi
 
 
 # --- 4. Create Python Environment & Install Packages ---
@@ -157,9 +226,11 @@ fi
 
 # A venv made from another Python (e.g. with conda active) cannot see gi:
 # rebuild it from $SYS_PYTHON.
+VENV_REBUILT=false
 if [ -d "$VENV_DIR" ] && ! "$VENV_DIR/bin/python" -c "$GI_CHECK" &> /dev/null; then
-    echo "Existing '$VENV_DIR' cannot load GStreamer (gi) - it was probably made"
-    echo "with a different Python (conda?). Recreating it from $SYS_PYTHON..."
+    VENV_REBUILT=true
+    echo "Existing '$VENV_DIR' cannot load GStreamer (gi) - it was made with a"
+    echo "different Python (conda?), or that Python was updated. Recreating it from $SYS_PYTHON..."
     rm -rf "$VENV_DIR"
 fi
 
@@ -200,13 +271,65 @@ else
     echo "Warning: runPytv.sh not found. Skipping chmod."
 fi
 
+
+# --- 5. After an update: what runs the old code, onto the new ---
+
+CHANGED=false
+[ "$OLD_HEAD" != "$NEW_HEAD" ] || [ "$VENV_REBUILT" = true ] && CHANGED=true
+DONE=()
+changed_since() { [ "$OLD_HEAD" != "$NEW_HEAD" ] && ! git diff --quiet "$OLD_HEAD" "$NEW_HEAD" -- "$@"; }
+if [ "$CHANGED" = true ] && [ "$FRESH" = false ]; then
+    # the web player's services (setup_server.sh) running from this copy: restarted
+    if command -v systemctl &> /dev/null; then
+        for svc in pytv-web pytv-setup; do
+            if systemctl is-active --quiet "$svc" 2>/dev/null &&
+               [ "$(systemctl show -p WorkingDirectory --value "$svc" 2>/dev/null)" = "$PWD" ]; then
+                if sudo systemctl restart "$svc"; then DONE+=("$svc restarted")
+                else echo "WARNING: couldn't restart $svc – sudo systemctl restart $svc"; fi
+            fi
+        done
+    fi
+    # a running local player (and anything else on that folder): a Save's
+    # stamp – it notices its code changed and restarts itself in place
+    MOVIES_ABS="$("$VENV_DIR/bin/python" -c 'import config, os; print(os.path.abspath(config.MOVIES_PATH))' 2>/dev/null || true)"
+    if [ -n "$MOVIES_ABS" ] && [ -d "$MOVIES_ABS" ]; then
+        touch "$MOVIES_ABS/.pytv-changed" && DONE+=("a running local player told (it restarts itself on the new code)")
+    fi
+    # autostart (setup_autostart.sh) for this copy: rewritten if that script changed
+    LAUNCHER="$HOME/.local/bin/pytv-autostart"
+    if [ -f "$LAUNCHER" ] && [ "$(sed -n 's/^# repo: //p' "$LAUNCHER")" = "$PWD" ] && changed_since setup_autostart.sh; then
+        Q="$(sed -n 's/^export PYTV_LOCAL_QUALITY=//p' "$LAUNCHER" | tr -d "'\"")"
+        if bash setup_autostart.sh ${Q:+--quality "$Q"} > /dev/null; then DONE+=("autostart rewritten${Q:+ (quality $Q)}")
+        else echo "WARNING: couldn't rewrite autostart – bash setup_autostart.sh${Q:+ --quality $Q}"; fi
+    fi
+    # the web server's setup changed: it needs sudo and this machine's
+    # choices (its movies folder; the domains are kept) – said, not run
+    if command -v systemctl &> /dev/null && systemctl cat pytv-web &> /dev/null && changed_since setup_server.sh; then
+        M="$(systemctl show -p ExecStart --value pytv-web 2>/dev/null | sed -n 's/.*--movies \([^ ;]*\).*/\1/p')"
+        DONE+=("setup_server.sh changed – to apply it:  bash setup_server.sh${M:+ --movies $M}")
+    fi
+fi
+
 echo ""
 echo "-------------------------------------"
-echo " Bootstrap Complete!"
-echo "-------------------------------------"
-echo ""
-echo "To run the application:"
-echo "1. Add your video files to the 'movies/chan_NN' folders."
-echo "2. Run:   bash runPytv.sh"
+if [ "$FRESH" = true ]; then
+    echo " Bootstrap Complete!"
+    echo "-------------------------------------"
+    echo ""
+    echo "To run the application:"
+    echo "1. Add your video files to the 'movies/chan_NN' folders."
+    echo "2. Run:   bash runPytv.sh"
+else
+    echo " PyTV is up to date"
+    echo "-------------------------------------"
+    if [ "$OLD_HEAD" != "$NEW_HEAD" ]; then
+        echo "Updated $(git rev-parse --short "$OLD_HEAD") → $(git rev-parse --short "$NEW_HEAD"):"
+        git log --oneline --no-decorate "$OLD_HEAD..$NEW_HEAD" | head -15 | sed 's/^/    /'
+        n="$(git rev-list --count "$OLD_HEAD..$NEW_HEAD")"; [ "$n" -gt 15 ] && echo "    … and $((n - 15)) more"
+    else
+        echo "${UPDATE_NOTE:-The code was up to date ($(git rev-parse --short HEAD))}; dependencies checked."
+    fi
+    for d in ${DONE[@]+"${DONE[@]}"}; do echo "  · $d"; done
+fi
 echo ""
 
