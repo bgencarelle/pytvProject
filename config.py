@@ -5,7 +5,13 @@ Configuration settings for the TV emulator.
 import datetime
 import os
 import time
-FPS   = 30
+# The main loop's rate: twice the videos' (as videoInterleaving's FPS 60 for
+# IPS 30).  GStreamer releases each frame when due; the loop draws it at its
+# next pass, so a frame waits up to one pass – at 30 a pass every 33 ms beat
+# against 40 ms frames (picture ~25 ms behind the sound, measured), at 50
+# ~10 ms.  utilities/bench.py --fps N measures it (frame_err).
+FPS   = 50
+VIDEO_FPS = 25               # the videos' rate (PAL): the timecode's frames
 
 EPOCH = time.time()          # single constant
 SINGLE_VID_PAUSE = True

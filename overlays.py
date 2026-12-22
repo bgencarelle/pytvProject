@@ -352,5 +352,5 @@ def draw_overlay(
         ttxt = f"{static_elapsed:04.1f}s"
     else:
         off = max(0, ch_mgr.locate(ch_num, now, effective_ref)[1]) / 1_000_000
-        ttxt = _fmt_hmsf(off, config.FPS)
+        ttxt = _fmt_hmsf(off, config.VIDEO_FPS)
     _boxed(display, ttxt, FS, small_pt, WHITE, sw - 10, sh - 10, "br")

@@ -524,13 +524,21 @@ class FrameClock:
         self.start = self._next
 
     def tick(self, fps: float) -> None:
-        period = 1.0 / fps if fps else 0.0
+        """Wait for the next deadline on a fixed grid (videoInterleaving's
+        advance_tick).  A late pass skips the ticks it missed but never
+        waits for another, and the grid is kept: the deadline after a late
+        one is on time again, not a whole period from the late moment."""
+        if not fps:
+            return
+        period = 1.0 / fps
         self._next += period
         now = time.monotonic()
-        if self._next > now:
-            time.sleep(self._next - now)
-        else:
-            self._next = now            # running late: don't try to catch up
+        late = now - self._next
+        if late > 0.001:
+            self._next += int(late // period) * period
+        wait = self._next - now
+        if wait > 0:
+            time.sleep(wait)
 
     def ms(self) -> int:
         """Milliseconds since start (pygame.time.get_ticks replacement)."""
