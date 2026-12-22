@@ -22,8 +22,12 @@ and says what to fix.  --check: only that (exit 0 ready, 3 no PyTV there,
 4 not set up, 5 no web player service).  --install: sets the receiving
 machine up first – a push to a machine without PyTV copies this
 repository there (git, at this commit; its origin as here) and runs its
-bootstrap.sh (sudo asks for its password there); --server also runs
-setup_server.sh (the web player's service; --domain NAME, else by IP).
+bootstrap.sh (sudo asks for its password there).  On the receiving
+machine, with or without --install: --server runs setup_server.sh (the web
+player as a service, nginx; --domain NAME, else by its address);
+--autostart runs setup_autostart.sh (the local player starts with the
+desktop, and again if it stops; at the local preset's --quality; --login:
+the desktop logs in by itself, a Raspberry Pi).
 
 ssh logs in once – a key, or the password typed at its own
 prompt (this tool never sees it) – and every later ssh and rsync of the
@@ -175,10 +179,12 @@ class Remote:
                        f"{(r.stderr or r.stdout).strip()[-300:]}") from None
         # what is set up, asked of the shell (an older PyTV doesn't say)
         got = self.sh('[ -x .venv/bin/python ] && echo venv; command -v rsync >/dev/null && echo rsync; '
+                      '{ [ -f ~/.config/autostart/pytv.desktop ] || [ -f ~/Library/LaunchAgents/fun.pytv.autostart.plist ]; }'
+                      ' && echo autostart; '
                       'echo "repo=$(pwd -P)"; echo "commit=$(git rev-parse HEAD 2>/dev/null)"')
         lines = (got.stdout or "").splitlines()
         kv = dict(ln.split("=", 1) for ln in lines if "=" in ln)
-        info.update(venv="venv" in lines, rsync="rsync" in lines)
+        info.update(venv="venv" in lines, rsync="rsync" in lines, autostart="autostart" in lines)
         info.setdefault("repo", kv.get("repo") or self.repo)
         if not info.get("commit") and kv.get("commit"):
             info["commit"] = kv["commit"]
@@ -249,7 +255,9 @@ def machine_info(repo: str = ROOT) -> dict:
             "commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
             "venv": os.path.isfile(os.path.join(repo, ".venv", "bin", "python")), "gst": gst,
             "rsync": bool(shutil.which("rsync")), "git": bool(shutil.which("git")),
-            "web_service": (svc.get("pytv-web") or {}).get("state"), "setup": True}
+            "web_service": (svc.get("pytv-web") or {}).get("state"), "setup": True,
+            "autostart": any(os.path.isfile(os.path.expanduser(f)) for f in
+                             ("~/.config/autostart/pytv.desktop", "~/Library/LaunchAgents/fun.pytv.autostart.plist"))}
 
 
 def local_info() -> dict:
@@ -287,23 +295,30 @@ def checklist(here: dict, there: dict, a, host: str) -> int:
                    + ("" if recv.get("chrony", True) else " – sudo apt install chrony"))
     if a.preset == "web" and not a.no_media and recv.get("setup", True) and recv.get("web_service") != "active":
         fix.append(f"{names[0]}: no web player service (pytv-web) – setup_server.sh "
-                   f"--movies {recv['movies']} (--install --server does)")
+                   f"--movies {recv['movies']} (--server does)")
         code = code or 5
+    notes = []
+    if a.preset == "local" and not a.no_media and recv.get("setup", True) and recv.get("autostart") is False:
+        notes.append(f"{names[0]}: the local player isn't started by itself – setup_autostart.sh "
+                     "(--autostart does)")
     if (here.get("commit") and there.get("commit") and here["commit"] != there["commit"]):
         fix.append(f"the two run different PyTV code ({here['commit'][:8]} here, {there['commit'][:8]} "
                    f"on {host}): bring them to the same (git pull, bootstrap.sh) – a newer scheduler can "
                    "play another timeline")
     for f in fix:
         print(f"  ⚠ {f}")
+    for n in notes:
+        print(f"  · {n}")
     if not fix:
         print("  ✓ set up, the same PyTV code")
     return code
 
 
 def install(a, remote: Remote, found: str | None) -> str:
-    """Set the receiving machine up (--install): PyTV copied there if it
-    hasn't it (push), its bootstrap.sh if no .venv, setup_server.sh with
-    --server.  Returns the repository there (push) or here (pull)."""
+    """Set the receiving machine up: with --install PyTV copied there if
+    it hasn't it (push) and its bootstrap.sh if no .venv; setup_server.sh
+    with --server, setup_autostart.sh with --autostart.  Returns the
+    repository there (push) or here (pull)."""
     if a.what == "pull":
         run = lambda cmd, tty=False: subprocess.run(["bash", "-c", cmd], cwd=ROOT)  # noqa: E731
         repo = ROOT
@@ -311,12 +326,14 @@ def install(a, remote: Remote, found: str | None) -> str:
         run = lambda cmd, tty=False: remote.raw(cmd, tty=tty, capture=False)  # noqa: E731
         repo = found
         if not repo:
+            if not a.install:
+                raise NoPyTV(f"PyTV isn't on {a.host} – --install copies it there first")
             repo = a.remote_repo or default_remote_repo()
             copy_repo(remote, repo)
     q = ('"$HOME"/' + shlex.quote(repo[2:])) if repo.startswith("~/") else shlex.quote(repo)
     has_venv = (os.path.isfile(os.path.join(ROOT, ".venv", "bin", "python")) if a.what == "pull"
                 else remote.raw(f"[ -x {q}/.venv/bin/python ]").returncode == 0)
-    if not has_venv or a.bootstrap:
+    if a.install and (not has_venv or a.bootstrap):
         if a.no_bootstrap:
             print("(--no-bootstrap: bootstrap.sh not run)")
         else:
@@ -334,6 +351,19 @@ def install(a, remote: Remote, found: str | None) -> str:
         r = run(f"cd {q} && bash setup_server.sh " + " ".join(shlex.quote(x) for x in args), tty=True)
         if r.returncode != 0:
             raise Stop(f"setup_server.sh failed (exit {r.returncode}) – see above")
+    if a.autostart:
+        args = (["--quality", a.quality] if a.preset == "local" and a.quality != "all" else []) + \
+               (["--login"] if a.login else [])
+        there_ = "this machine" if a.what == "pull" else a.host
+        has = (os.path.isfile(os.path.join(ROOT, "setup_autostart.sh")) if a.what == "pull"
+               else remote.raw(f"[ -f {q}/setup_autostart.sh ]").returncode == 0)
+        if not has:
+            raise Stop(f"PyTV on {there_} is older – it has no setup_autostart.sh: update it first "
+                       "(git pull there, or --install --bootstrap)")
+        print(f"\n── setup_autostart.sh on {there_} ──", flush=True)
+        r = run(f"cd {q} && bash setup_autostart.sh " + " ".join(shlex.quote(x) for x in args), tty=a.login)
+        if r.returncode != 0:
+            raise Stop(f"setup_autostart.sh failed (exit {r.returncode}) – see above")
     return repo
 
 
@@ -621,8 +651,13 @@ def main() -> int:
                                                            "there if missing, its bootstrap.sh if no .venv")
     ap.add_argument("--bootstrap", action="store_true", help="with --install: run bootstrap.sh even if set up")
     ap.add_argument("--no-bootstrap", action="store_true", help=argparse.SUPPRESS)   # tests
-    ap.add_argument("--server", action="store_true", help="with --install: also setup_server.sh (the web player)")
-    ap.add_argument("--domain", action="append", default=[], help="with --server: its domain (else by IP)")
+    ap.add_argument("--server", action="store_true",
+                    help="the receiving machine: setup_server.sh (the web player as a service)")
+    ap.add_argument("--domain", action="append", default=[], help="with --server: its domain (else by its address)")
+    ap.add_argument("--autostart", action="store_true",
+                    help="the receiving machine: setup_autostart.sh (the local player starts with the desktop)")
+    ap.add_argument("--login", action="store_true",
+                    help="with --autostart: the desktop logs in by itself at boot (Raspberry Pi; sudo)")
     ap.add_argument("--movies", help="this machine's movies folder (default: config.py's)")
     ap.add_argument("--remote-movies", help="the other machine's movies folder (default: its config.py's)")
     ap.add_argument("--remote-repo", help="the PyTV repository there (default: found)")
@@ -639,8 +674,10 @@ def main() -> int:
         return 2
     share = Shared(a.ssh, a.host, not a.no_share)
     a.ssh = share.ssh                                   # rsync -e too
-    if (a.server or a.bootstrap) and not a.install:
-        ap.error("--server / --bootstrap go with --install")
+    if a.bootstrap and not a.install:
+        ap.error("--bootstrap goes with --install")
+    if (a.domain and not a.server) or (a.login and not a.autostart):
+        ap.error("--domain goes with --server, --login with --autostart")
     remote = Remote(a.host, a.ssh, a.remote_repo or default_remote_repo())
     try:
         share.open()
@@ -649,7 +686,7 @@ def main() -> int:
             print(f"PyTV on {a.host}: {found} (found)")
         if not found and a.what == "pull":
             raise Stop(f"no PyTV on {a.host} (the sending machine) – nothing to clone from there")
-        if a.install:
+        if a.install or a.server or a.autostart:
             got = install(a, remote, found)
             if a.what == "push":
                 found = got

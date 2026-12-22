@@ -14,10 +14,13 @@
 # originals go.  PyTV is found on the other machine by itself, and the
 # movies folders on both.  It then checks the receiving machine is set up
 # and offers what is missing: PyTV itself (copied there, this commit, and
-# its bootstrap.sh run), bootstrap.sh, the web player's service
-# (setup_server.sh).  Then it shows the look (what would come over, the import's
+# its bootstrap.sh run) or bootstrap.sh.  Then it shows the look (what would come over, the import's
 # plan) and asks before cloning for real; the end says "ready: plays in
-# step" or what isn't.
+# step" or what isn't.  Last it offers to set the receiving machine up to
+# run by itself: the web server (setup_server.sh: the web player as a
+# service, nginx – by its address or a domain) and/or autostart
+# (setup_autostart.sh: the local player starts with the desktop, and again
+# if it stops; the desktop logging in by itself on a Raspberry Pi).
 #
 # ssh logs in once for the whole wizard – a key, or the password at ssh's
 # own prompt (never seen or kept here) – and the look and the clone both go
@@ -201,7 +204,6 @@ echo
 echo "── checking both machines ──"
 "${TOOL[@]}" "${args[@]}" --check
 rc=$?
-asked5=0
 while [ $rc -ne 0 ]; do
   case $rc in
     3) menu go "PyTV isn't on $host. Install it there?" yes \
@@ -213,15 +215,7 @@ while [ $rc -ne 0 ]; do
          yes "yes – bootstrap.sh (sudo asks its password)" no "no – stop here"
        [ "$go" = yes ] || { echo "nothing changed"; exit 0; }
        "${TOOL[@]}" "${args[@]}" --install --bootstrap --check ;;
-    5) [ $asked5 -eq 1 ] && break                         # set up once: carry on
-       asked5=1
-       menu go "The web player isn't set up as a service on $recv. Set it up now (setup_server.sh)?" later \
-         ip "yes – reached by its address (no domain)" domain "yes – with a domain… (type it)" \
-         later "not now – clone anyway (start it yourself later)"
-       [ "$go" = later ] && break
-       dom=()
-       if [ "$go" = domain ]; then typed d "domain, e.g. tv.example.com" ok_host; dom=(--domain "$d"); fi
-       "${TOOL[@]}" "${args[@]}" --install --server ${dom[@]+"${dom[@]}"} --check ;;
+    5) break ;;                                         # the web server: offered after the clone
     *) echo; echo "it stopped (above) – nothing changed"; exit 2 ;;
   esac
   rc=$?
@@ -245,4 +239,31 @@ echo
 echo "── cloning ──"
 extra=(--apply); [ "$clean" = yes ] && extra+=(--clean)
 "${TOOL[@]}" "${args[@]}" "${extra[@]}"
-exit $?
+rc=$?
+[ $rc -eq 2 ] && exit 2
+
+# running by itself: the web server and/or the local player's autostart
+case "$what" in web) def=server ;; local|full) def=autostart ;; *) def=none ;; esac
+echo
+menu then "Also set $recv up to run by itself?" "$def" \
+  server "the web server – setup_server.sh: the web player as a service, nginx" \
+  autostart "autostart – the local player starts with the desktop, and again if it stops" \
+  both "both" \
+  none "nothing more"
+[ "$then" = none ] && exit $rc
+steps=()
+if [ "$then" = server ] || [ "$then" = both ]; then
+  menu how "How is the web server reached?" ip ip "by its address (no domain)" domain "with a domain… (type it)"
+  steps+=(--server)
+  if [ "$how" = domain ]; then typed d "domain, e.g. tv.example.com" ok_host; steps+=(--domain "$d"); fi
+fi
+if [ "$then" = autostart ] || [ "$then" = both ]; then
+  steps+=(--autostart)
+  menu lg "Log the desktop in by itself at boot (a Raspberry Pi; sudo asks)?" yes \
+    yes "yes – it plays after a power cut, nobody logs in" no "no – someone logs in"
+  [ "$lg" = yes ] && steps+=(--login)
+fi
+echo
+echo "── setting $recv up ──"
+"${TOOL[@]}" "${args[@]}" "${steps[@]}" --check
+case $? in 0|5) exit $rc ;; *) exit 2 ;; esac

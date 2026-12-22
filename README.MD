@@ -422,6 +422,26 @@ bash runPytv.sh
 
 The script sets up a virtual environment, installs dependencies, runs `playlist_builder.py`, and starts the application.
 
+### 5. Start by itself (an installation: a kiosk, a Pi)
+
+```bash
+bash setup_autostart.sh                  # starts with the desktop, and again if it stops
+bash setup_autostart.sh --quality 480    # … playing the 480p copies (config.py untouched)
+bash setup_autostart.sh --login          # … and the desktop logs in by itself at boot (Raspberry Pi)
+bash setup_autostart.sh --status         # / --remove / --dry-run
+```
+
+It adds the local player to the desktop's own autostart
+(`~/.config/autostart/pytv.desktop`; a LaunchAgent on macOS).  Both run
+`~/.local/bin/pytv-autostart`, which starts `runPytv.sh` and logs to
+`pytv-local.log`.  After a crash it starts it again 3 s later; after a
+quit (exit 0) it stays off until the next start.  `touch
+~/.pytv-autostart-off` keeps it off without removing anything.  `--login`
+uses `raspi-config` on a Raspberry Pi (sudo asks); elsewhere it says
+where your desktop's automatic login is.  Nothing outside your home is
+changed except by `--login`.  The clone (`pytv_clone.py --autostart`,
+or the wizard's last question) sets it up on the receiving machine.
+
 ---
 
 ## Browser player
@@ -972,10 +992,13 @@ bring (a web server; a machine for the local player, with its **max
 quality**: all, 1080p … 180p; the originals; or the settings alone) and
 where the originals go.  PyTV is found on the other machine by itself.
 It then checks both machines and offers what the receiving one is
-missing: PyTV itself (copied there and its `bootstrap.sh` run), the
-`bootstrap.sh` setup, or the web player's service (`setup_server.sh`, by
-its address or with a domain).  It shows the look, then asks before
-cloning for real and about removing the staging folders.  ssh logs in
+missing: PyTV itself (copied there and its `bootstrap.sh` run) or the
+`bootstrap.sh` setup.  It shows the look, then asks before cloning for
+real and about removing the staging folders.  Last it asks whether to set
+the receiving machine up to run by itself: the web server
+(`setup_server.sh`, by its address or with a domain), autostart of the
+local player (`setup_autostart.sh`, and the desktop logging in by itself
+on a Raspberry Pi), both, or nothing.  ssh logs in
 once for the whole wizard; `sudo` on the other machine asks for its
 password at its own prompt.  Only a machine, port or folder no menu has is typed,
 after picking "other…".  The same clone without questions:
@@ -1003,8 +1026,16 @@ there, 4 not set up, 5 no web player service).  `--install` sets the
 receiving machine up first.  A `push` to a machine without PyTV copies
 this repository there (a git bundle at this commit, its `origin` as
 here, so its `bootstrap.sh` can `git pull`) and runs its `bootstrap.sh`,
-whose `sudo` asks for its password there.  `--install --server` also
-runs `setup_server.sh` (`--domain NAME`, else by its address).  A clone to
+whose `sudo` asks for its password there.  On the receiving machine, with or without `--install`:
+
+- `--server` runs `setup_server.sh`: the web player as a service,
+  behind nginx (`--domain NAME`, else reached by its address).
+- `--autostart` runs `setup_autostart.sh`: the local player starts with
+  the desktop, at the local preset's `--quality` (`--login`: the desktop
+  logs in by itself, on a Raspberry Pi).
+
+The wizard asks this last, after the clone: the web server, autostart,
+both, or nothing.  A clone to
 a machine that isn't set up stops and says `--install`.  ssh logs in **once** per run, with a key or the password
 typed at ssh's own prompt (the tool never sees or keeps it).  Every later
 ssh and rsync step goes over that one connection, and it is closed at the
@@ -1060,6 +1091,7 @@ python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --
 python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
 python3 utilities/pytv_clone.py push pi@kiosk.local --check               # is it set up?
 python3 utilities/pytv_clone.py push me@new-vps --install --server --domain tv.example.com --apply
+python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --quality 480 --apply --autostart --login
 ```
 
 - `--channels`: all (the default), some or one – `1` or `01`, `chan_01`,

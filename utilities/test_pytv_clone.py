@@ -287,17 +287,17 @@ def main() -> int:
 
         wz = os.path.join(t, "wz")
         # which way, machine, port, what, originals, clone?
-        # (no web player service here: asked to set it up – "not now")
-        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\nlater\nno\n")
+        # (no web player service here: said by the check, offered after the clone)
+        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\nno\n")
         check("the machines in ~/.ssh/config offered (no wildcards), other… last",
               "1. box" in out and "2. kiosk" in out and "3. other…" in out and "*" not in out.split("machine")[1][:80],
               out[:900])
         check("both machines checked; the missing web player service offered",
-              "checking both machines" in out and "isn't set up as a service on this machine" in out, out[-600:])
+              "checking both machines" in out and "no web player service (pytv-web)" in out, out[-600:])
         check("picked no: the look only, nothing changed", code == 0 and "the look" in out
               and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
         # by number, defaults: pull, box, 22, local, max quality all, movies/library, yes, yes
-        code, out, calls = wizard(wz, "1\n\n\n2\n\n\n1\n\n")
+        code, out, calls = wizard(wz, "1\n\n\n2\n\n\n1\n\nnone\n")
         check("by number with the defaults (local, all): cloned, ids as on the source, ready",
               code == 0 and ids(wz) == want and "ready: plays in step" in out
               and os.path.isfile(os.path.join(wz, "static_video.mp4")) and brought(wz)[0] == {"480", "180"}, out[-400:])
@@ -308,9 +308,15 @@ def main() -> int:
         check("its socket folder removed", not [x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")
                                                  and x not in socks])
         wq = os.path.join(t, "wq")
-        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\nyes\nyes\n")
+        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\nyes\nyes\nautostart\nno\n")
         check("local, max quality 480 (picked by name): the 480p copies only, ready", code == 0 and ids(wq) == want
               and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out and "Max quality" in out, out[-300:])
+        lt = os.path.join(home, ".local", "bin", "pytv-autostart")
+        check("… then autostart picked: set up on the receiving machine, at quality 480",
+              "Also set this machine up to run by itself?" in out
+              and os.path.isfile(os.path.join(home, ".config", "autostart", "pytv.desktop")) and os.path.isfile(lt)
+              and "export PYTV_LOCAL_QUALITY=480" in open(lt).read() and f"# repo: {ROOT}" in open(lt).read(),
+              out[-400:])
         code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\nno\n")
         check("other… : typed (asked again when wrong); another port goes to ssh",
               out.count("⚠") >= 2 and any("-p 2222 " in c for c in calls) and "not cloned" in out, out[-400:])
@@ -401,6 +407,24 @@ def main() -> int:
         os.symlink(os.path.join(ROOT, ".venv"), os.path.join(fresh, ".venv"))      # as bootstrap.sh makes it
         code, out = run("push", src, "local", "--check", env="HOME=" + h3, repo=None)
         check("set up (its .venv): --check 0 for local", code == 0 and "✓ set up" in out, out[-300:])
+        check("… the local player not started by itself: said", "isn't started by itself" in out
+              and "--autostart" in out, out[-300:])
+        if os.path.isfile(os.path.join(fresh, "setup_autostart.sh")):      # as an older PyTV there
+            os.remove(os.path.join(fresh, "setup_autostart.sh"))
+        code, out = run("push", src, "local", "--autostart", env="HOME=" + h3, repo=None)
+        check("--autostart, an older PyTV there (no setup_autostart.sh): stops, says update it",
+              code == 2 and "has no setup_autostart.sh" in out, out[-300:])
+        shutil.copy(os.path.join(ROOT, "setup_autostart.sh"), fresh)          # as after an update
+        code, out = run("push", src, "local", "--quality", "480", "--autostart", "--check", env="HOME=" + h3,
+                        repo=None)
+        lt3 = os.path.join(h3, ".local", "bin", "pytv-autostart")
+        check("--autostart: set up there, in its PyTV, at the preset's quality", code == 0
+              and os.path.isfile(os.path.join(h3, ".config", "autostart", "pytv.desktop"))
+              and f"# repo: {fresh}" in open(lt3).read() and "PYTV_LOCAL_QUALITY=480" in open(lt3).read()
+              and "isn't started by itself" not in out, out[-400:])
+        for bad, why in ((["--login"], "--login with --autostart"), (["--domain", "x.example"], "--domain goes with")):
+            code, out = run("push", src, "local", *bad, env="HOME=" + h3, repo=None)
+            check(f"{bad[0]} alone: refused", code == 2 and why in out, out[-200:])
         code, out = run("push", src, "web", "--check", env="HOME=" + h3, repo=None)
         check("… web: 5, no web player service, says setup_server.sh", code == 5 and "setup_server.sh" in out, out[-300:])
         r = subprocess.run(TOOL + ["push", "user@box", "--ssh", fake, "--movies", src, "--preset", "local", "--apply"],
