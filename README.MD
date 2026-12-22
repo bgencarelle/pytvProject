@@ -993,12 +993,14 @@ quality**: all, 1080p … 180p; the originals; or the settings alone) and
 where the originals go.  PyTV is found on the other machine by itself.
 It then checks both machines and offers what the receiving one is
 missing: PyTV itself (copied there and its `bootstrap.sh` run) or the
-`bootstrap.sh` setup.  It shows the look, then asks before cloning for
-real and about removing the staging folders.  Last it asks whether to set
-the receiving machine up to run by itself: the web server
-(`setup_server.sh`, by its address or with a domain), autostart of the
-local player (`setup_autostart.sh`, and the desktop logging in by itself
-on a Raspberry Pi), both, or nothing.  ssh logs in
+`bootstrap.sh` setup.  With the other questions, before anything runs, it asks what to set up
+on the receiving machine after the clone so it runs by itself: the web
+server (`setup_server.sh`, with a domain – asked there and then – or by
+its address), autostart of the local player (`setup_autostart.sh`, and
+the desktop logging in by itself on a Raspberry Pi), both, or nothing.
+It shows the plan, logs in, checks, shows the look, then asks before
+cloning for real and about removing the staging folders; after the clone
+it sets up what was picked.  ssh logs in
 once for the whole wizard; `sudo` on the other machine asks for its
 password at its own prompt.  Only a machine, port or folder no menu has is typed,
 after picking "other…".  The same clone without questions:
@@ -1034,8 +1036,8 @@ whose `sudo` asks for its password there.  On the receiving machine, with or wit
   the desktop, at the local preset's `--quality` (`--login`: the desktop
   logs in by itself, on a Raspberry Pi).
 
-The wizard asks this last, after the clone: the web server, autostart,
-both, or nothing.  A clone to
+The wizard asks this with its other questions (the web server's domain
+too) and does it after the clone.  A clone to
 a machine that isn't set up stops and says `--install`.  ssh logs in **once** per run, with a key or the password
 typed at ssh's own prompt (the tool never sees or keeps it).  Every later
 ssh and rsync step goes over that one connection, and it is closed at the

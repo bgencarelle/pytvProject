@@ -308,7 +308,7 @@ def main() -> int:
         wz = os.path.join(t, "wz")
         # which way, machine, port, what, originals, clone?
         # (no web player service here: said by the check, offered after the clone)
-        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\n\nno\n")      # (originals too? no)
+        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\n\nnone\nno\n")      # (originals too? no; then: nothing)
         check("the machines in ~/.ssh/config offered (no wildcards), other… last",
               "1. box" in out and "2. kiosk" in out and "3. other…" in out and "*" not in out.split("machine")[1][:80],
               out[:900])
@@ -317,7 +317,7 @@ def main() -> int:
         check("picked no: the look only, nothing changed", code == 0 and "the look" in out
               and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
         # by number, defaults: pull, box, 22, local, max quality all, movies/library, yes, yes
-        code, out, calls = wizard(wz, "1\n\n\n2\n\n\n1\n\nnone\n")
+        code, out, calls = wizard(wz, "1\n\n\n2\n\n\nnone\n1\n\n")
         check("by number with the defaults (local, all): cloned, ids as on the source, ready",
               code == 0 and ids(wz) == want and "ready: plays in step" in out
               and os.path.isfile(os.path.join(wz, "static_video.mp4")) and brought(wz)[0] == {"480", "180"}, out[-400:])
@@ -328,16 +328,17 @@ def main() -> int:
         check("its socket folder removed", not [x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")
                                                  and x not in socks])
         wq = os.path.join(t, "wq")
-        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\n\nyes\nyes\nautostart\nno\n")
+        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\n\nautostart\nno\nyes\nyes\n")
         check("local, max quality 480 (picked by name): the 480p copies only, ready", code == 0 and ids(wq) == want
               and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out and "Max quality" in out, out[-300:])
         lt = os.path.join(home, ".local", "bin", "pytv-autostart")
-        check("… then autostart picked: set up on the receiving machine, at quality 480",
-              "Also set this machine up to run by itself?" in out
+        check("… then autostart picked (asked before the login): set up on the receiving machine, at quality 480",
+              "After the clone, set this machine up to run by itself?" in out
+              and out.index("run by itself?") < out.index("logging in to")
               and os.path.isfile(os.path.join(home, ".config", "autostart", "pytv.desktop")) and os.path.isfile(lt)
               and "export PYTV_LOCAL_QUALITY=480" in open(lt).read() and f"# repo: {ROOT}" in open(lt).read(),
               out[-400:])
-        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\nno\n")
+        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\n\nno\n")
         check("other… : typed (asked again when wrong); another port goes to ssh",
               out.count("⚠") >= 2 and any("-p 2222 " in c for c in calls) and "not cloned" in out, out[-400:])
         # at a terminal: ↑/↓ (j/k, a number) and Enter, nothing typed
@@ -363,7 +364,9 @@ def main() -> int:
                         return
         # way ↓ (push), machine ↓ (kiosk), port, what j j k (local), max quality 4 (480),
         # the originals too (no), where they go
-        for k in (b"\x1b[B", b"\r", b"\x1b[B", b"\r", b"\r", b"j", b"j", b"k", b"\r", b"4", b"\r", b"\r", b"\r"):
+        # then (autostart, the default for local), the desktop's login (yes)
+        for k in (b"\x1b[B", b"\r", b"\x1b[B", b"\r", b"\r", b"j", b"j", b"k", b"\r", b"4", b"\r", b"\r", b"\r",
+                  b"\r", b"\r"):
             rd(0.3)
             os.write(fd, k)
         rd(1.5)
@@ -374,6 +377,13 @@ def main() -> int:
         check("at a terminal: picked with the arrow keys, highlighted, nothing typed",
               "The receiving machine" in txt and "Max quality" in txt and "logging in to kiosk" in txt
               and "Bring the original files as well?" in txt and "\x1b[7m ❯" in txt, txt[-300:])
+        # the web server and its domain: asked with the rest, shown in the plan; not set up without a clone
+        code, out, calls = wizard(os.path.join(t, "wd"), "pull\nbox\n22\nweb\n\n\nserver\n\ntv.example.com\nno\n")
+        check("the web server's domain asked up front (the default: with a domain), in the plan",
+              "How is the web server reached?" in out and "then: the web server at tv.example.com" in out
+              and out.index("the plan") < out.index("logging in to"), out[:1500][-700:])
+        check("… not cloned: nothing set up", code == 0 and "not cloned" in out and "setting this machine up" not in out,
+              out[-300:])
         code, out, calls = wizard(os.path.join(t, "wz4"), "pull\nbox\n9\n")
         check("a wrong pick is asked again; the end of input stops, nothing changed",
               "⚠ 1–2" in out and "stopped" in out and code == 2 and not os.path.exists(os.path.join(t, "wz4", "chan_01")),
@@ -455,7 +465,7 @@ def main() -> int:
               and ids(os.path.join(fresh, "movies")) == want and "ready: plays in step" in r.stdout,
               (r.stdout + r.stderr)[-400:])
         # the wizard, PyTV nowhere there (its home: only the ssh config): offered, picked no
-        code, out, calls = wizard(os.path.join(t, "f3"), "push\nbox\n22\nweb\n\n\nno\n", "--remote-repo", "")
+        code, out, calls = wizard(os.path.join(t, "f3"), "push\nbox\n22\nweb\n\n\nnone\nno\n", "--remote-repo", "")
         check("the wizard: PyTV not there – offers to install it; no: nothing changed",
               code == 0 and "PyTV isn't on box. Install it there?" in out and "nothing changed" in out
               and not os.path.exists(os.path.join(home, "pytvProject")), out[-400:])

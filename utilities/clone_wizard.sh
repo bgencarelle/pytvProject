@@ -16,11 +16,12 @@
 # and offers what is missing: PyTV itself (copied there, this commit, and
 # its bootstrap.sh run) or bootstrap.sh.  Then it shows the look (what would come over, the import's
 # plan) and asks before cloning for real; the end says "ready: plays in
-# step" or what isn't.  Last it offers to set the receiving machine up to
-# run by itself: the web server (setup_server.sh: the web player as a
-# service, nginx – by its address or a domain) and/or autostart
-# (setup_autostart.sh: the local player starts with the desktop, and again
-# if it stops; the desktop logging in by itself on a Raspberry Pi).
+# step" or what isn't.  Asked with the rest, before anything runs: after
+# the clone, set the receiving machine up to run by itself – the web server
+# (setup_server.sh: the web player as a service, nginx – with a domain or
+# by its address) and/or autostart (setup_autostart.sh: the local player
+# starts with the desktop, and again if it stops; the desktop logging in
+# by itself on a Raspberry Pi).  A summary of the plan comes before the login.
 #
 # ssh logs in once for the whole wizard – a key, or the password at ssh's
 # own prompt (never seen or kept here) – and the look and the clone both go
@@ -180,6 +181,40 @@ if [ $originals_set -eq 0 ] && [ "$what" != settings ]; then
   [ "$originals" = "@other" ] && typed originals "folder" ok_path
 fi
 
+# after the clone: running by itself – the web server (and how it is reached) and/or autostart;
+# asked now, with the rest, so nothing is asked once the work has begun
+[ "$direction" = pull ] && recv="this machine" || recv="$host"
+case "$what" in web) def=server ;; local|full) def=autostart ;; *) def=none ;; esac
+menu then "After the clone, set $recv up to run by itself?" "$def" \
+  server "the web server – setup_server.sh: the web player as a service, nginx" \
+  autostart "autostart – the local player starts with the desktop, and again if it stops" \
+  both "both" \
+  none "nothing more (already set up, or later)"
+steps=() plan_then=""
+if [ "$then" = server ] || [ "$then" = both ]; then
+  menu how "How is the web server reached?" domain \
+    domain "with a domain… (type it; its certificate with certbot)" ip "by its address (no domain, http only)"
+  steps+=(--server)
+  if [ "$how" = domain ]; then
+    typed d "domain, e.g. tv.example.com" ok_host; steps+=(--domain "$d"); plan_then="the web server at $d"
+  else
+    plan_then="the web server by its address"
+  fi
+fi
+if [ "$then" = autostart ] || [ "$then" = both ]; then
+  steps+=(--autostart)
+  menu lg "Log the desktop in by itself at boot (a Raspberry Pi; sudo asks)?" yes \
+    yes "yes – it plays after a power cut, nobody logs in" no "no – someone logs in"
+  [ "$lg" = yes ] && steps+=(--login)
+  plan_then="${plan_then:+$plan_then, }autostart${lg:+$( [ "$lg" = yes ] && echo ' (logs in by itself)')}"
+fi
+
+echo
+echo "── the plan ──"
+echo "  $direction: $( [ "$direction" = pull ] && echo "from $host to this machine" || echo "from this machine to $host" )"
+echo "  bring: $what${quality:+ (max quality $quality)}$( [ "$with_orig" = yes ] && echo ', every original too')"
+echo "  then: ${plan_then:-nothing more}"
+
 # the run's one ssh login: a private socket folder, closed at the end
 [ -n "$port" ] && [ "$port" != 22 ] && ssh_cmd="$ssh_cmd -p $port"
 mux="$(mktemp -d /tmp/pytv-ssh-XXXXXX)"
@@ -208,7 +243,6 @@ if ! $shared -o ControlMaster=yes -N -f "$host"; then
 fi
 
 # is the receiving machine set up?  offer what is missing
-[ "$direction" = pull ] && recv="this machine" || recv="$host"
 echo
 echo "── checking both machines ──"
 "${TOOL[@]}" "${args[@]}" --check
@@ -224,7 +258,7 @@ while [ $rc -ne 0 ]; do
          yes "yes – bootstrap.sh (sudo asks its password)" no "no – stop here"
        [ "$go" = yes ] || { echo "nothing changed"; exit 0; }
        "${TOOL[@]}" "${args[@]}" --install --bootstrap --check ;;
-    5) break ;;                                         # the web server: offered after the clone
+    5) break ;;                                         # the web server: set up after the clone, if picked
     *) echo; echo "it stopped (above) – nothing changed"; exit 2 ;;
   esac
   rc=$?
@@ -249,30 +283,13 @@ echo "── cloning ──"
 extra=(--apply); [ "$clean" = yes ] && extra+=(--clean)
 "${TOOL[@]}" "${args[@]}" "${extra[@]}"
 rc=$?
-[ $rc -eq 2 ] && exit 2
+if [ $rc -eq 2 ]; then
+  [ ${#steps[@]} -gt 0 ] && echo "(the clone stopped: $plan_then not set up)"
+  exit 2
+fi
+[ ${#steps[@]} -eq 0 ] && exit $rc
 
-# running by itself: the web server and/or the local player's autostart
-case "$what" in web) def=server ;; local|full) def=autostart ;; *) def=none ;; esac
 echo
-menu then "Also set $recv up to run by itself?" "$def" \
-  server "the web server – setup_server.sh: the web player as a service, nginx" \
-  autostart "autostart – the local player starts with the desktop, and again if it stops" \
-  both "both" \
-  none "nothing more"
-[ "$then" = none ] && exit $rc
-steps=()
-if [ "$then" = server ] || [ "$then" = both ]; then
-  menu how "How is the web server reached?" ip ip "by its address (no domain)" domain "with a domain… (type it)"
-  steps+=(--server)
-  if [ "$how" = domain ]; then typed d "domain, e.g. tv.example.com" ok_host; steps+=(--domain "$d"); fi
-fi
-if [ "$then" = autostart ] || [ "$then" = both ]; then
-  steps+=(--autostart)
-  menu lg "Log the desktop in by itself at boot (a Raspberry Pi; sudo asks)?" yes \
-    yes "yes – it plays after a power cut, nobody logs in" no "no – someone logs in"
-  [ "$lg" = yes ] && steps+=(--login)
-fi
-echo
-echo "── setting $recv up ──"
+echo "── setting $recv up: $plan_then ──"
 "${TOOL[@]}" "${args[@]}" "${steps[@]}" --check
 case $? in 0|5) exit $rc ;; *) exit 2 ;; esac
