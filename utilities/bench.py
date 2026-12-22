@@ -64,6 +64,7 @@ def main() -> None:
                     help="restrict to the first N CPU cores (simulate weak HW)")
     ap.add_argument("--audio-sink", default="fakesink",
                     help="GStreamer audio sink, e.g. pulsesink (newer revisions)")
+    ap.add_argument("--fps", type=float, help="main-loop rate (config.FPS) for this run")
     ap.add_argument("--label", default="")
     ap.add_argument("--json", help="append result as one JSON line to this file")
     a = ap.parse_args()
@@ -97,6 +98,8 @@ def main() -> None:
     if a.overlay:
         config.SHOW_OVERLAYS = True
     config.HEADLESS_GL   = a.gl
+    if a.fps:
+        config.FPS = a.fps
 
     import app as app_mod
     from events import EventManager
