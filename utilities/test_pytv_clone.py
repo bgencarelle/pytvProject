@@ -261,36 +261,83 @@ def main() -> int:
         finally:
             os.rename(os.path.join(t, "e.away"), os.path.join(lib, "e.mp4"))
 
-        print("the wizard (clone_wizard.py), answered on stdin")
-        wiz = [sys.executable, os.path.join(ROOT, "utilities", "clone_wizard.py"), "--ssh", fake,
+        print("the wizard (clone_wizard.sh), its menus answered on stdin")
+        home = os.path.join(t, "home")
+        os.makedirs(os.path.join(home, ".ssh"))
+        with open(os.path.join(home, ".ssh", "config"), "w") as f:
+            f.write("Host *\n  ServerAliveInterval 30\nHost box kiosk\n  User pi\n")
+        wiz = ["bash", os.path.join(ROOT, "utilities", "clone_wizard.sh"), "--ssh", fake,
                "--remote-repo", ROOT, "--remote-movies", src]
 
-        def wizard(dst, answers):
+        def wizard(dst, answers, *extra):
             os.makedirs(dst, exist_ok=True)
             open(log, "w").close()
-            r = subprocess.run(wiz + ["--movies", dst], input=answers, capture_output=True, text=True,
-                               env=dict(os.environ, FAKE_LOG=log))
+            r = subprocess.run(wiz + ["--movies", dst, *extra], input=answers, capture_output=True, text=True,
+                               env=dict(os.environ, FAKE_LOG=log, HOME=home))
             return r.returncode, r.stdout + r.stderr, open(log).read().splitlines()
 
         wz = os.path.join(t, "wz")
-        code, out, calls = wizard(wz, "pull\nuser@box\n22\nweb\n\nn\n")
-        check("answered no: the look only, nothing changed", code == 0 and "the look" in out
+        # which way, machine, port, what, originals, clone?
+        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\nno\n")
+        check("the machines in ~/.ssh/config offered (no wildcards), other… last",
+              "1. box" in out and "2. kiosk" in out and "3. other…" in out and "*" not in out.split("machine")[1][:80],
+              out[:900])
+        check("picked no: the look only, nothing changed", code == 0 and "the look" in out
               and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
-        code, out, calls = wizard(wz, "1\nuser@box\n\n2\n\n\ny\ny\n")
-        check("by number (pull, local), defaults: cloned, ids as on the source, ready",
+        # by number, defaults: pull, box, 22, local, max quality all, movies/library, yes, yes
+        code, out, calls = wizard(wz, "1\n\n\n2\n\n\n1\n\n")
+        check("by number with the defaults (local, all): cloned, ids as on the source, ready",
               code == 0 and ids(wz) == want and "ready: plays in step" in out
-              and os.path.isfile(os.path.join(wz, "static_video.mp4")), out[-400:])
+              and os.path.isfile(os.path.join(wz, "static_video.mp4")) and brought(wz)[0] == {"480", "180"}, out[-400:])
         check("one login for the look and the clone, closed at the end",
               sum("ControlMaster=yes" in c for c in calls) == 1 and calls[-1].split(" -O ")[-1].startswith("exit")
               and all("ControlPath=" in c for c in calls), str(len(calls)))
-        check("staging removed (asked: yes)", not os.path.exists(os.path.join(wz, ".pytv-clone")))
+        check("staging removed (picked: yes)", not os.path.exists(os.path.join(wz, ".pytv-clone")))
+        check("its socket folder removed", not [x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")
+                                                 and x not in socks])
         wq = os.path.join(t, "wq")
-        code, out, calls = wizard(wq, "pull\nuser@box\n22\nlocal\n480\n\ny\ny\n")
-        check("local, up to 480 (typed as the size): the 480p copies only, ready", code == 0 and ids(wq) == want
-              and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out, out[-300:])
-        code, out, calls = wizard(os.path.join(t, "wz2"), "pull\nnot a host\nuser@box\nx\n22\n9\nsettings\n")
-        check("a bad answer is asked again; stdin ends: stopped",
-              out.count("⚠") >= 3 and "stopped" in out and not os.path.exists(os.path.join(t, "wz2", "chan_01")),
+        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\nyes\nyes\n")
+        check("local, max quality 480 (picked by name): the 480p copies only, ready", code == 0 and ids(wq) == want
+              and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out and "Max quality" in out, out[-300:])
+        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\nno\n")
+        check("other… : typed (asked again when wrong); another port goes to ssh",
+              out.count("⚠") >= 2 and any("-p 2222 " in c for c in calls) and "not cloned" in out, out[-400:])
+        # at a terminal: ↑/↓ (j/k, a number) and Enter, nothing typed
+        import pty
+        import select
+        import signal
+        import time
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.environ["HOME"] = home
+            os.execvp("bash", ["bash", os.path.join(ROOT, "utilities", "clone_wizard.sh"), "--ssh", "/bin/false",
+                               "--remote-repo", ROOT])
+        seen = b""
+
+        def rd(sec):
+            nonlocal seen
+            end = time.time() + sec
+            while time.time() < end:
+                if select.select([fd], [], [], 0.05)[0]:
+                    try:
+                        seen += os.read(fd, 4096)
+                    except OSError:
+                        return
+        # way ↓ (push), machine ↓ (kiosk), port, what j j k (local), max quality 4 (480), originals
+        for k in (b"\x1b[B", b"\r", b"\x1b[B", b"\r", b"\r", b"j", b"j", b"k", b"\r", b"4", b"\r", b"\r"):
+            rd(0.3)
+            os.write(fd, k)
+        rd(1.5)
+        os.kill(pid, signal.SIGINT)
+        rd(0.3)
+        os.waitpid(pid, 0)
+        txt = seen.decode(errors="replace")
+        check("at a terminal: picked with the arrow keys, highlighted, nothing typed",
+              "The receiving machine" in txt and "Max quality" in txt and "logging in to kiosk" in txt
+              and "\x1b[7m ❯" in txt, txt[-300:])
+        code, out, calls = wizard(os.path.join(t, "wz4"), "pull\nbox\n9\n")
+        check("a wrong pick is asked again; the end of input stops, nothing changed",
+              "⚠ 1–2" in out and "stopped" in out and code == 2 and not os.path.exists(os.path.join(t, "wz4", "chan_01")),
               out[-300:])
 
         print("the reference differs")

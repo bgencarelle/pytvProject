@@ -964,13 +964,16 @@ python3 utilities/channels_sync.py import /media/usb/pytv --apply
 python3 utilities/channels_sync.py diff /media/usb/pytv              # what plays differently here
 ```
 
-**Step by step:** `python3 utilities/clone_wizard.py` asks which way
-(this machine receives or sends), the other machine (`user@host`, its ssh
-port), what to bring (a web server, a machine for the local player – all
-files, or only those up to a size –, the originals, or the settings
-alone) and where the originals go.  It shows the look, asks before cloning for real, and asks
-about removing the staging folders.  ssh logs in once for the whole
-wizard.  The same clone without questions:
+**Step by step:** `utilities/clone_wizard.sh` (bash; macOS's too).
+Every question is a menu: ↑/↓ (or j/k, or the option's number) and
+Enter, nothing to type.  It asks which way (this machine receives or
+sends), the other machine (from `~/.ssh/config`), its ssh port, what to
+bring (a web server; a machine for the local player, with its **max
+quality**: all, 1080p … 180p; the originals; or the settings alone) and
+where the originals go.  It shows the look, then asks before cloning for
+real and about removing the staging folders.  ssh logs in once for the
+whole wizard.  Only a machine, port or folder no menu has is typed,
+after picking "other…".  The same clone without questions:
 
 **Machine to machine over SSH** (`utilities/pytv_clone.py`) does the
 export, the copy (rsync, resumable) and the import in one go: `pull` on
