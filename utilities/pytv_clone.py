@@ -243,12 +243,16 @@ def machine_info(repo: str = ROOT) -> dict:
             return r.stdout.strip() if r.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None
+    # GStreamer as the local player loads it: in the repository's .venv
+    # (not whichever python runs this – conda's, the system's: without it a
+    # bootstrap.sh that worked was asked for again and again)
+    venv_py = os.path.join(repo, ".venv", "bin", "python")
     try:
-        import gi
-        gi.require_version("Gst", "1.0")
-        from gi.repository import Gst  # noqa: F401
-        gst = True
-    except (ImportError, ValueError):
+        r = subprocess.run([venv_py if os.path.isfile(venv_py) else sys.executable, "-c",
+                            "import gi; gi.require_version('Gst', '1.0'); from gi.repository import Gst"],
+                           capture_output=True, timeout=60)
+        gst = r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
         gst = False
     track = chrony_status.tracking()
     return {"ref": config.REFERENCE_START_TIME, "tz": config.REFERENCE_TZ, "repo": repo,

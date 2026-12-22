@@ -328,14 +328,24 @@ while [ $rc -ne 0 ]; do
          no "no – stop here"
        [ "$go" = yes ] || { echo "nothing changed"; exit 0; }
        "${TOOL[@]}" "${args[@]}" --install --check ;;
-    4) menu go "PyTV on $recv isn't set up. Run its bootstrap.sh now?" yes \
-         yes "yes – bootstrap.sh (sudo asks its password)" no "no – stop here"
+    4) if [ "${boots:-0}" -eq 0 ]; then
+         menu go "PyTV on $recv isn't set up. Run its bootstrap.sh now?" yes \
+           yes "yes – bootstrap.sh (sudo asks its password)" no "no – stop here"
+       else                                             # it ran, and still: not the same offer blindly
+         echo
+         menu go "bootstrap.sh ran, but $recv still isn't set up – the ⚠ above says what's missing." no \
+           no "stop here – fix that, then run the wizard again" yes "run bootstrap.sh again"
+       fi
        [ "$go" = yes ] || { echo "nothing changed"; exit 0; }
+       boots=$(( ${boots:-0} + 1 ))
        "${TOOL[@]}" "${args[@]}" --install --bootstrap --check ;;
     5) break ;;                                         # the web server: set up after the clone, if picked
     *) echo; echo "it stopped (above) – nothing changed"; exit 2 ;;
   esac
   rc=$?
+  # this machine's .venv made just now: the rest runs in it
+  [ "$PY" != "$ROOT/.venv/bin/python" ] && [ -x "$ROOT/.venv/bin/python" ] && \
+    PY="$ROOT/.venv/bin/python" && TOOL=("$PY" "$ROOT/utilities/pytv_clone.py")
 done
 
 echo

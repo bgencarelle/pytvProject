@@ -54,9 +54,25 @@ def _rgb(hex_: str) -> tuple[int, int, int]:
     return (n >> 16 & 255, n >> 8 & 255, n & 255)
 
 
+def draw_no_channels(display, ch_mgr) -> None:
+    """No channels in the movies folder (a fresh install, a clone not done
+    yet): says so, mid-screen; they play by themselves once they come."""
+    sw, sh = display.size
+    pt = max(12, sh // 30)
+    lines = ["No channels yet", f"in {ch_mgr.root_dir}", "",
+             "configure.py makes them, utilities/clone_wizard.sh brings them –",
+             "they start here by themselves."]
+    key = ("no-channels", tuple(lines), pt)
+    make = lambda: text_image(lines, get_font(pt), WHITE, BG, pad=(pt, pt // 2), line_gap=4)  # noqa: E731
+    w, h = display.measure(key, make)
+    display.draw_image(key, make, (sw - w) // 2, (sh - h) // 2)
+
+
 def draw_badge(display, ch_num: int, ch_mgr) -> int:
     """The channel badge – words, font, colours and place from the
     channel's settings (the browser player draws the same)."""
+    if ch_num is None:                          # no channels at all
+        return 0
     sw, sh = display.size
     chan, name = _badge_chan(ch_mgr, ch_num)
     b = chan.badge if chan else BADGE_DEFAULT
@@ -95,6 +111,8 @@ def _badge_chan(ch_mgr, ch_num: int):
 
 
 def badge_always(ch_mgr, ch_num: int) -> bool:
+    if ch_num is None:
+        return False
     chan, _ = _badge_chan(ch_mgr, ch_num)
     return bool(chan and chan.badge.get("always") and chan.badge.get("show", True))
 
@@ -290,6 +308,9 @@ def draw_overlay(
     run_ms: int = 0,
     playing: str = "",
 ) -> None:
+    if ch_num is None:                          # no channels: only that, said
+        draw_no_channels(display, ch_mgr)
+        return
     sw, sh = display.size
     tiny_pt, small_pt, large_pt = _compute_font_sizes(sh)
     FT = get_font(tiny_pt)

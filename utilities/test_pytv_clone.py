@@ -418,6 +418,20 @@ def main() -> int:
               "⚠ 1–2" in out and "stopped" in out and code == 2 and not os.path.exists(os.path.join(t, "wz4", "chan_01")),
               out[-300:])
 
+        # GStreamer: checked in the repository's .venv, not in the python running the clone
+        gr = os.path.join(t, "gstrepo")
+        os.makedirs(os.path.join(gr, ".venv", "bin"))
+        gp = os.path.join(gr, ".venv", "bin", "python")
+        probe = ("import sys; sys.path.insert(0, %r); import pytv_clone as p; print(p.machine_info(%r)['gst'])"
+                 % (os.path.join(ROOT, "utilities"), gr))
+        open(gp, "w").write("#!/bin/bash\nexit 1\n"); os.chmod(gp, 0o755)       # a .venv without gi
+        no = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True).stdout.strip()
+        os.remove(gp); os.symlink(os.path.join(ROOT, ".venv", "bin", "python"), gp)  # one with it
+        yes = subprocess.run(["python3", "-I", "-c", probe], capture_output=True, text=True,
+                             env=dict(os.environ, PYTHONPATH="")).stdout.strip()
+        check("GStreamer checked in the repository's .venv: none there – False (this python has it); "
+              "there – True (whichever python asks)", no.endswith("False") and yes.endswith("True"), f"{no!r} {yes!r}")
+
         print("finding PyTV, setting the receiving machine up")
         h2 = os.path.join(t, "h2")
         os.makedirs(h2)
@@ -464,6 +478,18 @@ def main() -> int:
         check("… the bundle cleaned up", not os.path.exists(os.path.join(h3, ".pytv-install.bundle")))
         code, out = run("push", os.path.join(t, "f2"), "local", "--install", "--no-bootstrap", env="HOME=" + h3, repo=None)
         check("… a clone there now stops: not set up", code == 2 and "isn't set up" in out, out[-900:])
+        # the wizard: not set up – bootstrap.sh run, and still not (a stand-in that does nothing):
+        # not offered blindly again – says so, the default: stop
+        bs = os.path.join(fresh, "bootstrap.sh")
+        real_bs = open(bs).read()
+        open(bs, "w").write("#!/bin/bash\necho 'stand-in bootstrap.sh'\n")
+        code, out, calls = wizard(os.path.join(t, "wb"), "push\nbox\n22\nsettings\nnone\n\n\n\n",
+                                  "--remote-repo", fresh)
+        check("the wizard: bootstrap.sh ran and it still isn't set up – said, not offered blindly; stop",
+              "Run its bootstrap.sh now?" in out and "stand-in bootstrap.sh" in out
+              and "bootstrap.sh ran, but box still isn't set up" in out and out.count("Run its bootstrap.sh now?") == 1
+              and code == 0 and "nothing changed" in out, out[-900:])
+        open(bs, "w").write(real_bs)
         os.symlink(os.path.join(ROOT, ".venv"), os.path.join(fresh, ".venv"))      # as bootstrap.sh makes it
         code, out = run("push", src, "local", "--check", env="HOME=" + h3, repo=None)
         check("set up (its .venv): --check 0 for local", code == 0 and "✓ set up" in out, out[-300:])

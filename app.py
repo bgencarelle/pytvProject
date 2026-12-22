@@ -525,7 +525,8 @@ class TVEmulator:
             # overlay (which needs the frame underneath redrawn), or a new
             # pause card.  Between video frames the loop just sleeps.
             new_frame = self.player.poll()
-            show = self.force_overlay or (time.time() < self.overlay_expire)
+            show = self.force_overlay or (time.time() < self.overlay_expire) \
+                or self.curr_ch is None         # no channels: said (draw_overlay)
             # the channel's title, for a few seconds after tuning in (it fades:
             # redrawn every frame meanwhile)
             # (and the line under it: the video's own, as long into it as this)
