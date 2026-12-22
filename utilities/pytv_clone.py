@@ -73,6 +73,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -149,6 +150,13 @@ class Remote:
         """*cmd* there, anywhere (tty: a terminal, for sudo's prompt)."""
         return subprocess.run(self.ssh + (["-t"] if tty else []) + [self.host, cmd], text=stdin is None,
                               capture_output=capture, stdin=stdin)
+
+    def can(self) -> set:
+        """What its channels_sync.py takes of the newer options (an older PyTV there)."""
+        if not hasattr(self, "_can"):
+            r = self.sh('for o in links move; do grep -q -- "\"--$o\"" utilities/channels_sync.py && echo $o; done')
+            self._can = set((r.stdout or "").split())
+        return self._can
 
     def find_repo(self) -> str | None:
         """Where PyTV is there (see FIND_REPO), or None."""
@@ -376,8 +384,55 @@ def media(a) -> tuple:
     return PRESETS[a.preset]
 
 
-def export_args(a, videos: str, static: bool) -> list[str]:
-    return ["--videos", videos] + (["--static"] if static else []) + (["--list"] if a.list else [])
+def export_args(a, videos: str, static: bool, links: bool = True) -> list[str]:
+    # --links: a video on another disk is staged as a symlink (rsync -L sends it), never copied
+    return (["--videos", videos] + (["--links"] if links else []) + (["--static"] if static else [])
+            + (["--list"] if a.list else []))
+
+
+# each path's disk and free KB (the nearest folder that exists): "dev kb"
+FREE = r"""for p in "$@"; do
+  case "$p" in "~/"*) p="$HOME/${p#\~/}" ;; esac
+  d="$p"; while [ ! -e "$d" ]; do d=$(dirname "$d"); done
+  df -Pk "$d" | awk 'NR==2 {print $1, $4}'
+done"""
+MARGIN = 512 * 1024 * 1024          # left free besides what comes
+
+
+def to_come(stats: str) -> int:
+    """Bytes rsync's dry run says it would send."""
+    for ln in stats.splitlines():
+        if ln.startswith("Total transferred file size"):
+            return int(re.sub(r"\D", "", ln.split(":", 1)[1].split("bytes")[0]) or 0)
+    return 0
+
+
+def room(need: int, places: list[str], run, where: str, apply: bool) -> None:
+    """Enough free space for *need* bytes on every disk of *places* (the
+    staging folder, movies/.web, the originals' folder) on the receiving
+    machine – else stop before anything is sent."""
+    out = run("sh -c " + shlex.quote(FREE) + " sh " + " ".join(shlex.quote(p) for p in places))
+    seen = {}
+    for place, ln in zip(places, (out or "").splitlines()):
+        try:
+            dev, kb = ln.split()
+            seen.setdefault(dev, (place, int(kb) * 1024))
+        except ValueError:
+            continue
+    if not seen or not need:
+        return
+    short = [(pl, free) for pl, free in seen.values() if free < need + MARGIN]
+    gb = lambda b: f"{b / 1e9:.1f} GB"  # noqa: E731
+    for pl, free in seen.values():
+        print(f"  space {where}: {gb(need)} to come, {pl}: {gb(free)} free" +
+              ("  ⚠ not enough" if (pl, free) in short else "  ✓"))
+    if short:
+        pl, free = short[0]
+        msg = (f"not enough space {where}: {pl} has {gb(free)} free, the clone needs {gb(need)} "
+               f"(+{gb(MARGIN)}) – free some, or --originals-to a bigger disk")
+        if apply:
+            raise Stop(msg)
+        print(f"  ⚠ {msg}")
 
 
 def ready(a, bad: list, target: dict, where: str) -> None:
@@ -431,7 +486,8 @@ def rsync(src: str, dst: str, ssh: str, dry: bool, only: list[str] | None = None
     """rsync -a --partial *src*/ to *dst*/; *only*: these files alone.
     Returns its summary (dry: what would come over)."""
     # --delete: the staging folder mirrors this export (not an older run's files)
-    cmd = ["rsync", "-a", "--partial", "--delete", "-e", ssh]
+    # --copy-links: a staged symlink (a file on another disk) is sent as the file
+    cmd = ["rsync", "-a", "--copy-links", "--partial", "--delete", "-e", ssh]
     if only:
         cmd += ["--include=" + n for n in only] + ["--exclude=*"]
     cmd += ["--dry-run", "--stats"] if dry else ["--info=progress2", "--stats"]
@@ -452,20 +508,28 @@ def pull(a, remote: Remote, here: dict, there: dict) -> int:
     print(f"from {a.host}:{r_movies}  →  {movies}   preset {a.preset}"
           + ("" if a.apply else "   (a look: nothing changes here)"))
 
-    r = remote.py(["utilities/channels_sync.py", "export", r_stage, *export_args(a, videos, static), "--movies", r_movies]
+    if "links" not in remote.can():
+        print(f"⚠ {a.host} runs an older PyTV: a video on another disk there is copied to stage it "
+              "(update it: git pull)")
+    r = remote.py(["utilities/channels_sync.py", "export", r_stage,
+                   *export_args(a, videos, static, "links" in remote.can()), "--movies", r_movies]
                   + sum((["--channels", c] for c in a.channels or []), []), capture=True)
     if r.returncode != 0:
         raise Stop(f"export on {a.host} failed: {(r.stderr or r.stdout).strip()[-400:]}")
     print("\n".join("  " + ln for ln in r.stdout.strip().splitlines()))
     os.makedirs(l_stage, exist_ok=True)
     src = f"{a.host}:{r_stage}"
+    stats = rsync(src, l_stage, a.ssh, True)
     if not a.apply:
-        print("would come over:\n" + "\n".join("  " + ln for ln in rsync(src, l_stage, a.ssh, True).splitlines()))
+        print("would come over:\n" + "\n".join("  " + ln for ln in stats.splitlines()))
+    room(to_come(stats), [l_stage, os.path.join(movies, cb.WEB_DIR), a.originals_to or os.path.join(movies, "library")],
+         lambda c: subprocess.run(["bash", "-c", c], capture_output=True, text=True).stdout, "here", a.apply)
+    if not a.apply:
         rsync(src, l_stage, a.ssh, False, only=[cb.BUNDLE_ZIP, cb.COPIES_JSON])
     else:
         print(rsync(src, l_stage, a.ssh, False))
     plan = cb.import_folder(movies, l_stage, a.library, apply=a.apply, site=not a.no_site,
-                            originals_to=a.originals_to, quality=quality)
+                            originals_to=a.originals_to, quality=quality, move=True)
     print(cb.report(plan))
     if not a.apply and videos != "none":
         print("(the videos come over with --apply: until then they count as missing)")
@@ -492,7 +556,7 @@ def push(a, remote: Remote, here: dict, there: dict) -> int:
     print(f"from {movies}  →  {a.host}:{r_movies}   preset {a.preset}"
           + ("" if a.apply else "   (a look: nothing changes there)"))
     chans = cb.pick_channels(movies, ",".join(a.channels)) if a.channels else None
-    s = cb.export_folder(movies, l_stage, chans, videos, static=static)
+    s = cb.export_folder(movies, l_stage, chans, videos, static=static, links=True)
     print(f"  exported {len(s['channels'])} channel(s), {s['videos']} video(s)")
     for kind, (n, b) in sorted(s["kinds"].items(), key=lambda x: -x[1][1]):
         print(f"  {kind:<16} {n:>6} file(s)  {b / 1e9:8.2f} GB")
@@ -505,12 +569,17 @@ def push(a, remote: Remote, here: dict, there: dict) -> int:
         print(f"  ⚠ missing here (no original, no copy): {k}")
     remote.sh("mkdir -p " + shlex.quote(r_stage))
     dst = f"{a.host}:{r_stage}"
+    stats = rsync(l_stage, dst, a.ssh, True)
     if not a.apply:
-        print("would go over:\n" + "\n".join("  " + ln for ln in rsync(l_stage, dst, a.ssh, True).splitlines()))
+        print("would go over:\n" + "\n".join("  " + ln for ln in stats.splitlines()))
+    room(to_come(stats), [r_stage, os.path.join(r_movies, cb.WEB_DIR), a.originals_to or os.path.join(r_movies, "library")],
+         lambda c: remote.raw(c).stdout, f"on {a.host}", a.apply)
+    if not a.apply:
         rsync(l_stage, dst, a.ssh, False, only=[cb.BUNDLE_ZIP, cb.COPIES_JSON])
     else:
         print(rsync(l_stage, dst, a.ssh, False))
     args = ["utilities/channels_sync.py", "import", r_stage, "--movies", r_movies]
+    args += ["--move"] if "move" in remote.can() else []
     args += ["--quality", quality] if quality else []
     args += sum((["--library", x] for x in a.library), [])
     args += ["--originals-to", a.originals_to] if a.originals_to else []

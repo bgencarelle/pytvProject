@@ -1041,9 +1041,16 @@ and no copy there), and the import's plan.  It stops when the two
 never sends the remote key and never edits `config.py`.  It ends with
 **`ready: plays in step`** or what isn't ready: a channel on another
 timeline, a video missing, or the receiving machine's clock not synced
-(chrony).  It stages in `movies/.pytv-clone/` on both sides, hard links
-where it can, mirroring each run (an older run's files don't come along);
-`--clean` removes it afterwards.
+(chrony).  It stages in `movies/.pytv-clone/` on both sides, mirroring each run (an
+older run's files don't come along); `--clean` removes it afterwards.
+Staging takes no space: a file is hard-linked, or – on another disk (a
+`movies/.web` linked to a bigger drive) – staged as a symlink that rsync
+sends as the file.  On the receiving side a file staged on another disk
+than its place is moved there, not copied, so there are never two copies
+at once.  Before anything is sent it checks every disk it writes to on
+the receiving machine (the staging folder, `movies/.web`, the originals'
+folder) has room for what comes, with 0.5 GB to spare, and stops if not;
+the look shows it.
 
 ```bash
 python3 utilities/pytv_clone.py pull user@server                          # a web server: a look

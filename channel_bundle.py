@@ -313,9 +313,11 @@ STATIC_DIR = "static"
 STATIC_FILES = ("static_video.mp4", "static_video.json")   # the local player's static (and how it was made)
 
 
-def _put(src: str, dst: str, tally: dict) -> bool:
-    """*src* at *dst* (a hard link, else a copy) unless one the same size is
-    there.  True if it was put there now."""
+def _put(src: str, dst: str, tally: dict, mode: str = "copy") -> bool:
+    """*src* at *dst* – a hard link, else (on another disk) by *mode*: "copy",
+    "symlink" (a staging folder rsync -L reads through: no space taken) or
+    "move" (out of a staging folder: never two copies at once) – unless one
+    the same size is there.  True if it was put there now."""
     size = os.stat(src).st_size
     if os.path.isfile(dst) and os.stat(dst).st_size == size:
         tally["skipped"] += 1
@@ -327,7 +329,12 @@ def _put(src: str, dst: str, tally: dict) -> bool:
     try:
         os.link(src, tmp)
     except OSError:
-        shutil.copy2(src, tmp)
+        if mode == "symlink":
+            os.symlink(os.path.realpath(src), tmp)
+        elif mode == "move":
+            shutil.move(src, tmp)
+        else:
+            shutil.copy2(src, tmp)
     os.replace(tmp, dst)
     tally["files"] += 1
     tally["bytes"] += size
@@ -348,13 +355,15 @@ def _load_index(root: str) -> dict:
 
 
 def export_folder(root: str, out: str, channels: list[str] | None = None, videos="none",
-                  log=None, static: bool = False) -> dict:
+                  log=None, static: bool = False, links: bool = False) -> dict:
     """The channels (see the top) and, by *videos* (parse_videos), their
     copies and/or originals, into the folder *out*; *static*: the local
     player's static video too (<out>/static/).  Returns a summary: files
     and bytes put there, skipped, the sizes some videos lack, by kind
     ("480p copies", "originals", "captions", "static": [n, bytes]), each
-    file (its path in *out*, bytes) and each original needed but not here."""
+    file (its path in *out*, bytes) and each original needed but not here.
+    *links*: a file on another disk is put there as a symlink, not copied
+    (a staging folder that rsync --copy-links sends: pytv_clone.py)."""
     import captions
     root = os.path.realpath(root)
     sizes, source = parse_videos(videos)
@@ -369,7 +378,7 @@ def export_folder(root: str, out: str, channels: list[str] | None = None, videos
                "kinds": {}, "files": [], "missing": []}
 
     def put(src_fp, dst_fp, kind):
-        _put(src_fp, dst_fp, tally)
+        _put(src_fp, dst_fp, tally, "symlink" if links else "copy")
         n = os.stat(src_fp).st_size
         k = summary["kinds"].setdefault(kind, [0, 0])
         k[0] += 1
@@ -852,7 +861,7 @@ class _IndexLock:
 def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = False,
                   site: bool = True, remove_others: bool = False,
                   originals_to: str | None = None, originals_in_place: bool = False,
-                  quality=None) -> dict:
+                  quality=None, move: bool = False) -> dict:
     """An export folder (or zip) here.  Dry run unless *apply*.  The
     originals in it are copied to *originals_to* (default movies/library)
     and found there – or, *originals_in_place*, linked where they are in
@@ -861,9 +870,12 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
     whose original is nowhere here plays from its copies (copy only).
     *quality* (e.g. "480", "source"; None: everything in the export):
     only what this machine set to it plays – a copy of that size, or
-    the original where it is no bigger (needs())."""
+    the original where it is no bigger (needs()).  *move*: a file that can't
+    be hard-linked (another disk) is moved out of the export folder, not
+    copied – a staging folder (pytv_clone.py), never two copies at once."""
     root = os.path.realpath(root)
     data, folder, cj = read_source(src)
+    how = "move" if move else "copy"
     vids = (cj or {}).get("videos") or {}
     if quality is not None:
         vids = {k: _only(ent, quality) for k, ent in vids.items()}
@@ -910,12 +922,12 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
                         if b and b != k:
                             pre_notes.append(f"{name}: another video's copy is there – left as it is")
                             continue
-                    _put(s, d, tally)
+                    _put(s, d, tally, how)
                 if ent.get("original") and not originals_in_place:
                     s = _in(os.path.join(folder, ORIGINALS_DIR), ent["original"])
                     d = _in(lib_to, ent["original"])
                     if s and d and os.path.isfile(s):
-                        _put(s, d, tally)
+                        _put(s, d, tally, how)
 
     def merge(plan, man, notes):
         if not vids:

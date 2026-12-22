@@ -91,6 +91,10 @@ def main() -> int:
     ap.add_argument("--videos", default="none", help="none, source, 480 / 720,480, copies, all, web")
     ap.add_argument("--static", action="store_true", help="export: the local player's static video too")
     ap.add_argument("--list", action="store_true", help="export: list every file")
+    ap.add_argument("--links", action="store_true",
+                    help="export: a file on another disk as a symlink, not a copy (for rsync --copy-links)")
+    ap.add_argument("--move", action="store_true",
+                    help="import: a file on another disk moved out of the export, not copied (a staging folder)")
     ap.add_argument("--library", action="append", default=[], help="a folder of videos here (repeatable)")
     ap.add_argument("--originals-to", help="import: where the export's originals go (movies/library)")
     ap.add_argument("--originals-in-place", action="store_true",
@@ -139,7 +143,7 @@ def main() -> int:
         else:
             if os.path.isfile(a.zip):
                 sys.exit(f"{a.zip} is a file: with videos the export is a folder")
-            s = cb.export_folder(movies, a.zip, chans, a.videos, log=print, static=a.static)
+            s = cb.export_folder(movies, a.zip, chans, a.videos, log=print, static=a.static, links=a.links)
             t = s["tally"]
             print(f"wrote {a.zip}: {len(s['channels'])} channel(s), {s['videos']} video(s); "
                   f"{t['files']} file(s) put there ({t['bytes'] / 1e9:.2f} GB), {t['skipped']} already there")
@@ -171,7 +175,7 @@ def main() -> int:
             return 0
         plan = cb.import_folder(movies, a.zip, a.library, apply=a.apply, site=not a.no_site,
                                 remove_others=a.remove_others, originals_to=a.originals_to,
-                                originals_in_place=a.originals_in_place, quality=a.quality)
+                                originals_in_place=a.originals_in_place, quality=a.quality, move=a.move)
     except (ValueError, OSError) as e:
         sys.exit(f"⚠ {e}")
     print(cb.report(plan))

@@ -18,6 +18,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -413,6 +414,54 @@ def main() -> int:
         check("the wizard: PyTV not there – offers to install it; no: nothing changed",
               code == 0 and "PyTV isn't on box. Install it there?" in out and "nothing changed" in out
               and not os.path.exists(os.path.join(home, "pytvProject")), out[-400:])
+
+        print("another disk: staged as links, moved into place; the space checked first")
+        nl = os.path.join(t, "nolink")
+        os.makedirs(nl)
+        with open(os.path.join(nl, "sitecustomize.py"), "w") as f:     # every hard link fails, as across disks
+            f.write("import errno, os\n"
+                    "def _cross(*a, **k):\n    raise OSError(errno.EXDEV, 'Invalid cross-device link')\n"
+                    "os.link = _cross\n")
+        xd = os.path.join(t, "xd")
+        os.makedirs(xd)
+        shutil.rmtree(os.path.join(src, ".pytv-clone"), ignore_errors=True)    # (earlier runs' staging)
+        r = subprocess.run(TOOL + ["pull", "user@box", "--preset", "web", "--ssh", fake, "--remote-repo", ROOT,
+                                   "--movies", xd, "--remote-movies", src, "--apply"], capture_output=True, text=True,
+                           env=dict(os.environ, PATH=PATH, PYTHONPATH=nl, FAKE_LOG=log))
+        out = r.stdout + r.stderr
+        check("no hard links: cloned, same ids", r.returncode == 0 and ids(xd) == want, out[-400:])
+        staged = [os.path.join(dp, n) for dp, _, fs in os.walk(os.path.join(src, ".pytv-clone", "export", "pytv-copies"))
+                  for n in fs]
+        check("… the sending side staged them as symlinks (no copies, no space)",
+              staged and all(os.path.islink(x) for x in staged), str(staged[:2]))
+        web = [os.path.join(dp, n) for dp, _, fs in os.walk(os.path.join(xd, ".web")) for n in fs if n.endswith(".mp4")]
+        check("… real files arrived in movies/.web", web and not any(os.path.islink(x) for x in web), str(web[:2]))
+        left = [n for dp, _, fs in os.walk(os.path.join(xd, ".pytv-clone")) for n in fs if n.endswith(".mp4")]
+        check("… moved out of the receiving stage, not copied (never two copies at once)", not left, str(left[:3]))
+        full = os.path.join(t, "fulldisk")
+        os.makedirs(full)
+        with open(os.path.join(full, "df"), "w") as f:
+            f.write("#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n"
+                    "/dev/tiny 1000 990 10 99%% /\\n'\n")
+        os.chmod(os.path.join(full, "df"), 0o755)
+        r = subprocess.run(TOOL + ["pull", "user@box", "--preset", "local", "--ssh", fake, "--remote-repo", ROOT,
+                                   "--movies", os.path.join(t, "fd2"), "--remote-movies", src, "--apply"],
+                           capture_output=True, text=True,
+                           env=dict(os.environ, PATH=full + os.pathsep + PATH, FAKE_LOG=log))
+        out = r.stdout + r.stderr
+        check("a full disk: stops before sending, says how much is needed", r.returncode == 2
+              and "not enough space here" in out and "free some" in out, out[-300:])
+        check("… nothing came", not [n for dp, _, fs in os.walk(os.path.join(t, "fd2")) for n in fs
+                                     if n.endswith(".mp4")])
+        r = subprocess.run(TOOL + ["push", "user@box", "--preset", "local", "--ssh", fake, "--remote-repo", ROOT,
+                                   "--movies", src, "--remote-movies", os.path.join(t, "fd3")],
+                           capture_output=True, text=True,
+                           env=dict(os.environ, PATH=full + os.pathsep + PATH, FAKE_LOG=log))
+        check("… the look says so too (push: the other machine's disk)", r.returncode == 0
+              and "not enough space on user@box" in r.stdout, (r.stdout + r.stderr)[-300:])
+        code, out = run("pull", os.path.join(t, "fd4"), "local")
+        check("… with room, the look shows the space and it is enough", code == 0
+              and re.search(r"space here: [\d.]+ GB to come, .*GB free  ✓", out) is not None, out[-400:])
 
         print("the reference differs")
         e = os.path.join(t, "e")
