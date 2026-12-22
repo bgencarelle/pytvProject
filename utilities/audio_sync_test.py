@@ -72,10 +72,13 @@ def config_q() -> str:
     return os.environ.get("PYTV_LOCAL_QUALITY", "source")
 
 
-def run_local(sink: str, repo: str, a, secs: float, quality: str | None = None) -> subprocess.Popen:
+def run_local(sink: str, repo: str, a, secs: float, quality: str | None = None,
+              slave: str | None = None) -> subprocess.Popen:
     env = dict(os.environ, PULSE_SINK=sink, SDL_AUDIODRIVER="dummy")
     if quality:                         # what this player plays: "source", "480" …
         env["PYTV_LOCAL_QUALITY"] = quality
+    if slave:                           # its audio sink's slave-method
+        env["PYTV_AUDIO_SLAVE"] = slave
     return subprocess.Popen(
         [sys.executable, os.path.join(HERE, "bench.py"), "--repo", repo,
          "--movies", a.movies, "--seconds", str(secs), "--switch-every", "0",
@@ -118,6 +121,8 @@ def main() -> int:
                     help="browser in its default (public site) sync mode, not tight ?steady=0")
     ap.add_argument("--quality-a", help="player A's LOCAL_QUALITY (source, 480, 360 …; local only)")
     ap.add_argument("--quality-b", help="player B's LOCAL_QUALITY")
+    ap.add_argument("--slave-a", choices=["skew", "resample", "none"], help="player A's audio slave-method (local only)")
+    ap.add_argument("--slave-b", choices=["skew", "resample", "none"], help="player B's audio slave-method")
     ap.add_argument("--repo-a", default=ROOT)
     ap.add_argument("--repo-b", default=ROOT)
     ap.add_argument("--port", type=int, default=8097)
@@ -147,11 +152,12 @@ def main() -> int:
                             "--rate=48000", "--channels=2", "--raw"],
                            stdout=open(rec_path, "wb"))
     try:
-        for i, (kind, sink, repo, q) in enumerate(
-                [(a.a, "pytv_left", a.repo_a, a.quality_a), (a.b, "pytv_right", a.repo_b, a.quality_b)]):
+        for i, (kind, sink, repo, q, sl) in enumerate(
+                [(a.a, "pytv_left", a.repo_a, a.quality_a, a.slave_a),
+                 (a.b, "pytv_right", a.repo_b, a.quality_b, a.slave_b)]):
             secs = a.seconds - i * a.stagger
             if kind == "local":
-                procs.append(run_local(sink, repo, a, secs, q))
+                procs.append(run_local(sink, repo, a, secs, q, sl))
             else:
                 threads.append(run_browser(sink, a, secs))
             if i == 0:

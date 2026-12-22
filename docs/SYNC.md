@@ -81,6 +81,33 @@ playback.  Moving offsets (a sweeping flange, clicks) are worse than a
 steady 2 ms, so **2 ms stays**.  Tolerance trades a steady small offset for
 corrections; it is not where tighter sync will come from (see §5).
 
+### Start-up skips and a drifting sound device (2026-12-22)
+
+`utilities/audio_drift_sim.py`: a 100 Hz tone through the real
+VideoPlayer into a null sink, recorded; every 20 ms block's phase shows a
+skip.  The device's drift is simulated by running the pipeline clock off by
+`--ppm` (a null sink can't drift itself).
+
+| audio sink (`slave-method`, 2 ms tolerance), 50 ppm | skips in 24 s (4 runs) |
+|---|---|
+| `skew` from the moment it starts playing (before) | 80, 80, 82, 80 – all in the first 3 s |
+| off at the start, `skew` from 1 s on (now) | 0, 0, 0 |
+| off at the start, `skew` from 5 s on | 1, 1, 1, 2 |
+
+The skipping comes from the sink following the clock while it starts, not
+from drift: a bare `audiotestsrc ! pulsesink` on an outside REALTIME clock
+does the same (8 skips at the default 40 ms tolerance, 77 at 2 ms, 0 with
+`slave-method=none`).  Hence `AUDIO_SETTLE_S` (1 s) before
+`AUDIO_SLAVE_METHOD` (`skew`).  `resample` corrected nothing (the sound
+kept the device's rate at 500 ppm).  After the start, `skew` follows the
+drift with one ~2 ms jump per 2 ms of drift (50 ppm: every ~40 s).
+local ↔ local after the change: medians 0.2–0.7 ms (1.1 ms source vs 360),
+as before.  Buffering: the sink's 200 ms (10 ms segments) never ran dry,
+even with 6 busy processes on 2 cores; 500 ms / 40 ms changed nothing.
+
+The loop that draws the picture runs at 50 (was 30): the picture behind
+the schedule 21–31 ms at 30, 8–13 ms at 50 (`bench.py --fps`, 3 runs each).
+
 ### Low-end cost (headless, 300-clip 25 fps channel, median of 3 × 20 s)
 
 Process CPU as % of one core; main loop = the player's own Python work.

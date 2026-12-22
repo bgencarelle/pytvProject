@@ -45,6 +45,10 @@ _FLAG_NATIVE_VIDEO = 0x040   # don't let playsink insert its own converters
 _FLAG_DEINTERLACE  = 0x200
 
 
+# GstAudioBaseSinkSlaveMethod
+_SLAVE = {"resample": 0, "skew": 1, "none": 2}
+
+
 def _set_if_exists(elem, prop: str, value) -> None:
     if elem is not None and elem.find_property(prop) is not None:
         elem.set_property(prop, value)
@@ -78,6 +82,14 @@ class VideoPlayer:
         # Seconds between deciding a position and the pipeline being ready
         # to show it (seek + preroll); learned, so we aim slightly ahead.
         self._lead = 0.25
+        # Audio drift correction is switched on just after each start: a
+        # sink that follows the clock from the moment it starts playing
+        # skips the sound over and over in its first seconds (~80 skips of
+        # 1-5 ms in 3 s at the 2 ms tolerance – audible; measured with
+        # utilities/audio_drift_sim.py).  Off until AUDIO_SETTLE_S after
+        # each start, then AUDIO_SLAVE_METHOD.
+        self._asinks: list = []
+        self._settle_at = 0.0
 
         self._bus     = self.player.get_bus()
         self.path     = ""
@@ -122,14 +134,25 @@ class VideoPlayer:
         vbin.add_pad(Gst.GhostPad.new("sink", chain[0].get_static_pad("sink")))
         return vbin
 
-    @staticmethod
-    def _tune_audio_sink(_playbin, el) -> None:
+    def _tune_audio_sink(self, _playbin, el) -> None:
         tol_ms = float(getattr(config, "AUDIO_SYNC_TOLERANCE_MS", 2.0))
         if el.find_property("alignment-threshold") is None:
             return
         el.set_property("alignment-threshold", int(tol_ms * Gst.MSECOND))
         _set_if_exists(el, "drift-tolerance", int(tol_ms * 1000))       # µs
         _set_if_exists(el, "discont-wait", 0)                           # act now
+        if el.find_property("slave-method") is not None:
+            if el not in self._asinks:
+                self._asinks.append(el)
+            el.set_property("slave-method", _SLAVE["none"])             # until settled
+
+    def _slave(self, method: str) -> None:
+        """Set how the audio sinks follow the clock (see _settle_audio)."""
+        m = _SLAVE.get(method)
+        if m is None:
+            return
+        for el in self._asinks:
+            el.set_property("slave-method", m)
 
     def set_format(self, fmt: str) -> None:
         """Ask GStreamer for frames in this raw format, at native size."""
@@ -180,6 +203,8 @@ class VideoPlayer:
 
         # position `target` is due at `target_at`  →  base = that instant
         self.player.set_base_time(int(target_at * Gst.SECOND))
+        self._slave("none")
+        self._settle_at = target_at + float(getattr(config, "AUDIO_SETTLE_S", 1.0))
         self.player.set_state(Gst.State.PLAYING)
         return True
 
@@ -205,6 +230,9 @@ class VideoPlayer:
         self._drain_bus()
         if not self.path:
             return False
+        if self._settle_at and time.time() >= self._settle_at:
+            self._settle_at = 0.0
+            self._slave(str(getattr(config, "AUDIO_SLAVE_METHOD", "skew")).lower())
         samp = self._sink.emit("try-pull-sample", 0)
         if samp is None:
             return False

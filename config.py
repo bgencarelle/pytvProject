@@ -34,6 +34,18 @@ HEADLESS = os.environ.get("PYTV_HEADLESS", "") not in ("", "0")
 # re-aligning its sound to the wall clock.  GStreamer's default is 40 ms,
 # which lets two TVs sit an audible echo apart.
 AUDIO_SYNC_TOLERANCE_MS = 2.0
+# How the audio sink follows the clock when the sound device drifts from it
+# (every device does, tens of ppm): "skew" – a jump of a few samples when
+# off by more than AUDIO_SYNC_TOLERANCE_MS (at 50 ppm one ~2 ms jump every
+# ~40 s); "none" – not at all (the sound drifts by the device's ppm until
+# the next clip); "resample" did nothing here (pulsesink: measured).
+# It is switched on AUDIO_SETTLE_S after each start: a sink that follows
+# the clock from the moment it starts playing skips the sound ~80 times in
+# its first 3 s (1-5 ms each – an audible stutter at every clip/channel
+# change); switched on just after the start: none (measured, 4 runs each).
+# env PYTV_AUDIO_SLAVE overrides; utilities/audio_drift_sim.py measures it.
+AUDIO_SLAVE_METHOD = os.environ.get("PYTV_AUDIO_SLAVE", "skew")
+AUDIO_SETTLE_S = 1.0
 
 # GStreamer audio output element ("autoaudiosink", "alsasink", "pulsesink"…)
 AUDIO_SINK = "fakesink" if HEADLESS else "autoaudiosink"
