@@ -40,7 +40,9 @@ sys.path.insert(0, ROOT)
 WEB = os.path.join(ROOT, "web")
 W, H = 960, 540
 TAGS = [("709", 1, "BT.709 – as the copies are now"), ("srgb", 13, "sRGB"),
-        ("g22", 4, "gamma 2.2 (BT.470M)"), ("unspec", 2, "unspecified")]
+        ("g22", 4, "gamma 2.2 (BT.470M)"), ("unspec", 2, "unspecified"),
+        ("p3", 13, "sRGB, colours tagged Display P3 – no conversion on a P3 screen")]
+P3 = 12                     # colour primaries: SMPTE EG 432-1, Display P3 (D65)
 
 
 def ff(*args, out=None):
@@ -56,12 +58,13 @@ def ff(*args, out=None):
 HLS_TAGS = [("old", 1, 1, "stream BT.709, header BT.709 – the copies before"),
             ("now", 13, 1, "stream sRGB, header BT.709 – the copies now"),
             ("both", 13, 13, "stream sRGB, header sRGB"),
-            ("none", 2, 2, "stream unspecified, header unspecified")]
+            ("none", 2, 2, "stream unspecified, header unspecified"),
+            ("p3", 13, 13, "sRGB, colours tagged Display P3 (stream and header)")]
 FRAG = "+frag_keyframe+delay_moov+default_base_moof+global_sidx"
 
 
-def set_colr(fp: str, trc: int) -> None:
-    """The MP4 header's colr (nclx) transfer field, in place (2 bytes)."""
+def set_colr(fp: str, trc: int, prim: int | None = None) -> None:
+    """The MP4 header's colr (nclx) transfer field – and primaries, if given – in place."""
     with open(fp, "r+b") as f:
         b = f.read(1 << 16)
         i = b.find(b"colrnclx")
@@ -69,6 +72,9 @@ def set_colr(fp: str, trc: int) -> None:
             sys.exit(f"{fp}: no colr box")
         f.seek(i + 10)
         f.write(trc.to_bytes(2, "big"))
+        if prim is not None:
+            f.seek(i + 8)
+            f.write(prim.to_bytes(2, "big"))
 
 
 def make_hls(name: str) -> None:
@@ -76,9 +82,9 @@ def make_hls(name: str) -> None:
     base = os.path.join(WEB, f"colortest-{name}-709.mp4")
     for tag, sps, box, _ in HLS_TAGS:
         mp4 = os.path.join(WEB, f"colortest-{name}-hls-{tag}.mp4")
-        ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={sps}",
-           "-movflags", FRAG, mp4)
-        set_colr(mp4, box)
+        ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={sps}"
+           + (f":colour_primaries={P3}" if tag == "p3" else ""), "-movflags", FRAG, mp4)
+        set_colr(mp4, box, P3 if tag == "p3" else None)
         with open(mp4[:-4] + ".m3u8", "wb") as f:
             f.write(hls.playlist(mp4, os.path.basename(mp4)))
 
@@ -94,9 +100,11 @@ def make_clip(name: str, src: list[str]) -> None:
        "-an", "-c:v", "libx264", "-crf", "12", "-g", "25", "-colorspace", "bt709", "-color_primaries", "bt709",
        "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", base)
     for tag, n, _ in TAGS[1:]:
-        ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={n}",
+        prim = P3 if tag == "p3" else None
+        ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={n}"
+           + (f":colour_primaries={P3}" if prim else ""),
            "-movflags", "+faststart", os.path.join(WEB, f"colortest-{name}-{tag}.mp4"))
-        set_colr(os.path.join(WEB, f"colortest-{name}-{tag}.mp4"), n)   # the header's tag too
+        set_colr(os.path.join(WEB, f"colortest-{name}-{tag}.mp4"), n, prim)   # the header's tag too
     # the local player's picture of its frame at 1 s: display.py's matrix on the decoded YCbCr
     import display as D
     from PIL import Image
