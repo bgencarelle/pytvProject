@@ -133,9 +133,29 @@ FRAG_MOVFLAGS = "+frag_keyframe+delay_moov+default_base_moof+global_sidx"
 # player (display.py: no colour management), Linux and Windows do anyway.
 # Only the tag: the picture's bytes, matrix and range are as they were
 # (utilities/color_test.py shows it per device).
+# Safari goes by the MP4 header's tag (the colr box), not the stream's:
+# both are set (set_colr; measured with color_test.py's page: both sRGB,
+# Safari as the local player; either BT.709, lighter – greys to the 0.89)
 SRGB_BSF = "h264_metadata=transfer_characteristics=13"
-FMT = "frag-srgb"                   # an index entry's "fmt": made in that layout, so tagged
-                                    # (an older "frag" copy: rewritten, no re-encode)
+SRGB = 13
+FMT = "frag-srgb2"                  # an index entry's "fmt": made in that layout, both tags sRGB
+# an older one: "frag-srgb" (only the stream's tag) gets its header's set
+# in place (2 bytes); anything older is rewritten (remux_frag, no re-encode)
+FMT_HEAD_ONLY = "frag-srgb"
+
+
+def set_colr(fp: str, trc: int = SRGB) -> bool:
+    """The MP4 header's colour box (colr nclx) transfer field set to *trc*,
+    in place – 2 bytes, nothing else in the file moves.  False: no box."""
+    with open(fp, "r+b") as f:
+        b = f.read(1 << 18)                # the header (moov) is up front in the copies
+        i = b.find(b"colrnclx")
+        if i < 0:
+            return False
+        if int.from_bytes(b[i + 10:i + 12], "big") != trc:
+            f.seek(i + 10)
+            f.write(trc.to_bytes(2, "big"))
+    return True
 
 
 # ── what the channels play ──────────────────────────────────────────────────
@@ -351,6 +371,7 @@ def _encode(inp, rungs, out_dir, src, crf, preset, fps, a, audio, tmps,
     for r, tmp in tmps.items():
         try:
             set_length(tmp)              # the header's length (Firefox: copy_length.py)
+            set_colr(tmp)                # the header's colour tag (Safari)
             got = probe(tmp)
             check(src, got)
         except Exception as e:           # noqa: BLE001 – this size only
@@ -386,6 +407,7 @@ def remux_frag(fp: str) -> None:
         if p.returncode:
             raise RuntimeError(_ff_error(p.stderr) or "ffmpeg failed")
         set_length(tmp)
+        set_colr(tmp)
         check(probe(fp), probe(tmp))
         os.replace(tmp, fp)              # players that have the old file open keep it
     finally:
@@ -969,6 +991,26 @@ def main() -> int:
     # copies from before the fragmented layout: rewritten (seconds each);
     # those about to be made again anyway are left to that
     again = set(todo)
+    head = [(real, rung, os.path.join(out_dir, e["file"]))
+            for real in vids
+            for rung, e in sorted((index.get(real) or {}).get("rungs", {}).items())
+            if isinstance(e, dict) and e.get("file") and e.get("fmt") == FMT_HEAD_ONLY
+            and os.path.isfile(os.path.join(out_dir, e["file"]))]
+    if head:
+        n_ok = 0
+        for real, rung, fp in head:
+            try:
+                ok = set_colr(fp)
+            except OSError:
+                ok = False
+            if ok:
+                index[real]["rungs"][rung]["fmt"] = FMT
+                n_ok += 1
+        save_index(movies, index)
+        print(f"{n_ok} copies' colour tag set in their header (2 bytes each, Safari)"
+              + (f"; {len(head) - n_ok} without a colour box, left as they are" if n_ok < len(head) else ""))
+        if n_ok:
+            _touch_changed(movies)
     conv = [(real, rung, os.path.join(out_dir, e["file"]))
             for real in vids
             for rung, e in sorted((index.get(real) or {}).get("rungs", {}).items())

@@ -35,6 +35,12 @@ def tags(fp):
     return {**j["streams"][0], "duration": j["format"]["duration"]}
 
 
+def colr(fp):
+    b = open(fp, "rb").read(1 << 18)
+    i = b.find(b"colrnclx")
+    return int.from_bytes(b[i + 10:i + 12], "big") if i >= 0 else None
+
+
 def packets(fp):
     """The video packets' hashes (-c copy: the coded bytes, not the picture)."""
     r = subprocess.run(["ffmpeg", "-v", "error", "-i", fp, "-map", "0:v", "-c", "copy", "-f", "framemd5", "-"],
@@ -69,7 +75,8 @@ def main() -> int:
               r.returncode == 0 and tg.get("color_transfer") == "iec61966-2-1" and tg.get("color_space") == "bt709"
               and tg.get("color_primaries") == "bt709" and tg.get("color_range") == "tv",
               f"{tg} {r.stdout[-300:]} {r.stderr[-300:]}")
-        check("… its index entry: the new fmt", e.get("fmt") == "frag-srgb", str(e))
+        check("… its MP4 header's colour box sRGB too (Safari reads that)", colr(cp) == 13, str(colr(cp)))
+        check("… its index entry: the new fmt", e.get("fmt") == "frag-srgb2", str(e))
         print("an older copy (fmt frag, BT.709)")
         old = cp + ".old.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", cp, "-map", "0", "-c", "copy", "-bsf:v",
@@ -85,10 +92,23 @@ def main() -> int:
         after, ta = packets(cp), tags(cp)
         check("set up as old: tagged BT.709", tb.get("color_transfer") == "bt709", str(tb))
         check("rewritten: tagged sRGB, the fmt updated", r.returncode == 0 and ta.get("color_transfer") == "iec61966-2-1"
-              and e2.get("fmt") == "frag-srgb" and "copies to rewrite" in r.stdout, f"{ta} {e2} {r.stdout[-400:]}")
+              and e2.get("fmt") == "frag-srgb2" and "copies to rewrite" in r.stdout, f"{ta} {e2} {r.stdout[-400:]}")
         check("… the same packets (nothing re-encoded), the same length and frames",
               before and before == after and ta.get("duration") == tb.get("duration")
               and ta.get("nb_frames") == tb.get("nb_frames"), f"{len(before)} {len(after)} {tb} {ta}")
+        check("… its header's colour box sRGB too", colr(cp) == 13, str(colr(cp)))
+        print("a copy with only the stream tagged (fmt frag-srgb)")
+        e2["fmt"] = "frag-srgb"
+        json.dump(index, open(os.path.join(movies, ".web", "index.json"), "w"))
+        b = bytearray(open(cp, "rb").read()); i = b.find(b"colrnclx"); b[i + 10:i + 12] = (1).to_bytes(2, "big")
+        open(cp, "wb").write(b)
+        size = os.path.getsize(cp)
+        r = run()
+        index = json.load(open(os.path.join(movies, ".web", "index.json")))
+        e3 = next(iter(index.values()))["rungs"]["360"]
+        check("its header set in place: sRGB, the size the same, not rewritten",
+              colr(cp) == 13 and os.path.getsize(cp) == size and e3.get("fmt") == "frag-srgb2"
+              and "header" in r.stdout and "copies to rewrite" not in r.stdout, f"{colr(cp)} {e3} {r.stdout[-400:]}")
         r = run()
         check("a run after that: nothing to rewrite, nothing made", r.returncode == 0
               and "copies to rewrite" not in r.stdout, r.stdout[-400:])
