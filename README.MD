@@ -998,9 +998,13 @@ on the receiving machine after the clone so it runs by itself: the web
 server (`setup_server.sh`, with a domain – asked there and then – or by
 its address), autostart of the local player (`setup_autostart.sh`, and
 the desktop logging in by itself on a Raspberry Pi), both, or nothing.
-It shows the plan, logs in, checks, shows the look, then asks before
-cloning for real and about removing the staging folders; after the clone
-it sets up what was picked.  ssh logs in
+It shows the plan and asks "Is this right?" – or change the machine (and
+its port), what it brings, or what is set up after, and see the plan
+again.  Then it logs in; if that fails (a mistyped machine, the wrong
+port) it shows ssh's error and asks what now – change the machine or the
+port (the likely one first), or try again – instead of starting over.
+Then it checks, shows the look, asks before cloning for real and about
+removing the staging folders; after the clone it sets up what was picked.  ssh logs in
 once for the whole wizard; `sudo` on the other machine asks for its
 password at its own prompt.  Only a machine, port or folder no menu has is typed,
 after picking "other…".  The same clone without questions:

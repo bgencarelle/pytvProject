@@ -21,7 +21,10 @@
 # (setup_server.sh: the web player as a service, nginx – with a domain or
 # by its address) and/or autostart (setup_autostart.sh: the local player
 # starts with the desktop, and again if it stops; the desktop logging in
-# by itself on a Raspberry Pi).  A summary of the plan comes before the login.
+# by itself on a Raspberry Pi).  A summary of the plan comes before the login:
+# "Is this right?" – or change the machine, what it brings, or what is set up
+# after, and see the plan again.  A login that fails (a mistyped machine, the
+# wrong port) asks the same: change the machine or the port, or try again.
 #
 # ssh logs in once for the whole wizard – a key, or the password at ssh's
 # own prompt (never seen or kept here) – and the look and the clone both go
@@ -56,7 +59,7 @@ while [ $# -gt 0 ]; do
     --movies) movies="$2"; shift ;;
     --remote-movies) remote_movies="$2"; shift ;;
     --yes) assume_yes=1 ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "⚠ unknown: $1 (--help)" >&2; exit 2 ;;
   esac
   shift
@@ -109,12 +112,13 @@ menu() {
   done
 }
 
-# typed RESULT "what" check – only after "other…"
+# typed RESULT "what" check [default] – only after "other…" (and a domain)
 typed() {
-  local __var="$1" q="$2" check="$3" got
+  local __var="$1" q="$2" check="$3" def="${4:-}" got
   while true; do
-    printf '  %s: ' "$q"
+    if [ -n "$def" ]; then printf '  %s [%s – Enter keeps it]: ' "$q" "$def"; else printf '  %s: ' "$q"; fi
     IFS= read -r got || stopped
+    [ -z "$got" ] && got="$def"
     if $check "$got"; then eval "$__var=\$got"; return; fi
   done
 }
@@ -127,101 +131,178 @@ echo "PyTV clone – copy one machine's channels to another, so both play in ste
 echo "(Ctrl-C stops at any point; nothing changes until you pick yes at the end.)"
 echo
 
-[ -n "$direction" ] || menu direction "Which way?" pull \
-  pull "this machine RECEIVES (run it on the new machine)" \
-  push "this machine SENDS (run it on the machine that has the channels)"
-[ "$direction" = pull ] && other=sending || other=receiving
+# The questions, each its own step: asked in turn, then again from the plan
+# ("change …") or after a failed login, the answers so far the defaults.
+ask_direction() {
+  menu direction "Which way?" "${direction:-pull}" \
+    pull "this machine RECEIVES (run it on the new machine)" \
+    push "this machine SENDS (run it on the machine that has the channels)"
+}
 
-if [ -z "$host" ]; then
-  hosts=()
-  if [ -r "$HOME/.ssh/config" ]; then
-    while read -r -a words; do                          # (an array: "Host *" is never expanded)
-      case "${words[0]:-}" in [Hh][Oo][Ss][Tt])
-        for h in "${words[@]:1}"; do
-          case "$h" in *[*?!]*) ;; *) case " ${hosts[*]-} " in *" $h "*) ;; *) hosts+=("$h") ;; esac ;; esac
-        done ;;
-      esac
-    done < "$HOME/.ssh/config"
-  fi
-  opts=()
-  for h in ${hosts[@]+"${hosts[@]}"}; do opts+=("$h" "$h"); done
+hosts=()                                                # the machines in ~/.ssh/config
+if [ -r "$HOME/.ssh/config" ]; then
+  while read -r -a words; do                            # (an array: "Host *" is never expanded)
+    case "${words[0]:-}" in [Hh][Oo][Ss][Tt])
+      for h in "${words[@]:1}"; do
+        case "$h" in *[*?!]*) ;; *) case " ${hosts[*]-} " in *" $h "*) ;; *) hosts+=("$h") ;; esac ;; esac
+      done ;;
+    esac
+  done < "$HOME/.ssh/config"
+fi
+ask_host() {
+  local other opts=() title h known=0
+  [ "$direction" = pull ] && other=sending || other=receiving
+  for h in ${hosts[@]+"${hosts[@]}"}; do opts+=("$h" "$h"); [ "$h" = "$host" ] && known=1; done
+  # one typed before: offered as itself (picked again, or other… to type it anew)
+  [ -n "$host" ] && [ $known -eq 0 ] && opts=("$host" "$host (as typed)" ${opts[@]+"${opts[@]}"})
   title="The $other machine"; [ ${#hosts[@]} -eq 0 ] && title="$title (none in ~/.ssh/config)"
-  menu host "$title" "${hosts[0]:-}" ${opts[@]+"${opts[@]}"} "@other" "other… (type user@host)"
+  menu host "$title" "${host:-${hosts[0]:-}}" ${opts[@]+"${opts[@]}"} "@other" "other… (type user@host)"
   [ "$host" = "@other" ] && typed host "user@host" ok_host
-fi
-
-if [ -z "$port" ]; then
-  menu port "Its ssh port" 22 22 "22 – the usual (or as ~/.ssh/config says)" "@other" "other… (type it)"
+}
+ask_port() {
+  local opts=()
+  [ -n "$port" ] && [ "$port" != 22 ] && opts=("$port" "$port (as typed)")
+  menu port "Its ssh port" "${port:-22}" 22 "22 – the usual (or as ~/.ssh/config says)" \
+    ${opts[@]+"${opts[@]}"} "@other" "other… (type it)"
   [ "$port" = "@other" ] && typed port "port" ok_port
-fi
-
-[ -n "$what" ] || menu what "What should it bring?" web \
-  web "a web server: what the browser player sends (copies up to the best picture)" \
-  local "a machine for the local player (a kiosk, a Pi): all files, or up to a max quality" \
-  full "the originals only" \
-  settings "the channels and settings alone, no videos"
-
-
-if [ "$what" = local ] && [ -z "$quality" ]; then
-  menu quality "Max quality to bring (the less, the less to send)" all \
-    all "all – every original and copy: plays any size" \
-    1080 "1080p" 720 "720p" 480 "480p – a Raspberry Pi" 360 "360p – a small, weak machine" 180 "180p"
-fi
-
-# the originals too? (web and local up to a size bring copies; the rest has them already)
-if [ -z "$with_orig" ] && { [ "$what" = web ] || { [ "$what" = local ] && [ "$quality" != all ]; }; }; then
-  menu with_orig "Bring the original files as well?" no \
-    no "no – only what plays there (far less to send)" \
-    yes "yes – every original too: that machine can serve them, make its own copies, keep a backup"
-fi
-
-if [ $originals_set -eq 0 ] && [ "$what" != settings ]; then
-  menu originals "Where the originals go on the receiving machine" "" "" "its movies/library – the usual" \
-    "@other" "other… (type a folder)"
-  [ "$originals" = "@other" ] && typed originals "folder" ok_path
-fi
-
-# after the clone: running by itself – the web server (and how it is reached) and/or autostart;
-# asked now, with the rest, so nothing is asked once the work has begun
-[ "$direction" = pull ] && recv="this machine" || recv="$host"
-case "$what" in web) def=server ;; local|full) def=autostart ;; *) def=none ;; esac
-menu then "After the clone, set $recv up to run by itself?" "$def" \
-  server "the web server – setup_server.sh: the web player as a service, nginx" \
-  autostart "autostart – the local player starts with the desktop, and again if it stops" \
-  both "both" \
-  none "nothing more (already set up, or later)"
-steps=() plan_then=""
-if [ "$then" = server ] || [ "$then" = both ]; then
-  menu how "How is the web server reached?" domain \
-    domain "with a domain… (type it; its certificate with certbot)" ip "by its address (no domain, http only)"
-  steps+=(--server)
-  if [ "$how" = domain ]; then
-    typed d "domain, e.g. tv.example.com" ok_host; steps+=(--domain "$d"); plan_then="the web server at $d"
+}
+# what to bring: $1 "again" asks what the command line gave too
+ask_what() {
+  local again="${1:-}"
+  { [ -n "$again" ] || [ -z "$what" ]; } && menu what "What should it bring?" "${what:-web}" \
+    web "a web server: what the browser player sends (copies up to the best picture)" \
+    local "a machine for the local player (a kiosk, a Pi): all files, or up to a max quality" \
+    full "the originals only" \
+    settings "the channels and settings alone, no videos"
+  if [ "$what" = local ]; then
+    { [ -n "$again" ] || [ -z "$quality" ]; } && menu quality "Max quality to bring (the less, the less to send)" \
+      "${quality:-all}" \
+      all "all – every original and copy: plays any size" \
+      1080 "1080p" 720 "720p" 480 "480p – a Raspberry Pi" 360 "360p – a small, weak machine" 180 "180p"
   else
-    plan_then="the web server by its address"
+    quality=""
   fi
-fi
-if [ "$then" = autostart ] || [ "$then" = both ]; then
-  steps+=(--autostart)
-  menu lg "Log the desktop in by itself at boot (a Raspberry Pi; sudo asks)?" yes \
-    yes "yes – it plays after a power cut, nobody logs in" no "no – someone logs in"
-  [ "$lg" = yes ] && steps+=(--login)
-  plan_then="${plan_then:+$plan_then, }autostart${lg:+$( [ "$lg" = yes ] && echo ' (logs in by itself)')}"
-fi
+  # the originals too? (web and local up to a size bring copies; the rest has them already)
+  if [ "$what" = web ] || { [ "$what" = local ] && [ "$quality" != all ]; }; then
+    { [ -n "$again" ] || [ -z "$with_orig" ]; } && menu with_orig "Bring the original files as well?" \
+      "${with_orig:-no}" \
+      no "no – only what plays there (far less to send)" \
+      yes "yes – every original too: that machine can serve them, make its own copies, keep a backup"
+  else
+    with_orig=""
+  fi
+}
+ask_originals() {
+  local opts=()
+  [ "$what" = settings ] && return 0
+  [ -n "$originals" ] && opts=("$originals" "$originals (as typed)")
+  menu originals "Where the originals go on the receiving machine" "$originals" "" "its movies/library – the usual" \
+    ${opts[@]+"${opts[@]}"} "@other" "other… (type a folder)"
+  [ "$originals" = "@other" ] && typed originals "folder" ok_path
+}
+# after the clone: running by itself – the web server (and how it is reached) and/or autostart;
+# asked with the rest, so nothing is asked once the work has begun
+then="" how="" d="" lg=""
+ask_then() {
+  local def
+  [ "$direction" = pull ] && recv="this machine" || recv="$host"
+  case "$what" in web) def=server ;; local|full) def=autostart ;; *) def=none ;; esac
+  menu then "After the clone, set $recv up to run by itself?" "${then:-$def}" \
+    server "the web server – setup_server.sh: the web player as a service, nginx" \
+    autostart "autostart – the local player starts with the desktop, and again if it stops" \
+    both "both" \
+    none "nothing more (already set up, or later)"
+  if [ "$then" = server ] || [ "$then" = both ]; then
+    menu how "How is the web server reached?" "${how:-domain}" \
+      domain "with a domain… (type it; its certificate with certbot)" ip "by its address (no domain, http only)"
+    [ "$how" = domain ] && typed d "domain, e.g. tv.example.com" ok_host "$d"
+  fi
+  if [ "$then" = autostart ] || [ "$then" = both ]; then
+    menu lg "Log the desktop in by itself at boot (a Raspberry Pi; sudo asks)?" "${lg:-yes}" \
+      yes "yes – it plays after a power cut, nobody logs in" no "no – someone logs in"
+  fi
+}
+# the steps after the clone, from the answers
+make_steps() {
+  steps=() plan_then=""
+  [ "$direction" = pull ] && recv="this machine" || recv="$host"
+  if [ "$then" = server ] || [ "$then" = both ]; then
+    steps+=(--server)
+    if [ "$how" = domain ]; then steps+=(--domain "$d"); plan_then="the web server at $d"
+    else plan_then="the web server by its address"; fi
+  fi
+  if [ "$then" = autostart ] || [ "$then" = both ]; then
+    steps+=(--autostart)
+    [ "$lg" = yes ] && steps+=(--login)
+    plan_then="${plan_then:+$plan_then, }autostart$( [ "$lg" = yes ] && echo ' (logs in by itself)')"
+  fi
+}
 
-echo
-echo "── the plan ──"
-echo "  $direction: $( [ "$direction" = pull ] && echo "from $host to this machine" || echo "from this machine to $host" )"
-echo "  bring: $what${quality:+ (max quality $quality)}$( [ "$with_orig" = yes ] && echo ', every original too')"
-echo "  then: ${plan_then:-nothing more}"
+[ -n "$direction" ] || ask_direction
+[ -n "$host" ] || ask_host
+[ -n "$port" ] || ask_port
+ask_what
+[ $originals_set -eq 1 ] || ask_originals
+ask_then
 
-# the run's one ssh login: a private socket folder, closed at the end
-[ -n "$port" ] && [ "$port" != 22 ] && ssh_cmd="$ssh_cmd -p $port"
+# the plan – right?  else change any part of it, then it is shown again
+while true; do
+  make_steps
+  echo
+  echo "── the plan ──"
+  echo "  $direction: $( [ "$direction" = pull ] && echo "from $host to this machine" || echo "from this machine to $host" )$( [ -n "$port" ] && [ "$port" != 22 ] && echo " (port $port)")"
+  echo "  bring: $what${quality:+ (max quality $quality)}$( [ "$with_orig" = yes ] && echo ', every original too')$( [ -n "$originals" ] && echo ", the originals to $originals")"
+  echo "  then: ${plan_then:-nothing more}"
+  [ $assume_yes -eq 1 ] && break
+  menu ok "Is this right?" go \
+    go "yes – log in and look (nothing changes yet)" \
+    machine "change the way, the machine or its port" \
+    what "change what it brings, or where the originals go" \
+    after "change what is set up after the clone" \
+    stop "stop – nothing changed"
+  case "$ok" in
+    go) break ;;
+    machine) ask_direction; ask_host; ask_port ;;
+    what) ask_what again; ask_originals ;;
+    after) ask_then ;;
+    stop) echo "nothing changed"; exit 0 ;;
+  esac
+done
+
+# the run's one ssh login: a private socket folder, closed at the end;
+# if it fails: change the machine or the port, or try again
+base_ssh="$ssh_cmd"
 mux="$(mktemp -d /tmp/pytv-ssh-XXXXXX)"
-shared="$ssh_cmd -o ControlPersist=yes -o ControlPath=$mux/%C"
 cleanup() { $shared -O exit "$host" >/dev/null 2>&1; rm -rf "$mux"; }
 trap 'cleanup; stopped' INT
 trap cleanup EXIT
+while true; do
+  ssh_cmd="$base_ssh"
+  [ -n "$port" ] && [ "$port" != 22 ] && ssh_cmd="$ssh_cmd -p $port"
+  shared="$ssh_cmd -o ControlPersist=yes -o ControlPath=$mux/%C"
+  echo
+  echo "logging in to $host (once, for the look and the clone) …"
+  # ssh's errors kept to pick the likely fix (its password prompt is on the terminal)
+  if $shared -o ControlMaster=yes -N -f "$host" 2>"$mux/err"; then break; fi
+  cat "$mux/err" >&2
+  echo "⚠ can't log in to $host$( [ -n "$port" ] && [ "$port" != 22 ] && echo " (port $port)")" >&2
+  [ $assume_yes -eq 1 ] && exit 2
+  case "$(cat "$mux/err")" in
+    *"resolve host"*|*"not known"*|*"Name or service"*) fix=host ;;
+    *refused*|*"timed out"*|*"No route"*|*unreachable*) fix=port ;;
+    *) fix=again ;;
+  esac
+  menu fix "What now?" "$fix" \
+    host "change the machine (now $host)" \
+    port "change the port (now ${port:-22})" \
+    again "try again as it is (a password mistyped, the network back)" \
+    stop "stop – nothing changed"
+  case "$fix" in
+    host) ask_host ;;
+    port) ask_port ;;
+    stop) echo "nothing changed"; exit 2 ;;
+  esac
+done
 
 args=("$direction" "$host" --ssh "$shared -o ControlMaster=auto" --no-share)
 [ -n "$repo" ] && args+=(--remote-repo "$repo")
@@ -234,13 +315,6 @@ esac
 [ "$with_orig" = yes ] && args+=(--originals)
 [ -n "$movies" ] && args+=(--movies "$movies")
 [ -n "$remote_movies" ] && args+=(--remote-movies "$remote_movies")
-
-echo
-echo "logging in to $host (once, for the look and the clone) …"
-if ! $shared -o ControlMaster=yes -N -f "$host"; then
-  echo "⚠ can't log in to $host" >&2
-  exit 2
-fi
 
 # is the receiving machine set up?  offer what is missing
 echo

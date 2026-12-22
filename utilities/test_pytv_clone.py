@@ -67,6 +67,7 @@ def main() -> int:
             # as ssh: options (rsync passes "-l user"), the host, then the command
             # (and logs each call: the shared login is checked from it)
             f.write('#!/bin/bash\necho "$*" | tr "\\n" " " >> "${FAKE_LOG:-/dev/null}"; echo >> "${FAKE_LOG:-/dev/null}"\nwhile [[ "$1" == -* ]]; do [[ "$1" == -[lpioFO] ]] && shift; shift; done\n'
+                    '[[ "$1" == typo* ]] && { echo "ssh: Could not resolve hostname $1: nodename nor servname provided, or not known" >&2; exit 255; }\n'
                     'shift\nexec env $FAKE_ENV bash -c "$*"\n')
         os.chmod(fake, 0o755)
         src, lib = os.path.join(t, "src"), os.path.join(t, "lib")
@@ -308,7 +309,7 @@ def main() -> int:
         wz = os.path.join(t, "wz")
         # which way, machine, port, what, originals, clone?
         # (no web player service here: said by the check, offered after the clone)
-        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\n\nnone\nno\n")      # (originals too? no; then: nothing)
+        code, out, calls = wizard(wz, "pull\nbox\n22\nweb\n\n\nnone\n\nno\n")      # (originals too? no; then: nothing)
         check("the machines in ~/.ssh/config offered (no wildcards), other… last",
               "1. box" in out and "2. kiosk" in out and "3. other…" in out and "*" not in out.split("machine")[1][:80],
               out[:900])
@@ -317,7 +318,7 @@ def main() -> int:
         check("picked no: the look only, nothing changed", code == 0 and "the look" in out
               and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
         # by number, defaults: pull, box, 22, local, max quality all, movies/library, yes, yes
-        code, out, calls = wizard(wz, "1\n\n\n2\n\n\nnone\n1\n\n")
+        code, out, calls = wizard(wz, "1\n\n\n2\n\n\nnone\n\n1\n\n")
         check("by number with the defaults (local, all): cloned, ids as on the source, ready",
               code == 0 and ids(wz) == want and "ready: plays in step" in out
               and os.path.isfile(os.path.join(wz, "static_video.mp4")) and brought(wz)[0] == {"480", "180"}, out[-400:])
@@ -328,7 +329,7 @@ def main() -> int:
         check("its socket folder removed", not [x for x in os.listdir("/tmp") if x.startswith("pytv-ssh-")
                                                  and x not in socks])
         wq = os.path.join(t, "wq")
-        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\n\nautostart\nno\nyes\nyes\n")
+        code, out, calls = wizard(wq, "pull\nbox\n22\nlocal\n480\n\n\nautostart\nno\n\nyes\nyes\n")
         check("local, max quality 480 (picked by name): the 480p copies only, ready", code == 0 and ids(wq) == want
               and brought(wq)[0] == {"480"} and 'LOCAL_QUALITY = "480"' in out and "Max quality" in out, out[-300:])
         lt = os.path.join(home, ".local", "bin", "pytv-autostart")
@@ -338,7 +339,7 @@ def main() -> int:
               and os.path.isfile(os.path.join(home, ".config", "autostart", "pytv.desktop")) and os.path.isfile(lt)
               and "export PYTV_LOCAL_QUALITY=480" in open(lt).read() and f"# repo: {ROOT}" in open(lt).read(),
               out[-400:])
-        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\n\nno\n")
+        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\n\n\nno\n")
         check("other… : typed (asked again when wrong); another port goes to ssh",
               out.count("⚠") >= 2 and any("-p 2222 " in c for c in calls) and "not cloned" in out, out[-400:])
         # at a terminal: ↑/↓ (j/k, a number) and Enter, nothing typed
@@ -364,9 +365,9 @@ def main() -> int:
                         return
         # way ↓ (push), machine ↓ (kiosk), port, what j j k (local), max quality 4 (480),
         # the originals too (no), where they go
-        # then (autostart, the default for local), the desktop's login (yes)
+        # then (autostart, the default for local), the desktop's login (yes), the plan right (yes)
         for k in (b"\x1b[B", b"\r", b"\x1b[B", b"\r", b"\r", b"j", b"j", b"k", b"\r", b"4", b"\r", b"\r", b"\r",
-                  b"\r", b"\r"):
+                  b"\r", b"\r", b"\r"):
             rd(0.3)
             os.write(fd, k)
         rd(1.5)
@@ -377,13 +378,41 @@ def main() -> int:
         check("at a terminal: picked with the arrow keys, highlighted, nothing typed",
               "The receiving machine" in txt and "Max quality" in txt and "logging in to kiosk" in txt
               and "Bring the original files as well?" in txt and "\x1b[7m ❯" in txt, txt[-300:])
+        check("… the login failing (ssh /bin/false): what now? – change the machine, the port, or try again",
+              "can't log in to kiosk" in txt and "What now?" in txt and "try again as it is" in txt, txt[-500:])
         # the web server and its domain: asked with the rest, shown in the plan; not set up without a clone
-        code, out, calls = wizard(os.path.join(t, "wd"), "pull\nbox\n22\nweb\n\n\nserver\n\ntv.example.com\nno\n")
+        code, out, calls = wizard(os.path.join(t, "wd"), "pull\nbox\n22\nweb\n\n\nserver\n\ntv.example.com\n\nno\n")
         check("the web server's domain asked up front (the default: with a domain), in the plan",
               "How is the web server reached?" in out and "then: the web server at tv.example.com" in out
               and out.index("the plan") < out.index("logging in to"), out[:1500][-700:])
         check("… not cloned: nothing set up", code == 0 and "not cloned" in out and "setting this machine up" not in out,
               out[-300:])
+        # correcting: the plan changed before the login (another machine; a domain fixed, Enter keeping the rest)
+        code, out, calls = wizard(os.path.join(t, "wc"), "pull\nbox\n22\nweb\n\n\nserver\n\ntv.exmaple.com\n"
+                                  "machine\n\nkiosk\n\nafter\n\n\ntv.example.com\n\nno\n")
+        plans = out.split("── the plan ──")
+        check("the plan, changed: the machine (kiosk), the domain retyped – shown again, then used",
+              len(plans) == 4 and "from kiosk to this machine" in plans[-1] and "tv.example.com" in plans[-1]
+              and "from box" in plans[1] and "tv.exmaple.com" in plans[1] and "Is this right?" in out
+              and any("ControlMaster=yes" in c and " kiosk" in c for c in calls)
+              and not any(" box" in c and "ControlMaster=yes" in c for c in calls) and "not cloned" in out,
+              out[-900:])
+        check("… the domain's question: the one typed before kept by Enter",
+              "[tv.exmaple.com – Enter keeps it]" in out, out[-900:])
+        code, out, calls = wizard(os.path.join(t, "ws"), "pull\nbox\n22\nsettings\nnone\nstop\n")
+        check("stop at the plan: nothing changed, no login", code == 0 and "nothing changed" in out
+              and not any("ControlMaster=yes" in c for c in calls), out[-300:])
+        # a mistyped machine: the login fails – what now? (change the machine: the default for an unknown name)
+        code, out, calls = wizard(os.path.join(t, "wt"), "pull\n3\ntypo.example\n22\nsettings\nnone\n\n"
+                                  "\nbox\nno\n")
+        check("a mistyped machine: ssh's error shown, then what now? – changed to box, logged in, the look",
+              "Could not resolve hostname typo.example" in out and "can't log in to typo.example" in out
+              and "What now?" in out and "typo.example (as typed)" in out
+              and any("ControlMaster=yes" in c and " box" in c for c in calls) and "the look" in out
+              and "not cloned" in out and code == 0, out[-900:])
+        code, out, calls = wizard(os.path.join(t, "wt2"), "pull\n3\ntypo.example\n22\nsettings\nnone\n\nstop\n")
+        check("… or stop there: nothing changed", code == 2 and "nothing changed" in out
+              and not os.path.exists(os.path.join(t, "wt2", "chan_01")), out[-300:])
         code, out, calls = wizard(os.path.join(t, "wz4"), "pull\nbox\n9\n")
         check("a wrong pick is asked again; the end of input stops, nothing changed",
               "⚠ 1–2" in out and "stopped" in out and code == 2 and not os.path.exists(os.path.join(t, "wz4", "chan_01")),
@@ -490,7 +519,7 @@ def main() -> int:
               and ids(os.path.join(fresh, "movies")) == want and "ready: plays in step" in r.stdout,
               (r.stdout + r.stderr)[-400:])
         # the wizard, PyTV nowhere there (its home: only the ssh config): offered, picked no
-        code, out, calls = wizard(os.path.join(t, "f3"), "push\nbox\n22\nweb\n\n\nnone\nno\n", "--remote-repo", "")
+        code, out, calls = wizard(os.path.join(t, "f3"), "push\nbox\n22\nweb\n\n\nnone\n\nno\n", "--remote-repo", "")
         check("the wizard: PyTV not there – offers to install it; no: nothing changed",
               code == 0 and "PyTV isn't on box. Install it there?" in out and "nothing changed" in out
               and not os.path.exists(os.path.join(home, "pytvProject")), out[-400:])
