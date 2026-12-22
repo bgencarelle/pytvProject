@@ -139,8 +139,8 @@ MEASURE = r"""<h2>Measured on this device</h2>
   const ref = read(img), out = [navigator.userAgent];
   const rows = [];
   for (const v of document.querySelectorAll('video')) {
-    const src = v.getAttribute('src');
-    if (!src.startsWith('colortest-bars')) continue;
+    const src = v.getAttribute('src') || '';
+    if (!src || v.dataset.skip || !src.startsWith('colortest-bars')) continue;
     const name = v.parentNode.querySelector('figcaption').textContent.split(' (')[0];
     if (v.readyState < 2) await new Promise((r) => { v.addEventListener('loadeddata', r, {once: true}); setTimeout(r, 6000); });
     let got;
@@ -185,7 +185,8 @@ lighter, not darker? Compare the grey steps and the black.</p>
 document.querySelector('p:last-of-type').textContent = navigator.userAgent;
 if (!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'))
   for (const v of document.querySelectorAll('video.hls'))
-    v.parentNode.querySelector('figcaption').textContent += ' (this browser has no HLS: not shown)';
+    {{ v.parentNode.querySelector('figcaption').textContent += ' (this browser has no HLS: not shown)';
+      v.removeAttribute('src'); v.dataset.skip = '1'; v.load(); }}
 </script>
 {measure}</body></html>
 """
