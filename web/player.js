@@ -50,6 +50,7 @@ const S = {
   started: false,
   frameDur: 1 / 30,
   errEma: null,
+  rateBase: 1,         // steady: the rate that cancels this device's clock drift (learned)
   errLog: ring(3000),   // [wall time, error s, settling?] per presented frame (errStats: the last 10 s)
   settleUntil: 0,       // frames right after a start/switch are "settling"
   debug: new URLSearchParams(location.search).has('debug'),
@@ -465,7 +466,9 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   clearTimeout(v._stuckT);
   v._state = 'cueing';
   v.pause();
-  v.playbackRate = 1;
+  v.playbackRate = S.steady ? S.rateBase : 1;
+  v._glideEnd = null;                  // a glide (steady's trim) ends with the cue
+  v._idleAt = null;
   const prevUrl = v.dataset.url || '';
   load(v, ch, idx);
   const armUrl = v.dataset.url || '';
@@ -962,14 +965,67 @@ const START_FIX = 0.1;   // s: a start this far off is cued again (steady), not 
  * visible hitch on a slow device) only when a second or more off, and
  * otherwise trims the rate, rarely (each change can make a phone's sound or
  * picture skip) and in small fixed steps, 1 % at most while well off, 0.5 %
- * near.  Tight (?steady=0 in the link: kiosks whose clocks chrony keeps
+ * near – as a glide (below): held only as long as the error takes to use
+ * up, so it lands on time instead of overshooting.  Tight (?steady=0 in the link: kiosks whose clocks chrony keeps
  * together, the sync tests): within a few ms of the other players, with
  * re-cues past 40 ms.
  */
 const SYNC = {
   tight:  { recue: 0.040, dead: 0.0015, zero: 0.0005, fast: 0.02, far: MAX_TRIM, every: 0, step: 0 },
-  steady: { recue: 1.0, dead: 0.015, zero: 0.005, fast: 0.02, far: 0.03, every: 2, step: 0.001 },
+  steady: { recue: 1.0, dead: 0.015, zero: 0.005, fast: 0.02, far: 0.03, every: 2, step: 0.001, glide: true },
 };
+
+/*
+ * Steady's trim, a glide: a trim (in its fixed 0.1 % steps) held for just as
+ * long as the error takes to use up at that trim, then straight back to the
+ * base rate – ending one isn't held back by the 2 s between changes.  A
+ * trim held for the 2 s instead went past: a start's 2 % for 30 ms of error
+ * landed 10–15 ms on the other side.  The steps stay coarse (a few distinct
+ * rates); the glide's length is what's fine – so the error it is planned on
+ * must be good: the start's median (audioCheck), or 40 checks in a row out
+ * of step (a jump: the average has caught up with it).
+ * The base rate cancels this device's drift (its sound clock against the
+ * system clock, ~0.01–0.1 %): learned from how the error moves at the base
+ * rate between glides (10 s or more of one clip), ±0.2 % at most, in
+ * 0.01 % steps – so it wanders out of step less often, and less far.
+ */
+const BASE_MAX = 0.002;
+const BASE_STEP = 0.0001;
+const BASE_LEARN = 10;   // s at the base rate before its drift is read
+const GLIDE_SAMPLES = 40;  // checks out of step before a glide is planned (the average settled)
+function glide(v, t, e, lim, gain, P) {
+  if (v._glideEnd != null) {
+    const trim = S.rateBase - v.playbackRate;         // + = slowed: it was ahead
+    if (t < v._glideEnd && e * trim > 0) return;      // error left, on the same side
+    v._glideEnd = null;
+    v.playbackRate = S.rateBase;
+    v._rateAt = t;
+    v._idleAt = t;
+    v._idleErr = e;
+    return;
+  }
+  // planned only on an error that has settled: the average lags a jump
+  // (0.92 a check: after 15 checks it has 70 % of it, after 40, 96 %)
+  v._out = Math.abs(e) > P.dead ? (v._out || 0) + 1 : 0;
+  if (!v._out || t - (v._rateAt || 0) < P.every) return;
+  if (v._out < GLIDE_SAMPLES && !S.errSeeded) return;
+  S.errSeeded = false;
+  // drift: the error crept out of the band (just past it); a jump (another
+  // clip, a hitch) says nothing about the clock
+  if (v._idleAt != null && t - v._idleAt >= BASE_LEARN && Math.abs(e) <= 1.5 * P.dead) {
+    const d = (e - v._idleErr) / (t - v._idleAt);     // how fast it drifted ahead
+    const b = Math.round((S.rateBase - d - 1) / BASE_STEP) * BASE_STEP;
+    S.rateBase = 1 + Math.max(-BASE_MAX, Math.min(BASE_MAX, b));
+  }
+  v._idleAt = null;
+  let trim = Math.max(-lim, Math.min(lim, e * gain));
+  trim = Math.sign(e) * Math.max(P.step, Math.round(Math.abs(trim) / P.step) * P.step);
+  v.playbackRate = S.rateBase - trim;
+  v._rateAt = t;
+  v._glideEnd = t + Math.abs(e / trim);
+  if (S.debug) LOG(`glide ${(trim * 100).toFixed(1)} % for ${Math.abs(e / trim).toFixed(2)} s ` +
+                   `(${(e * 1000).toFixed(1)} ms off), base ${S.rateBase.toFixed(4)}`);
+}
 S.steady = new URLSearchParams(location.search).get('steady') !== '0';
 function audioCheck(v, t) {
   if (v.seeking || v.readyState < 3) return;
@@ -989,6 +1045,9 @@ function audioCheck(v, t) {
       const xs = v._calib.sort((a, b) => a - b);
       const med = xs[xs.length >> 1] || 0;
       v._calib = null;
+      // the error from here on starts from this median (0.3–0.9 s of it),
+      // not one jittery currentTime: the first trim is planned on it
+      if (xs.length) { S.errEma = med; S.errSeeded = true; }
       // the page's first start late: the sound output waking (half a
       // second in Chromium) – a one-off, not this device's start-up delay:
       // re-cued below, nothing learned (or the next, warm start is that
@@ -1032,12 +1091,14 @@ function audioCheck(v, t) {
     arm(v, ch, idx, offUs / 1e6 + cueAhead());
     return;
   }
+  if (S.errEma === null) S.errSeeded = false;
   S.errEma = S.errEma === null ? err : 0.92 * S.errEma + 0.08 * err;
   const e = S.errEma;
   // just after a start, close any leftover start error quickly (≤2 %,
   // ~1/3 semitone for <1 s) rather than letting it echo for seconds
   const lim = since < 3 && Math.abs(e) > 0.006 ? P.fast : Math.abs(e) > 0.1 ? P.far : MAX_TRIM;
   const gain = since < 3 ? 1.5 : 0.5;
+  if (P.glide) { glide(v, t, e, lim, gain, P); return; }
   let rate = v.playbackRate;
   if (Math.abs(e) > P.dead) rate = 1 - Math.max(-lim, Math.min(lim, e * gain));
   else if (Math.abs(e) < P.zero) rate = 1;
@@ -1435,7 +1496,7 @@ function drawOverlays(t) {
         ` max error ${S.serverChrony.max_error_ms} ms`}`,
     st ? `frame error  median ${st.median.toFixed(1)} ms, p95 |${st.p95abs.toFixed(1)}| ms` : 'frame error  –',
     `sync ${S.steady ? 'steady' : 'tight'}  audio error  ${S.errEma === null ? '–' : (S.errEma * 1000).toFixed(1) + ' ms'}` +
-      `  rate ${active.playbackRate.toFixed(4)}`,
+      `  rate ${active.playbackRate.toFixed(4)}` + (S.steady ? `  base ${S.rateBase.toFixed(4)}` : ''),
     `play lead ${(S.playLead * 1000).toFixed(1)} ms  audio bias ${(S.audioBias * 1000).toFixed(0)} ms (5/6)` +
       `  frame ${(S.frameDur * 1000).toFixed(1)} ms${HAS_RVFC ? '' : '  (no rVFC)'}`);
   info.textContent = lines.join('\n');

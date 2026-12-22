@@ -101,6 +101,18 @@ local player to 0.19 ms median, 1.8 ms p95.  The delay differs per browser,
 OS and output (Bluetooth: 100–300 ms), so no fixed value fits all; the
 public site stays at bias 0, best-effort.
 
+Its default (steady) rate trim is a *glide*: a trim in fixed 0.1 % steps,
+held for exactly as long as the error takes to use up, then back to the
+base rate – a rate learned to cancel the device's own clock drift.  The
+older trim was held for its 2 s between changes and went past (a start's
+2 % for 30 ms of error landed 10–15 ms on the other side, then came back).
+Headless Chromium on this VPS, 75 s of channel 1, twice each: the old trim
+median 7.6 ms, p95 13.6–14.1 ms, three rate changes for each correction;
+the glide median 2.9–3.0 ms, p95 7.8–8.0 ms, two changes, landings within
+1–3 ms.  The drift learning can't show here (the virtual audio device
+cannot drift); `utilities/test_rate_glide.py` runs the player's own glide
+code against a drifting model clock (±0.01–0.1 %, jumps mid-play).
+
 ---
 
 ## 3. What this machine could not show
@@ -224,5 +236,6 @@ boxes.
 | `utilities/pytv_clone.py pull/push user@host --preset web/local [--quality 480]/full` (or the menus of `utilities/clone_wizard.sh`) | clone channels (and videos) machine to machine over SSH; checks the reference time matches |
 | `utilities/channels_sync.py compare A B` | two playlists (or channel folders, with their shift): the first entry where they differ – which video, length or card |
 | `utilities/test_schedule_conformance.py`, `test_guide_conformance.py` | Python and browser schedulers / guides agree |
+| `utilities/test_rate_glide.py` | the browser player's steady rate trim (`glide()` from `web/player.js`, in node) lands on time against a drifting model clock |
 | `utilities/test_channel_entries.py`, `test_channel_fallback.py` | per-entry tracking; a folder without playlist.json loads as the built channel |
 | `utilities/test_bundle_import.py`, `test_channels_missing.py`, `test_compare_playlists.py` | channel import; `missing`; `compare` |
