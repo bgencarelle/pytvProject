@@ -964,6 +964,14 @@ python3 utilities/channels_sync.py import /media/usb/pytv --apply
 python3 utilities/channels_sync.py diff /media/usb/pytv              # what plays differently here
 ```
 
+**Step by step:** `python3 utilities/clone_wizard.py` asks which way
+(this machine receives or sends), the other machine (`user@host`, its ssh
+port), what to bring (a web server, a whole machine for the local player,
+a Pi's 480p copies, the originals, or the settings alone) and where the
+originals go.  It shows the look, asks before cloning for real, and asks
+about removing the staging folders.  ssh logs in once for the whole
+wizard.  The same clone without questions:
+
 **Machine to machine over SSH** (`utilities/pytv_clone.py`) does the
 export, the copy (rsync, resumable) and the import in one go: `pull` on
 the machine that receives, `push` on the one that sends.  Both need this

@@ -239,6 +239,34 @@ def main() -> int:
         finally:
             os.rename(os.path.join(t, "e.away"), os.path.join(lib, "e.mp4"))
 
+        print("the wizard (clone_wizard.py), answered on stdin")
+        wiz = [sys.executable, os.path.join(ROOT, "utilities", "clone_wizard.py"), "--ssh", fake,
+               "--remote-repo", ROOT, "--remote-movies", src]
+
+        def wizard(dst, answers):
+            os.makedirs(dst, exist_ok=True)
+            open(log, "w").close()
+            r = subprocess.run(wiz + ["--movies", dst], input=answers, capture_output=True, text=True,
+                               env=dict(os.environ, FAKE_LOG=log))
+            return r.returncode, r.stdout + r.stderr, open(log).read().splitlines()
+
+        wz = os.path.join(t, "wz")
+        code, out, calls = wizard(wz, "pull\nuser@box\n22\nweb\n\nn\n")
+        check("answered no: the look only, nothing changed", code == 0 and "the look" in out
+              and "not cloned" in out and not os.path.exists(os.path.join(wz, "chan_01")), out[-300:])
+        code, out, calls = wizard(wz, "1\nuser@box\n\n2\n\ny\ny\n")
+        check("by number (pull, local), defaults: cloned, ids as on the source, ready",
+              code == 0 and ids(wz) == want and "ready: plays in step" in out
+              and os.path.isfile(os.path.join(wz, "static_video.mp4")), out[-400:])
+        check("one login for the look and the clone, closed at the end",
+              sum("ControlMaster=yes" in c for c in calls) == 1 and calls[-1].split(" -O ")[-1].startswith("exit")
+              and all("ControlPath=" in c for c in calls), str(len(calls)))
+        check("staging removed (asked: yes)", not os.path.exists(os.path.join(wz, ".pytv-clone")))
+        code, out, calls = wizard(os.path.join(t, "wz2"), "pull\nnot a host\nuser@box\nx\n22\n9\nsettings\n")
+        check("a bad answer is asked again; stdin ends: stopped",
+              out.count("⚠") >= 3 and "stopped" in out and not os.path.exists(os.path.join(t, "wz2", "chan_01")),
+              out[-300:])
+
         print("the reference differs")
         e = os.path.join(t, "e")
         code, out = run("pull", e, "pi-480", "--apply", env="PYTV_REFERENCE_TZ=UTC")
