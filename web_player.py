@@ -147,8 +147,12 @@ def web_copies(root: str) -> dict:
                     index = json.load(f)
             except (OSError, ValueError):
                 index = {}
+            # the change-over's own video: never a channel's (the browser draws
+            # its snow live) – and noise, the costliest thing to compress: a
+            # copy of it would set every size's kbps (the line a step up needs)
+            snow = os.path.realpath(os.path.join(root, "static_video.mp4"))
             for real, ent in (index.items() if isinstance(index, dict) else []):
-                if not isinstance(ent, dict):
+                if not isinstance(ent, dict) or os.path.realpath(real) == snow:
                     continue
                 try:
                     s = os.stat(real)
