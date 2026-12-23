@@ -68,12 +68,29 @@ uniform sampler2D u_v;
 uniform vec3 u_xscale;          // per plane: width / row length
 uniform mat3 u_mat;             // YCbCr -> RGB (column-major)
 uniform vec3 u_off;             // subtracted before u_mat (range offsets)
+// a receiver tuning in (tuning_model.py): roll (of the height), colour 0..1,
+// gain, tear 0..1, and the tear's phase – (0, 1, 1, 0, 0): as it is
+uniform vec4 u_tune;
+uniform float u_tphase;
 out vec4 f_color;
 void main() {
-    vec3 yuv = vec3(texture(u_y, vec2(v_uv.x * u_xscale.x, v_uv.y)).r,
-                    texture(u_u, vec2(v_uv.x * u_xscale.y, v_uv.y)).r,
-                    texture(u_v, vec2(v_uv.x * u_xscale.z, v_uv.y)).r);
-    f_color = vec4(clamp(u_mat * (yuv - u_off), 0.0, 1.0), 1.0);
+    vec2 uv = v_uv;
+    float bar = 1.0;
+    if (u_tune.x != 0.0) {                       // rolling: the field's blanking shows as a bar
+        float y = fract(uv.y + u_tune.x);
+        uv.y = y;
+        bar = smoothstep(0.0, 0.012, y) * (1.0 - smoothstep(0.918, 0.93, y));   // 7 %: blanking
+    }
+    if (u_tune.w > 0.0)                          // line sync lost: the lines slide, bend
+        uv.x = fract(uv.x + u_tune.w * (0.18 * sin(6.2832 * (uv.y * 1.5 + u_tphase))
+                                        + 0.35 * fract(uv.y * 3.0 + u_tphase)));
+    vec3 yuv = vec3(texture(u_y, vec2(uv.x * u_xscale.x, uv.y)).r,
+                    texture(u_u, vec2(uv.x * u_xscale.y, uv.y)).r,
+                    texture(u_v, vec2(uv.x * u_xscale.z, uv.y)).r);
+    vec3 c = clamp(u_mat * (yuv - u_off), 0.0, 1.0);
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(vec3(l), c, u_tune.y) * u_tune.z * bar;  // the colour killer, the AGC
+    f_color = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 """
 
@@ -327,6 +344,7 @@ class Display:
         self._p_yuv["u_v"] = 2
         self._vao_rgba = ctx.vertex_array(self._p_rgba, [(self._vbo, "2f", "in_pos")])
         self._vao_yuv = ctx.vertex_array(self._p_yuv, [(self._vbo, "2f", "in_pos")])
+        self.set_tune()
         self._vtex: dict[str, moderngl.Texture] = {}
         self._vfmt = None                 # the uploaded frame: (sample, info, format)
         self._vkey = None
@@ -358,6 +376,15 @@ class Display:
         if self._fbo is not None:
             self._fbo.use()
         self.ctx.clear(0.0, 0.0, 0.0, 1.0)
+
+    def set_tune(self, roll: float = 0.0, chroma: float = 1.0, gain: float = 1.0,
+                 tear: float = 0.0, phase: float = 0.0) -> None:
+        """The video as a receiver tuning in shows it (tuning_model.py);
+        no arguments: as it is."""
+        if self.ctx is None:
+            return
+        self._p_yuv["u_tune"].value = (float(roll), float(chroma), float(gain), float(tear))
+        self._p_yuv["u_tphase"].value = float(phase)
 
     def framebuffer(self):
         """What is drawn into: the window, or the headless frame buffer."""

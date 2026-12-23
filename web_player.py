@@ -456,7 +456,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
                           else ch_mgr.min_ch),
         "static_burst_sec": getattr(config, "STATIC_BURST_SEC", 1.0),
         "static_cutoff_hz": getattr(config, "STATIC_CUTOFF_HZ", 2000.0),
-        "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.1),
+        "static_audio_crossfade": getattr(config, "STATIC_AUDIO_CROSSFADE", 0.5),
         # the change-over between channels (web/static.js draws it)
         "transition": ch_mgr.transition,
         "screen": ch_mgr.screen,                  # shape and fit of the picture

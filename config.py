@@ -152,6 +152,11 @@ INFO_OVERLAY_DURATION = 8.0   # seconds to show overlay on “i”
 # channel's own look.  Off (PYTV_GPU_STATIC=0), or where the shaders don't
 # compile: static_video.mp4 is played instead.
 GPU_STATIC = os.environ.get("PYTV_GPU_STATIC", "1") not in ("0", "")
+# A change tuned in as a receiver does it (tuning_model.py): the station left
+# fades into the snow and hiss, the next one comes through it, its sound a
+# little before its picture, colour last – each change its own.  Needs the
+# drawn static; PYTV_TUNE=0: the snow alone, the channel cut in at its end.
+TUNE_IN = os.environ.get("PYTV_TUNE", "1") not in ("0", "")
 
 STATIC_BURST_SEC           = .75
 STATIC_BLOCK_SIZE         = 1
@@ -170,7 +175,7 @@ STATIC_PERSISTENCE        = 0.1   # 0 = no ghosting, 0.3 = mild phosphor trail
 STATIC_BRIGHTNESS_GAIN    = 1.9   # Overall brightness gain (1.0 = no change, >1 = brighter)
 
 # How much to fade in/out the static audio (in seconds)
-STATIC_AUDIO_CROSSFADE    = 0.1
+STATIC_AUDIO_CROSSFADE    = 0.5
 
 # ── Static‐movie generator defaults ────────────────────────────────────────
 

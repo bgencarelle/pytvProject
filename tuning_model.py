@@ -68,6 +68,23 @@ AGC_RANGE = (0.8, 1.3)    # the gain it can give (of the right level)
 V_PULL_TAU = 0.07         # s: the roll settling once pulled in
 COLOUR_TAU = 0.10         # s: the colour coming on once released
 FAR_MHZ = 3.0             # how far off the station the tuner is "between stations"
+# how much snow is seen for a noise amplitude σ = 10^(−CNR/20): k·σ/(1 + k·σ),
+# k set by the TASO picture grades (excellent ~43 dB, passable ~28,
+# marginal ~23, unusable under ~12): faint at 40 dB, a picture half lost in
+# the snow at ~10 dB, gone at ~−20
+SNOW_K = 3.0
+CLEAN_SNOW = 0.05         # a picture this clean: tuned in
+
+
+def snow_of(cnr_db: float) -> float:
+    """The share of the snow in what is seen, for a picture carrier at *cnr_db*."""
+    ks = SNOW_K * 10 ** (-cnr_db / 20)
+    return ks / (1.0 + ks)
+
+
+def cnr_of_snow(snow: float) -> float:
+    """The CNR (dB) at which *snow* of what is seen is snow."""
+    return -20 * math.log10(snow / (SNOW_K * (1.0 - snow)))
 
 
 def _db(x: float) -> float:
@@ -106,7 +123,7 @@ class TuneIn:
         # the station: its strength, its loudness; the hiss's
         self.cnr = CNR_STATION_DB + r.uniform(-1.5, 1.5)
         self.sound_db = r.uniform(*self.std["sound_db"])          # this station's sound carrier
-        self.loud = 10 ** (r.uniform(-0.6, 0.6) / 20)
+        self.loud = 10 ** (r.uniform(-1.2, 0.0) / 20)            # (never past full: a player's volume stops there)
         self.hiss = 10 ** (r.uniform(-0.5, 0.5) / 20)
         # the field oscillator free-runs a little off the station's rate
         self.v_free = r.uniform(0.6, 1.4) * r.choice((-1, 1))     # Hz off
@@ -118,13 +135,10 @@ class TuneIn:
         self.tau_out = self._calibrate(self.fade_out, leaving=True)
         # the old station starts to go a moment after the key (the tuner's
         # reaction), whatever the departure's shape
-        self.t_pre = 0.0
-        t = 0.0                            # (before the key: on the old station)
-        while self._sound_of(self._leave(t, self.tau_out)) > 0.97 and t < 10:
-            t += 0.002
-        self.t_pre = t - r.uniform(0.02, 0.06)
+        t97 = self.tau_out * math.log(self._off_for(self._cnr_for(0.97)) / (PASS_MHZ * 0.5))
+        self.t_pre = t97 - r.uniform(0.02, 0.06)
         self.tau_in = self._calibrate(self.fade_in, leaving=False)
-        # it arrives so the picture is clean (snow under 3 %) at the look's
+        # it arrives so the picture is clean (snow under 5 %) at the look's
         # end, give or take a little
         self.t_arrive = 0.0
         clean = self._clean_after()
@@ -152,36 +166,55 @@ class TuneIn:
             return 0.0, self._approach(-1.0, self.tau_in)
         return self._leave(t + self.t_pre, self.tau_out), self._approach(t - self.t_arrive, self.tau_in)
 
-    def _sound_of(self, off: float) -> float:
-        cs = self._cnr(off) - self.sound_db
-        s = 10 ** (fm_snr_db(cs, self.std["beta"]) / 20)
+    def _sound_of_cnr(self, cnr: float) -> float:
+        """The station's share of the sound for a picture carrier at *cnr* dB."""
+        s = 10 ** (fm_snr_db(cnr - self.sound_db, self.std["beta"]) / 20)
         return s / (1.0 + s)
+
+    def _sound_of(self, off: float) -> float:
+        return self._sound_of_cnr(self._cnr(off))
+
+    @staticmethod
+    def _solve(f, lo: float, hi: float, n: int = 40) -> float:
+        """x in [lo, hi] where the increasing *f* crosses 0 (bisection)."""
+        for _ in range(n):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if f(mid) < 0 else (lo, mid)
+        return 0.5 * (lo + hi)
+
+    def _cnr_for(self, share: float) -> float:
+        """The picture carrier's CNR (dB) at which the sound is *share* of full."""
+        return self._solve(lambda c: self._sound_of_cnr(c) - share, -40.0, self.cnr)
+
+    def _off_for(self, cnr: float) -> float:
+        """How far off-tune (MHz) the picture carrier has *cnr*."""
+        return PASS_MHZ + max(0.0, (self.cnr - cnr) / SKIRT_DB_PER_MHZ)
+
+    def _approach_reaches(self, off: float, tau: float) -> float:
+        """When the approach first comes within *off* MHz (before its overshoot)."""
+        return self._solve(lambda t: off - abs(self._approach(t, tau)), 0.0, 20.0 * tau)
 
     def _calibrate(self, fade: float, leaving: bool) -> float:
         """τ such that the station's sound goes 3 → 97 % (or back) in *fade*:
-        the whole fade, as a listener hears it."""
-        def span(tau):
-            ts = [i * 0.002 for i in range(int(8 * tau / 0.002) + 400)]
-            ys = [self._sound_of(self._leave(t, tau) if leaving else self._approach(t, tau)) for t in ts]
-            if leaving:
-                ys = ys[::-1]
-            a = next((t for t, y in zip(ts, ys) if y > 0.03), None)
-            b = next((t for t, y in zip(ts, ys) if y > 0.97), None)
-            return (b - a) if a is not None and b is not None else 0.0
-        lo, hi = 0.01, 3.0
-        for _ in range(30):
-            mid = (lo * hi) ** 0.5
-            lo, hi = (mid, hi) if span(mid) < fade else (lo, mid)
-        return (lo * hi) ** 0.5
+        the whole fade, as a listener hears it.  The motion depends on t/τ
+        only, so the fade's length is τ times its length at τ = 1."""
+        near, far = self._off_for(self._cnr_for(0.97)), self._off_for(self._cnr_for(0.03))
+        if leaving:                             # off = PASS/2 · e^(t/τ)
+            span1 = math.log(far / near)
+        else:
+            span1 = self._approach_reaches(near, 1.0) - self._approach_reaches(far, 1.0)
+        return fade / max(span1, 1e-6)
+
+    def first_after(self) -> float:
+        """Seconds from the approach's start to the first of the new station
+        anyone could notice: its sound at 3 %, or its picture through the snow
+        at 3 % (CNR −30 dB) – before that it is not there to see or hear."""
+        off = max(self._off_for(self._cnr_for(0.03)), self._off_for(cnr_of_snow(0.97)))
+        return self._approach_reaches(off, self.tau_in)
 
     def _clean_after(self) -> float:
-        """Seconds from the approach's start to a clean picture (snow < 3 %)."""
-        t = 0.0
-        while t < 6.0:
-            if 1.0 / (1.0 + 10 ** (self._cnr(self._approach(t, self.tau_in)) / 20)) < 0.03:
-                return t
-            t += 0.002
-        return t
+        """Seconds from the approach's start to a clean picture (snow < 5 %)."""
+        return self._approach_reaches(self._off_for(min(self.cnr - 0.5, cnr_of_snow(CLEAN_SNOW))), self.tau_in)
 
     # ── what the set does with it ───────────────────────────────────────
     def _cnr(self, off: float) -> float:
@@ -195,8 +228,7 @@ class TuneIn:
         # the picture: the stronger station's, the snow its noise (amplitude)
         new_on = cv_new >= cv_old
         cv = cv_new if new_on else cv_old
-        sig = 10 ** (cv / 20)
-        snow = 1.0 / (1.0 + sig / 1.0)          # noise share of what is drawn
+        snow = snow_of(cv)                      # noise share of what is seen
         picture = 1.0 - snow
         # sound: FM, each station's through the threshold
         beta = self.std["beta"]
@@ -248,10 +280,10 @@ class TuneIn:
         tl = self.timeline()
         first = lambda f: next((t for t, s in tl if f(s)), None)
         heard = first(lambda s: s["new_vol"] > 0.97 * self.loud)           # its sound clear
-        seen = first(lambda s: s["new_picture"] and s["snow"] < 0.03)        # its picture clear
+        seen = first(lambda s: s["new_picture"] and s["snow"] < CLEAN_SNOW)  # its picture clear
         return {"heard": heard, "seen": seen,
                 "lead": (seen - heard) if heard is not None and seen is not None else None,
-                "clean": first(lambda s: s["new_picture"] and s["snow"] < 0.02 and abs(s["roll"]) < 0.01),
+                "clean": first(lambda s: s["new_picture"] and s["snow"] < CLEAN_SNOW and abs(s["roll"]) < 0.01),
                 "colour": first(lambda s: s["new_picture"] and s["chroma"] > 0.9),
                 "old_gone": first(lambda s: s["old_vol"] < 0.05),
                 "fade_out": self.fade_out, "fade_in": self.fade_in, "loud_db": _db(self.loud)}

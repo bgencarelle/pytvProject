@@ -227,6 +227,36 @@ The channel starts on schedule: position against the schedule, median
 local`, 40 s): median 0.06 ms, all within 5 ms.  Without the drawn static
 (`PYTV_GPU_STATIC=0`, or shaders that fail) the old blocking path is used.
 
+### The change-over tuned in, as a receiver (2026-12-23)
+
+`tuning_model.py` makes each change as a 1970s-80s set would: the tuner's
+PLL leaves one station and settles on the next, the IF skirt sets each
+station's CNR, the snow is the receiver's noise (seen as the TASO picture
+grades say), AGC, line and field sync (tearing, rolling), the colour
+killer (colour last), and FM sound's threshold – intercarrier, so the
+sound follows the picture carrier and clears before the picture does.
+Each change draws its own small variations (fades ±8 %, the tuner, the
+station's strength and sound carrier, loudness 0 to −1.2 dB).
+
+The local player plays it with two players: the one left keeps playing
+while it fades into the snow (picture and sound), the next channel loads in
+the second, aimed at the moment its station can first be noticed, so it
+comes through the snow at its place in the schedule.  Measured
+(`test_static_live.py`, the site's look: 1.2 s, fades 0.5 s):
+
+| | |
+|---|---|
+| the old station's sound under 3 % | 0.55–0.64 s after the key |
+| the new station heard before seen (50 %) | 90–104 ms (model: PAL 120–175, NTSC 85–130) |
+| both players decoding | until 0.62–0.72 s |
+| position after it vs the schedule | median 0.0 ms |
+| longest gap between frames | 58–70 ms |
+
+CPU (`bench.py --gl`, a change every 3 s, this machine, no GPU): 480p
+38 → 44 % of one core, 1080p 53 → 64 %; one core, 480p: 36 → 39 %, frame
+timing within 3 ms.  The rest of the time it costs nothing.
+`PYTV_TUNE=0`: the snow alone, the channel cut in at its end.
+
 ## 5. If tighter sync matters more later
 
 In rough order of what to try; each needs measuring as in §4, on the real

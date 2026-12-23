@@ -440,7 +440,7 @@ TRANSITION_DEFAULT = {
     "hum": float(_cfg("STATIC_HUM", 0.0)),                 # mains hum volume 0–1
     "hiss": 0.35,                                          # volume 0–1
     "tone": float(_cfg("STATIC_CUTOFF_HZ", 2000.0)),       # hiss low-pass, Hz
-    "audio_fade": float(_cfg("STATIC_AUDIO_CROSSFADE", 0.1)),
+    "audio_fade": float(_cfg("STATIC_AUDIO_CROSSFADE", 0.5)),
     "fade_in": 0.5,                                        # "fade": seconds
 }
 _T_RANGES = {"sec": (0.0, 5.0), "block": (1, 32), "blur": (1, 15), "scanlines": (0.0, 1.0),

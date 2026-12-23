@@ -400,7 +400,13 @@ to change channels.  It closes itself after 30 idle minutes too.
     look as in the browser, nothing to load or render after a change.
     Checked against the reference renderer and the browser's sound by
     `utilities/test_static_gl.py`, `test_static_sound.py` and
-    `test_static_live.py`.  Where its shaders don't compile (or with
+    `test_static_live.py`.  A "static" change is tuned in as a broadcast
+    receiver does it (`tuning_model.py`, drawn by
+    `utilities/plot_tuning.py`): the channel left fades into the snow and
+    hiss, rolling, over `audio_fade`; the next comes through it at its
+    place in the schedule, its sound a little before its picture, colour
+    last – every change a little different (`PYTV_TUNE=0`: the snow
+    alone).  Where its shaders don't compile (or with
     `PYTV_GPU_STATIC=0`) it plays `movies/static_video.mp4` instead,
     rendered from the site look the same way: after changing the look, run
     `python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;

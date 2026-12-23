@@ -160,6 +160,20 @@ class StaticSound:
             self._pipe.set_state(Gst.State.PLAYING)
             self._playing = True
 
+    def follow(self, x: float, now: float) -> None:
+        """The hiss at *x* of the look's level, now (no ramp) – a tune-in
+        (tuning_model.py) moves it every frame.  on() first, for the look."""
+        if not self.ok or self._look is None:
+            return
+        x = max(0.0, float(x))
+        self._from = self._to = x
+        self._t0 = self._t1 = now
+        self._level = x
+        self._set_volumes()
+        if x > 0.0 and not self._playing:
+            self._pipe.set_state(Gst.State.PLAYING)
+            self._playing = True
+
     def set_level(self, level: float) -> None:
         """The viewer's volume changed (or mute) during a burst."""
         self._master = max(0.0, float(level))

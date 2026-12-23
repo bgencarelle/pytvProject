@@ -15,6 +15,7 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
 from static_gl import GpuStatic
+from tuning_model import TuneIn
 
 STATIC_MAX = 8.0     # s: a change-over waits this long past its time for the channel (as the browser)
 from static_sound import StaticSound
@@ -198,6 +199,10 @@ class TVEmulator:
         self.ssound = StaticSound() if self.gstatic else None
         self._live_burst = None            # the look of a live change-over, while one is on
         self._pending = None               # the video loading behind it (player.load)
+        self._tune = None                  # a receiver tuning in: its model, the two players
+        # the second player: the next channel loads in it (made now – making
+        # one takes a moment, not to be spent at a key press)
+        self._spare = VideoPlayer() if self.gstatic is not None else None
         self._fade = None                  # (start, sec): the picture fading in after a "fade"
         why = None if self.gstatic else static_video_problem(self.static_fp, self.ch_mgr.transition)
         if why:                                     # says so once; the video is left as it is
@@ -404,10 +409,14 @@ class TVEmulator:
         except (KeyError, TypeError, ValueError):
             pass
         look = self._look_for(dest)
-        if self.gstatic is not None:
+        now = time.time()
+        if self.gstatic is not None and look["type"] == "static" and getattr(config, "TUNE_IN", True) \
+                and self._tune_begin(dest, look, now):
+            pass                                # tuned in, as a receiver (_tune_tick)
+        elif self.gstatic is not None:
             # drawn live: nothing to open – the channel's picture and sound stop
+            self._tune_abort()
             self.min_static = float(look["sec"])
-            now = time.time()
             # the channel loads behind it, aimed at the moment it ends (as the
             # browser): its first frame and sound come then, nothing waits
             self._pending = None
@@ -442,10 +451,133 @@ class TVEmulator:
         self.tid         += 1
         self.overlay_expire = time.time() + config.OVERLAY_DURATION
 
+    # ── a receiver tuning in (tuning_model.py) ------------------------------
+    def _tune_begin(self, dest: int, look: dict, now: float) -> bool:
+        """The change as a receiver makes it: the station left fades into
+        the snow (its picture rolls, its sound into the hiss) while the next
+        channel loads in the second player, aimed at the moment its station
+        starts to come through; its sound comes before its picture, colour
+        last – every change a little different.  False: not for this
+        destination (a guide, a card, nothing there)."""
+        m = TuneIn(look.get("standard", ""), float(look["sec"]), float(look.get("audio_fade", 0.5)))
+        t0 = now
+        t = self._tune
+        if t is not None:
+            # a change during a change: the station heard most is the one left,
+            # from as far gone as it is
+            s = t["s"]
+            new_on = t["new"].frame is not None and not t["new"].loading and s["new_vol"] >= s["old_vol"]
+            keep = t["new"] if new_on else t["old"]
+            level = (s["new_vol"] / max(t["model"].loud, 1e-6)) if new_on else s["old_vol"]
+            if new_on:
+                if t["old"] is not None:
+                    t["old"].close()
+                self.player, self._spare = t["new"], self.player
+            else:
+                t["new"].close()
+            if keep is None:
+                level = 0.0
+            x = 0.0                             # where the model's departure is that far
+            while x < m.fade_out * 1.5 and m.at(x)["old_vol"] > level:
+                x += 0.01
+            m._state = None
+            t0 = now - x
+        first = m.first_after()               # when the new station can first be noticed
+        arrive = t0 + m.t_arrive + max(0.0, first - 0.05)
+        path, off = self._path_off(dest, arrive)
+        if not path or path in (GUIDE_PATH, PAUSE_SENTINEL, self.static_fp):
+            self._tune_abort()
+            return False
+        if self._spare is None:
+            self._spare = VideoPlayer()
+        new = self._spare
+        new.set_volume(0.0)
+        new.load(path, off, at=arrive)
+        self._tune = {"model": m, "t0": t0, "old": self.player if self.player.path else None,
+                      # a card on the channel left: it fades into the snow as a picture would
+                      "old_card": self.curr_ch if (t is None and self.curr_path == PAUSE_SENTINEL) else None,
+                      "old_base": self._base_vol, "new": new, "path": path,
+                      "phase": random.random(), "s": m.at(now - t0),
+                      "clean": m._clean_after(), "first": first}
+        self.min_static = m.sec
+        self.gstatic.start(look, now)
+        self.ssound.on(look, self._level(), now)
+        self.ssound.follow(self._tune["s"]["hiss"], now)
+        self._live_burst = look
+        self._pending = None
+        self._dirty = True
+        return True
+
+    def _tune_tick(self, now: float) -> None:
+        """The model a frame on: the volumes, the hiss; the station left
+        closed once it is gone; the next one's arrival held while it is
+        not there yet (it is aimed again, still at the schedule's place)."""
+        t = self._tune
+        m, new = t["model"], t["new"]
+        x = now - t["t0"]
+        if (new.loading or new.frame is None) and new.path and x > m.t_arrive + t["first"] - 0.02 \
+                and x < m.sec + STATIC_MAX:
+            m.t_arrive = x + 0.02 - t["first"]      # not there yet: it comes in a moment later
+        s = t["s"] = m.at(x)
+        lv = self._level()
+        if t["old"] is not None:
+            t["old"].set_volume(lv * t["old_base"] * s["old_vol"])
+            if x > m.fade_out and s["old_vol"] < 0.002 and (s["new_picture"] or s["picture"] < 0.002):
+                t["old"].close()                # gone: no more decoding
+                t["old"] = None
+        new.set_volume(lv * s["new_vol"])
+        self.ssound.follow(s["hiss"], now)
+
+    def _tune_done(self, now: float) -> bool:
+        t = self._tune
+        m, s, x = t["model"], t["s"], now - t["t0"]
+        if not t["new"].path or x > m.sec + STATIC_MAX:
+            return True                         # it failed, or never came: opened at the end
+        return (not t["new"].loading and t["new"].frame is not None and s["new_picture"]
+                and x >= m.t_arrive + t["clean"] and s["chroma"] > 0.9 and abs(s["roll"]) < 0.003)
+
+    def _tune_end(self, now: float) -> bool:
+        t, self._tune = self._tune, None
+        other = self.player if self.player is not t["new"] else self._spare
+        if other is not None:
+            other.close()
+        self.player, self._spare = t["new"], other
+        self.display.set_tune()
+        self.gstatic.stop()
+        self.ssound.off(now)
+        self._live_burst = None
+        self._dirty = True
+        if self.player.path and not self.player.loading:
+            self._base_vol = t["model"].loud    # this change's loudness, kept
+            self.player.set_volume(self._level() * self._base_vol)
+            self.curr_path = t["path"]
+            return True
+        return False
+
+    def _tune_abort(self) -> None:
+        """A change that is no tune-in: the next one's player stopped."""
+        t, self._tune = self._tune, None
+        if t is None:
+            return
+        t["new"].close()
+        if t["old"] is not None and t["old"] is not self.player:
+            t["old"].close()
+        self.display.set_tune()
+
     def _maybe_finish_static(self):
         if self.phase != "static":
             return
         now = time.time()
+        if self._tune is not None:
+            if not self._tune_done(now):
+                return
+            ok = self._tune_end(now)
+            self.curr_ch = self.next_ch
+            self.phase = "normal"
+            self.title_at = now
+            if not ok:
+                self._open_channel(self.curr_ch, overlay=False)
+            return
         if now - self.static_start < self.min_static:
             return
         # the channel loading behind it: the change-over goes on until its
@@ -597,6 +729,14 @@ class TVEmulator:
             # pause card.  Between video frames the loop just sleeps.
             new_frame = self.player.poll()
             now_t = time.time()
+            if self._tune is not None and self.phase == "static":
+                for p_ in (self._tune["old"], self._tune["new"]):
+                    if p_ is not None and p_ is not self.player:
+                        p_.poll()
+                self._tune_tick(now_t)
+                # drawn at the snow's rate (the standard's: 25/30 a second) –
+                # the station's picture through it too, its newest frame
+                new_frame = self.gstatic.frame_due(now_t)
             if self.ssound is not None:
                 self.ssound.tick(now_t)         # its fades; paused when silent
             burst = self._live_burst
@@ -637,7 +777,26 @@ class TVEmulator:
             else:
                 self._pause_key = None
                 redraw = new_frame or self._dirty or live or changed
-                if redraw and self._live_burst is not None and self.phase == "static":
+                if redraw and self._tune is not None and self.phase == "static":
+                    t_ = self._tune
+                    s_ = t_["s"]
+                    self.display.begin()
+                    src = t_["new"] if s_["new_picture"] else t_["old"]
+                    frame = src.frame if src is not None and src.path else None
+                    card = (not s_["new_picture"] and t_["old_card"] is not None
+                            and s_["picture"] > 0.002)
+                    if card:                    # the card left, under the snow
+                        _draw_pause_card(self.display, self.ch_mgr, t_["old_card"], self.ref_time)
+                        frame = None
+                    if self.display.ctx is not None:
+                        if frame is not None:   # the station, as the set shows it
+                            self.display.set_tune(s_["roll"], s_["chroma"], s_["bright"], s_["tear"],
+                                                  t_["phase"] + 1.7 * (now_t - t_["t0"]))
+                            render_frame(self.display, frame)
+                            self.display.set_tune()
+                        self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t,
+                                          mix=s_["snow"] if frame is not None or card else 1.0)
+                elif redraw and self._live_burst is not None and self.phase == "static":
                     self.display.begin()            # black ("fade", "cut"), and the snow on it
                     if self._live_burst["type"] == "static" and self.display.ctx is not None:
                         self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t)
@@ -676,6 +835,8 @@ class TVEmulator:
             self.clock.tick(config.FPS)
 
         self.player.close()
+        if self._spare is not None:
+            self._spare.close()
         if self.ssound is not None:
             self.ssound.close()
         self.display.close()

@@ -122,6 +122,7 @@ uniform sampler2D u_snow;
 uniform vec2 u_screen;          // px
 uniform float u_scan;           // darkness of a scan-line 0..1
 uniform float u_vig;
+uniform float u_mix;            // over what is drawn already: 1 all snow
 void main() {
     vec3 c = TEX(u_snow, v_uv).rgb;
     float period = max(2.0, 2.0 * u_screen.y / 1080.0);
@@ -131,7 +132,7 @@ void main() {
         vec2 d = v_uv * 2.0 - 1.0;
         c *= 1.0 - u_vig * clamp(length(d), 0.0, 1.0);
     }
-    FRAG = vec4(c, 1.0);
+    FRAG = vec4(c, u_mix);
 }
 """
 
@@ -252,9 +253,10 @@ class GpuStatic:
         self._cur = nxt
         self._first = False
 
-    def draw(self, fbo, screen: tuple[int, int], now: float) -> bool:
+    def draw(self, fbo, screen: tuple[int, int], now: float, mix: float = 1.0) -> bool:
         """Draw the snow full-screen into *fbo* (the display's); new noise
-        when one is due.  Returns True when the noise changed."""
+        when one is due; *mix*: over what is drawn there (a station coming
+        through it).  Returns True when the noise changed."""
         if self.look is None:
             return False
         self._sync_size(screen)
@@ -268,6 +270,7 @@ class GpuStatic:
         p["u_screen"].value = (float(screen[0]), float(screen[1]))
         p["u_scan"].value = float(self.look["scanlines"])
         p["u_vig"].value = float(self.look["vignette"])
+        p["u_mix"].value = max(0.0, min(1.0, float(mix)))
         self._tex[self._cur].use(0)
         self._va_screen.render(self._mgl.TRIANGLE_STRIP)
         return new
