@@ -810,7 +810,8 @@ class TVEmulator:
                 self.ch_mgr, self.curr_ch, time.time() - self.title_at, *clip)
             # what changes from frame to frame: a fading title, the "i"
             # panel's clock; a badge alone is the same until it goes
-            live = titling or (show and config.SHOW_OVERLAYS)
+            panel = self.force_overlay or bool(config.SHOW_OVERLAYS)   # "i", or with every badge
+            live = titling or (show and panel)
             changed = (show or titling) != self._overlay_shown
 
             # (during a static burst the static video plays, even if the
@@ -880,7 +881,8 @@ class TVEmulator:
                     self.phase == "static",
                     self.clock.ms(),
                     self.playing,
-                    extra=self._tech_lines(time.time()),
+                    extra=self._tech_lines(time.time()) if panel else None,
+                    panel=panel,
                 )
             elif redraw and badge_always(self.ch_mgr, badge_ch):
                 draw_badge(self.display, badge_ch, self.ch_mgr)

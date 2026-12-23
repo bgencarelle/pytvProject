@@ -308,6 +308,7 @@ def draw_overlay(
     run_ms: int = 0,
     playing: str = "",
     extra: list[str] | None = None,
+    panel: bool | None = None,
 ) -> None:
     if ch_num is None:                          # no channels: only that, said
         draw_no_channels(display, ch_mgr)
@@ -321,7 +322,8 @@ def draw_overlay(
     # ── channel badge (always) ───────────────────────────────────────────
     badge_h = draw_badge(display, ch_num, ch_mgr)
 
-    if not config.SHOW_OVERLAYS:
+    # the panel: asked for ("i"), or with every badge (config SHOW_OVERLAYS)
+    if not (config.SHOW_OVERLAYS if panel is None else panel):
         return
 
     now = time.time()
