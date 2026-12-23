@@ -72,6 +72,11 @@
       this.t_arrive = Math.max(0, this.sec * v(1.0, 0.04) - clean);
     }
 
+    /** the arrival held (its video late): the rest of the approach over *fadeIn* – see tuning_model.py */
+    hurry(fadeIn) {
+      if (fadeIn < this.fade_in) { this.fade_in = fadeIn; this.tau_in = this._calibrate(fadeIn, false); }
+    }
+
     _approach(t, tau) {
       if (t <= 0) return this.side * (PASS_MHZ + this.far);
       const z = this.zeta;

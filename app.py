@@ -520,6 +520,10 @@ class TVEmulator:
         x = now - t["t0"]
         if (new.loading or new.frame is None) and new.path and x > m.t_arrive + t["first"] - 0.02 \
                 and x < m.sec + STATIC_MAX:
+            if not t.get("hurried"):               # late: once it is there, it settles faster
+                t["hurried"] = True
+                m.hurry(max(0.25, m.fade_in * 0.6))
+                t["first"], t["clean"] = m.first_after(), m._clean_after()
             m.t_arrive = x + 0.02 - t["first"]      # not there yet: it comes in a moment later
         s = t["s"] = m.at(x)
         lv = self._level()

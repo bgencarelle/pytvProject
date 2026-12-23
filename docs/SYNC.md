@@ -269,6 +269,15 @@ of the schedule (the browser's usual).  An iPhone can't set a video's
 volume: each sound is cut where it crosses half way.  `?tune=0`: the old
 change-over.
 
+A slow line: the new channel's file takes a few round trips to open
+(1.1 s at 300 ms latency, emulated; 0.9 s on a home line measured), so its
+video plays later than the tuner would bring it in – the arrival is held,
+and once it is there the tuner settles faster (`hurry`: the rest of the
+approach over 60 % of its fade): video playing → change done 0.74 →
+0.55 s (model, 100 changes).  Aiming the cue further ahead gains nothing:
+the late cue's re-seek in the open file costs about what the better aim
+would wait.
+
 The local static sound is stopped (READY), not paused, between bursts: a
 paused sink keeps what is in the device's buffer and plays it first at
 the next burst – the last of the hiss, the burst heard starting twice –

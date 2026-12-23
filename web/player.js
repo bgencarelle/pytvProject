@@ -1215,6 +1215,7 @@ function finishStatic() {
 // schedule, for when the tuner reaches it; it comes through the snow, its
 // sound a little before its picture, colour last.  Every change its own
 // small variations.  The local player does the same (app.py).  ?tune=0: off.
+const HURRY = 0.6;          // a late arrival's approach: this much of its fade (tuning.js hurry)
 const TUNE_ON = new URLSearchParams(location.search).get('tune') !== '0';
 // an iPhone: a page can't set a video's volume (its own buttons do) – the
 // sounds are cut where they cross half way instead of faded
@@ -1283,8 +1284,14 @@ function tuneBegin(dest, t) {
 // a frame of it: the volumes, the hiss, what is seen and how
 function tuneTick(t) {
   const T = S.tune, m = T.m, nw = T.nw, x = t - T.t0;
-  if (!live(nw) && x > m.t_arrive + T.first - 0.02 && x < m.sec + STATIC_MAX)
+  if (!live(nw) && x > m.t_arrive + T.first - 0.02 && x < m.sec + STATIC_MAX) {
+    if (!T.hurried) {                       // late: once it is there, it settles faster
+      T.hurried = true;
+      m.hurry(Math.max(0.25, m.fade_in * HURRY));
+      T.first = m.firstAfter(); T.clean = m.cleanAfter();
+    }
     m.t_arrive = x + 0.02 - T.first;        // not there yet: it comes in a moment later
+  }
   const s = T.s = m.at(x);
   const k = S.muted || S.userMute ? 0 : S.volume;
   if (T.old) {

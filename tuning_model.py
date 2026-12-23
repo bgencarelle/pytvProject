@@ -144,6 +144,14 @@ class TuneIn:
         clean = self._clean_after()
         self.t_arrive = max(0.0, self.sec * v(1.0, 0.04) - clean)
 
+    def hurry(self, fade_in: float) -> None:
+        """The arrival held (its video late): the tuner has been searching
+        all along, so it settles faster once the station is there – the rest
+        of the approach over *fade_in* (call before it can be noticed)."""
+        if fade_in < self.fade_in:
+            self.fade_in = fade_in
+            self.tau_in = self._calibrate(fade_in, leaving=False)
+
     # ── the tuner ───────────────────────────────────────────────────────
     def _approach(self, t: float, tau: float) -> float:
         """How far off the new station (MHz, signed), *t* s into its

@@ -42,11 +42,12 @@ class Draws:
 JS = r"""
 const { TuneIn } = require(process.argv[1]);
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const out = cases.map(([std, sec, fade, xs]) => {
+const out = cases.map(([std, sec, fade, xs, hurry]) => {
   let i = 0;
   const m = new TuneIn(std, sec, fade, () => xs[i++]);
   const rows = [];
   for (let k = 0; k * %(step)r <= %(span)r + 1e-9; k++) {
+    if (hurry && k === 20) m.hurry(hurry);
     const s = m.at(k * %(step)r);
     rows.push([...%(keys)s.map((n) => s[n]), s.new_picture ? 1 : 0]);
   }
@@ -66,11 +67,14 @@ def main() -> int:
             m = TuneIn(std, sec, fade, Draws(xs))
             rows = []
             k = 0
+            hurry = 0.3 if len(cases) % 3 == 0 else 0
             while k * STEP <= SPAN + 1e-9:
+                if hurry and k == 20:
+                    m.hurry(hurry)
                 s = m.at(k * STEP)
                 rows.append([s[n] for n in KEYS] + [1 if s["new_picture"] else 0])
                 k += 1
-            cases.append([std, sec, fade, xs])
+            cases.append([std, sec, fade, xs, hurry])
             want.append({"t_arrive": m.t_arrive, "first": m.first_after(), "clean": m._clean_after(),
                          "loud": m.loud, "rows": rows})
     try:
