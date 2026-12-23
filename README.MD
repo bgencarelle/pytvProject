@@ -772,7 +772,8 @@ reports a line under 1 Mbit/s): quick to start, and still a picture worth
 watching.  It steps up once the line has proven it can
 carry more - two speed tests in a row (5 s after tuning in, then every
 8 s; on a line that fails them, less and less often, down to every 2
-minutes), each with three times the next size's peak rate, and no stall
+minutes), each with twice the next size's rate (its costliest clip's
+average, file size ÷ length), and no stall
 for 30 s - and then as high as the slower of the two tests carries,
 several sizes at once on a fast line (360p straight to 1080p, say).  On a
 good line that is about 13 s after tuning in.  A test times the data

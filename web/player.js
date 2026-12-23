@@ -2366,13 +2366,14 @@ function frame() {
 // the link fixes it (for testing, or a kiosk); otherwise "auto": every
 // viewer starts on 360p (quick to start; the lightest on "save data" or
 // 2G/3G) and steps up once the line has proven it – two speed tests in a
-// row, 5 and 13 s after tuning in, each with three times the bigger
-// copy's peak rate, and no stall meanwhile – up to what the screen can
+// row, 5 and 13 s after tuning in, each with twice the bigger size's
+// rate (its costliest clip's average: file size ÷ length – CRF copies,
+// a few seconds buffered take their busy moments), and no stall meanwhile – up to what the screen can
 // show.  When it struggles (two stalls in 30 s, one soon after a step up,
 // a load over 4 s) it steps down a size (slowLine).  A step up takes hold in the clip that is playing: the bigger
 // copy is cued in the hidden player a few seconds ahead and takes over
 // on time, without a stop (upgrade, in enforce).
-const UP_ROOM = 3;                     // the line must carry 3× the bigger copy's peak
+const UP_ROOM = 2;                     // the line must carry 2× the bigger size's average rate (a noisy test, a change's quick load)
 const SPEED_IN_HAND = 8;               // s of picture buffered at least before a speed test
 const UP_FIRST = 5, UP_EVERY = 8;      // s: first test after tuning in, then between tests
 const UP_SLOW = 120;                   // s: a line that fails keeps being tested, less often
