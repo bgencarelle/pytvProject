@@ -803,7 +803,10 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   dry – a pulsing *tuning* sign shows, so it never just looks dead.  The
   channel buttons work all the while (during the static they go on from
   the channel it is tuning to), and a load that fails or has no answer
-  after 10 s (or three times the usual load time) is started again.
+  after 10 s (or three times the usual load time) is started again – one
+  with no answer at all after 2.5 s (1.5 s for a visit's first; an iPhone
+  leaves a request unanswered now and then, and a second answers at once)
+  is asked again sooner, and so is a seek with no answer after 1.5 s.
 - **It steps down to a lighter copy by itself** (when the version is
   chosen automatically): when the picture on screen is still loading
   after 3 s (8 s for the first load of a visit, when the server or its

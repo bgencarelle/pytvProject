@@ -344,9 +344,11 @@ function stop(v) {
 const STATIC_MAX = 8;     // s: the static waits this long past its burst, then the tuning sign
 const PRESEEK_S = 1.5;   // s: a seek before the first play with no answer by then (an iPhone)
 const STUCK = 10;         // s: a load with no answer by then is dropped and made again
-const SEEK_STUCK = 3;      // s: a seek with no answer by then: the source loaded afresh, the same size (an iPhone)
+const SEEK_STUCK = 1.5;    // s: a seek with no answer by then: the source loaded afresh, the same size (an iPhone;
+                          // an answer comes in 0.14 s, 90 % within 0.31; ~1 in 16 never comes, a reload answers in ~0.7)
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
+const SILENT_FIRST = 1.5; // s: the same for the visit's first load (an iPhone leaves it unanswered nearly every visit)
 const SILENT = 2.5;       // s: a load with no answer at all by then is asked again, once (an iPhone
                           // leaves about 1 request in 10 unanswered for 5-20 s; the next answers in < 1 s;
                           // an answer comes in 0.4-0.9 s, at most 1.4 s seen)
@@ -499,17 +501,17 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   // answers late twice running (each ask would start it over), nor
   // after two silent asks in a row (no line: STUCK's slower pace)
   if (!retry && v.readyState === 0 && (S.lateAnswers || 0) < 2 && (S.silentAsks || 0) < 2) {
-    const asked = wallNow();
+    const asked = wallNow(), wait = S.loads ? Math.max(SILENT, S.loadLag * 3) : Math.max(SILENT_FIRST, S.loadLag * 2);
     v.addEventListener('loadedmetadata', () => {
       if (v._armId !== id) return;
       S.silentAsks = 0;
-      S.lateAnswers = wallNow() - asked > SILENT ? (S.lateAnswers || 0) + 1 : 0;
+      S.lateAnswers = wallNow() - asked > wait ? (S.lateAnswers || 0) + 1 : 0;
     }, { once: true });
     setTimeout(() => {
       if (v._armId !== id || v._state !== 'cueing' || v._prog || v.readyState > 0) return;
       S.silentAsks = (S.silentAsks || 0) + 1;
-      stuck(`no answer at all in ${SILENT} s`);
-    }, Math.max(SILENT, S.loadLag * 3) * 1000);
+      stuck(`no answer at all in ${wait.toFixed(1)} s`);
+    }, wait * 1000);
   }
   v.onerror = () => {
     // only this cue's own file: a late error from the one before is not
@@ -677,11 +679,12 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     // (enforce cues it), once per source; after that the usual waits
     const url = v.dataset.url || '';
     clearTimeout(v._seekT);
+    const seekWait = Math.max(SEEK_STUCK, S.loadLag * 2);
     v._seekT = setTimeout(() => {
       if (v._armId !== id || v._state !== 'cueing' || !v.seeking || v._seekFresh === url) return;
       v._seekFresh = url;
-      stuck(`seek: no answer in ${SEEK_STUCK} s`);
-    }, Math.max(SEEK_STUCK, S.loadLag * 4) * 1000);
+      stuck(`seek: no answer in ${seekWait.toFixed(1)} s`);
+    }, seekWait * 1000);
     v.currentTime = pos;
   };
   if (v.readyState === 0) v.addEventListener('loadedmetadata', cue, { once: true });
