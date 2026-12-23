@@ -495,6 +495,7 @@ class TVEmulator:
         new = self._spare
         new.set_volume(0.0)
         new.load(path, off, at=arrive)
+        self._last_tune = (m, None)            # the "i" panel: its numbers, worked out when asked
         self._tune = {"model": m, "t0": t0, "old": self.player if self.player.path else None,
                       # a card on the channel left: it fades into the snow as a picture would
                       "old_card": self.curr_ch if (t is None and self.curr_path == PAUSE_SENTINEL) else None,
@@ -658,6 +659,57 @@ class TVEmulator:
         first = self.ch_mgr.channels.get(self.ch_mgr.min_ch)
         return (g, kind == "today", self._guide_rows[1], time.time(), self.ref_time,
                 self.ch_mgr.root_dir, (first.badge.get("pos") if first else None) or "tr", ch)
+
+    def _tech_lines(self, now: float) -> list[str]:
+        """The "i" panel's second half, as the browser's: the picture, sync,
+        frame timing, the clock, the last change – updated twice a second."""
+        c = getattr(self, "_tech", None)
+        if c and now - c[0] < 0.5:
+            return c[1]
+        import chrony_status
+        L: list[str] = []
+        p, d = self.player, self.display
+        size = "–"
+        try:
+            st = p.frame.get_caps().get_structure(0) if p.frame is not None else None
+            if st is not None:
+                ok, n, dn = st.get_fraction("framerate")
+                fps = f" {n / dn:.3g} fps" if ok and dn else ""
+                size = f"{st.get_value('width')}×{st.get_value('height')}{fps} {st.get_value('format')}"
+        except Exception:               # noqa: BLE001
+            pass
+        L.append(f"picture {size}  ({self.playing or 'original'}; local: no scaling)")
+        a = f"{d.aspect:.3g}" if d.aspect else "whole"
+        L.append(f"screen {d.size[0]}×{d.size[1]} of {d.full[0]}×{d.full[1]}  shape {a} {d.fit}")
+        err = "–"
+        if self.phase == "normal" and p.path and not p.loading and self.curr_ch in self.ch_mgr.channels:
+            fp, off = self._path_off(self.curr_ch, now)
+            if fp and os.path.basename(str(fp)) == os.path.basename(p.path):
+                err = f"{(p.get_position_sec() - off) * 1000:+.1f} ms"
+        L.append(f"position vs schedule {err}  load lead {p._lead * 1000:.0f} ms"
+                 f"  audio {getattr(config, 'AUDIO_SLAVE_METHOD', 'skew')}")
+        late = sorted(self.clock.late)
+        if late:
+            L.append(f"frame timing {getattr(config, 'FPS', 50)} fps  late median {late[len(late) // 2] * 1000:.1f} ms,"
+                     f" p95 {late[int(len(late) * 0.95)] * 1000:.1f} ms")
+        ch = chrony_status.peek()
+        L.append("clock chrony: " + ("…" if ch is None else "n/a" if not ch.get("available") else
+                 f"{'synced' if ch.get('synced') else 'NOT synced'}, offset {ch.get('offset_ms')} ms,"
+                 f" max error {ch.get('max_error_ms')} ms"))
+        L.append(f"change-over {'tuned in' if self.gstatic is not None and getattr(config, 'TUNE_IN', True) else 'snow' if self.gstatic is not None else 'static video'}"
+                 f"  volume {self._level() * 100:.0f} %")
+        lt = getattr(self, "_last_tune", None)
+        if lt:
+            m, sm = lt
+            if sm is None:
+                import copy
+                sm = copy.copy(m).summary()     # a copy: a change still under way keeps its own state
+                self._last_tune = (m, sm)
+            lead = f"{sm['lead'] * 1000:.0f} ms" if sm.get("lead") is not None else "–"
+            L.append(f"last change  fades {m.fade_out * 1000:.0f}/{m.fade_in * 1000:.0f} ms"
+                     f"  heard before seen {lead}  loudness {sm['loud_db']:+.1f} dB")
+        self._tech = (now, L)
+        return L
 
     def _draw_guide(self) -> None:
         """The Guide or Today channel (local_guide.py: as the browser's)."""
@@ -828,6 +880,7 @@ class TVEmulator:
                     self.phase == "static",
                     self.clock.ms(),
                     self.playing,
+                    extra=self._tech_lines(time.time()),
                 )
             elif redraw and badge_always(self.ch_mgr, badge_ch):
                 draw_badge(self.display, badge_ch, self.ch_mgr)

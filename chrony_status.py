@@ -78,3 +78,26 @@ def summary() -> str:
     return (f"{'synced' if t['synced'] else 'NOT synced'} to {t['reference']} "
             f"(stratum {t['stratum']}): offset {t['offset_ms']:+.3f} ms, "
             f"rms {t['rms_offset_ms']:.3f} ms, max error ≤ {t['max_error_ms']:.3f} ms")
+
+
+def peek() -> dict | None:
+    """The last tracking() result at once (None: none yet), refreshed in the
+    background when stale – for a frame loop, which mustn't wait for chronyc."""
+    if not _LOCK.acquire(blocking=False):       # chronyc being asked now: the last answer
+        return getattr(peek, "_last", None)
+    try:
+        fresh = bool(_CACHE) and time.monotonic() - _CACHE["_t"] < _TTL
+        have = {k: v for k, v in _CACHE.items() if k != "_t"} if _CACHE else None
+    finally:
+        _LOCK.release()
+    peek._last = have
+    if not fresh and not getattr(peek, "_busy", False):
+        peek._busy = True
+
+        def run():
+            try:
+                tracking()
+            finally:
+                peek._busy = False
+        threading.Thread(target=run, daemon=True).start()
+    return have

@@ -307,6 +307,7 @@ def draw_overlay(
     transitioning: bool,
     run_ms: int = 0,
     playing: str = "",
+    extra: list[str] | None = None,
 ) -> None:
     if ch_num is None:                          # no channels: only that, said
         draw_no_channels(display, ch_mgr)
@@ -340,6 +341,8 @@ def draw_overlay(
 
     lines = info_lines(ch_mgr, ch_num, effective_ref, now, playing,
                        static_elapsed, transitioning)
+    if extra:                                   # the player's own: picture, sync, clock (app.py)
+        lines = lines + ["——  player  ——"] + list(extra)
 
     # draw the side panel
     key  = ("panel", tuple(lines), tiny_pt)

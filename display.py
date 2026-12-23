@@ -20,7 +20,7 @@ import re
 
 import sys
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 import numpy as np
 
@@ -591,6 +591,7 @@ class FrameClock:
     def __init__(self):
         self._next = time.monotonic()
         self.start = self._next
+        self.late: "deque[float]" = deque(maxlen=250)   # s each pass came after its tick (the "i" panel)
 
     def tick(self, fps: float) -> None:
         """Wait for the next deadline on a fixed grid (videoInterleaving's
@@ -603,6 +604,7 @@ class FrameClock:
         self._next += period
         now = time.monotonic()
         late = now - self._next
+        self.late.append(max(0.0, late))
         if late > 0.001:
             self._next += int(late // period) * period
         wait = self._next - now

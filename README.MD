@@ -828,7 +828,10 @@ setup page with, while the setup page is running (*Look & fonts → Trying it
 out* has a link): there **q** steps through auto, original and each size
 of copy there is, reloads the clip on screen, and says which file the server really
 sends for it (e.g. "480p copy", "original (no 480p copy)", "720p copy,
-original deleted").  **i** shows the info, with the quality in use.
+original deleted").  **i** shows the info, with the quality in use and
+when it changes size and why: `↑ 720p in ~3 s (cueing it hidden)`, `↓ 360p
+at the next clip, in 41 s`, `↑ 720p: test 1/2 in 4 s, needs 4.1 Mbit/s`,
+`top: 720p (the site's best)`.
 Viewers don't get the key: the server only offers it to a browser holding
 the setup page's sign-in (its cookie), and only while that page runs.
 The local player plays the originals (or the copy of one that was deleted),
@@ -850,7 +853,11 @@ original is no bigger than that height.  A copy of an original changed
 since it was made is out of date and isn't played.  The copies keep every
 video's timing, so the schedule, the timeline id and the sync with other
 players are the same as with the originals; captions are the original's.
-The `i` overlay says what plays (`(480p copy)`, `(original)`).  It is a
+The `i` overlay says what plays (`(480p copy)`, `(original)`), and – as
+the browser's – the player itself: the picture's size, frame rate and
+format, the screen and its shape, the position against the schedule,
+frame timing, chrony, and the last channel change (its fades, how far its
+sound led its picture, its loudness).  It is a
 setting of each machine, not of the site: a Pi at 480 and a PC on the
 originals show the same channels, in step.
 

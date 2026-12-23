@@ -893,6 +893,7 @@ function upgrade(chan, idx, offUs, left) {
   if (standby._state !== 'idle' || left < ahead + 8 || wallNow() - active._startWall < 3) return;
   if (++S.upTries > 2) { S.upNow = null; return; }       // it won't load: the next clip, then
   arm(standby, S.ch, idx, offUs / 1e6 + ahead, 0, true);
+  S.upAt = wallNow() + ahead + 1;      // it plays then, hidden; takes over a second on (the i panel)
 }
 
 /** Steady: how far behind the clip may run, when a card follows it – the
@@ -1474,6 +1475,53 @@ function feedText() {
   if (n && standby._state !== 'idle') t += `\nnext clip ${n.rung}p, ${n.ahead().toFixed(0)} s loaded (${standby._state})`;
   return t;
 }
+// when the picture changes size, and what it waits for (the i panel):
+// "↑ 720p in 6 s", "↓ 360p at the next clip, in 41 s", "↑ 720p: test 1/2 in 3 s, needs 4.1 Mbit/s"
+function scaleText(t, chan, idx, offUs) {
+  const list = S.sched.qualities || [];
+  if (!list.length || !chan || chan.page || chan.guide) return '';
+  const nm = (q) => (q === 'source' ? 'original' : q + 'p');
+  const ix = (q) => list.findIndex((r) => r.name === q);
+  const secs = (x) => `${Math.max(0, x).toFixed(0)} s`;
+  const f = active._feed;
+  const shown = f ? String(f.playing()) : ((/[?&]q=(\d+)/.exec(active.dataset.url || '') || [])[1] || 'source');
+  const left = chan.files[idx] === null ? 0 : (chan.durations_us[idx] - offUs) / 1e6;
+  const iw = ix(S.q), is = ix(shown);
+  if (iw >= 0 && is >= 0 && iw !== is && active._state === 'playing') {
+    const up = iw < is, to = `${up ? '↑' : '↓'} ${nm(S.q)}`;
+    if (f) return `${to} in ~${secs(f.ahead())} (the ${nm(shown)} already loaded plays first)`;
+    if (up && S.upNow === S.q) {
+      if (standby._probe && standby._state !== 'idle')
+        return `${to} in ~${secs(Math.max(1, (S.upAt || t) - t))} (${standby._state === 'playing' ? 'playing it hidden' : 'cueing it hidden'})`;
+      if (left > Math.max(3, cueAhead() * 2) + 8) return `${to} in ~${secs(Math.max(3, cueAhead() * 2) + 1)}`;
+    }
+    return `${to} at the next clip, in ${secs(left)}`;
+  }
+  if (!S.qAuto) return `size fixed (${S.sched.tester ? 'chosen' : 'link'})`;
+  // where it stands and what a step up waits for
+  const top = topIndex(list);
+  const [cn, at] = (stGet('pytv.qcap', true) || '').split('@');
+  const capLeft = CAP_FOR - (Date.now() - Number(at || 0)) / 1000;
+  if (iw <= top) {
+    if (cn && capLeft > 0 && ix(cn) === iw) return `top for now: ${nm(cn)} (too much earlier) – ${nm(list[iw - 1]?.name || S.q)} tried again in ${secs(capLeft)}`;
+    return `top: ${nm(S.q)} (${iw === 0 ? "the site's best" : 'what this screen shows sharp'})`;
+  }
+  const next = list[iw - 1], need = next.kbps * UP_ROOM / 1000;
+  const c = navigator.connection;
+  if (c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || ''))) return 'stays light (data saver / 2G-3G)';
+  const hold = (S.qDownAt || 0) + (S.qDownHold || 0) - t;
+  if (hold > 0) return `↑ ${nm(next.name)}: not tested for ${secs(hold)} (a step down)`;
+  const stall = S.stalls.length ? 30 - (t - Math.max(...S.stalls)) : 0;
+  if (stall > 0) return `↑ ${nm(next.name)}: waits ${secs(stall)} without a stall`;
+  const testIn = (S.testAt || t) - t;
+  const tail = `needs ${need.toFixed(1)} Mbit/s` + (S.mbps ? `, last ${S.mbps.toFixed(1)}` : '');
+  if (upPassed === 1 && S.mbps >= need) {
+    let j = iw - 1;                     // as climbOnce: the best this line carries, sizes at once
+    while (j - 1 >= top && list[j - 1].kbps * UP_ROOM / 1000 <= S.mbps) j--;
+    return `↑ ${nm(list[j].name)} in ~${secs(testIn)} if the next test passes too (${tail})`;
+  }
+  return `↑ ${nm(next.name)}: test ${upPassed}/2 in ${secs(testIn)}, ${tail}`;
+}
 const fmtHMS = (s) => {
   s = Math.max(0, Math.floor(s));
   const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
@@ -1604,6 +1652,8 @@ function drawOverlays(t) {
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : ''),           // the viewer's connection
                  `load ${S.loadLag.toFixed(2)} s` +                               // cue → ready, learned
                  feedText()];
+  const sc = scaleText(t, chan, idx, offUs);
+  if (sc) lines.push(sc);
   if (chan) {
     const name = chan.page ? `LIVE PAGE ${chan.page.url}${pageReady() ? '' : ' (loading)'}` : chan.guide ? 'GUIDE' : chan.files[idx] === null ? `CARD ${(chan.cards && chan.cards[idx]) || ''}` : chan.names[idx];
     const sh = (chan.shift_us || 0) / 1e6;     // runs ahead of (−: behind) the clock
@@ -2469,7 +2519,7 @@ let upPassed = 0, upPrev = 0, upFails = 0;   // tests in a row that were, the on
 let upWait = UP_EVERY;                 // s to the next test: doubles while the line fails
 async function climb() {
   let next = upWait;
-  try { if (await climbOnce() === 'retry') next = 2; } finally { setTimeout(climb, next * 1000); }
+  try { if (await climbOnce() === 'retry') next = 2; } finally { setTimeout(climb, next * 1000); S.testAt = wallNow() + next; }
 }
 async function climbOnce() {
   const list = S.sched.qualities || [];
@@ -2528,6 +2578,7 @@ function pickQuality(qs) {
   const list = (S.sched.qualities || []).map((q) => q.name);
   const forced = qs.get('q');
   setTimeout(climb, UP_FIRST * 1000);
+  S.testAt = wallNow() + UP_FIRST;
   if (forced && (forced === 'source' && maxIsSource() || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
   S.qAuto = true;
   S.q = autoQuality();
