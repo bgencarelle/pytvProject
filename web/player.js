@@ -347,6 +347,8 @@ const STUCK = 10;         // s: a load with no answer by then is dropped and mad
 const SEEK_STUCK = 3;      // s: a seek with no answer by then: the source loaded afresh, the same size (an iPhone)
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
+const SILENT_FIRST = 2.5; // s: the visit's first load with no answer at all by then is asked again, once
+                          // (an iPhone's first request sometimes goes unanswered; the second answers in < 1 s)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => {
   if (!S.debug) return;
@@ -491,6 +493,13 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     stuck('no answer');
   };
   v._stuckT = setTimeout(noAnswer, Math.max(STUCK, S.loadLag * 3) * 1000);
+  if (!S.loads && !S.askedAgain) {           // (S.loads: loads finished)
+    setTimeout(() => {
+      if (v._armId !== id || v._state !== 'cueing' || v._prog || v.readyState > 0 || S.askedAgain) return;
+      S.askedAgain = true;
+      stuck(`no answer at all in ${SILENT_FIRST} s (the first load)`);
+    }, SILENT_FIRST * 1000);
+  }
   v.onerror = () => {
     // only this cue's own file: a late error from the one before is not
     // this clip's (it would be marked no-HLS, or cued again, for nothing)
