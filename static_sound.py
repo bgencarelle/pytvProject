@@ -30,6 +30,7 @@ import config  # noqa: E402
 
 RATE = 48000
 WARM_S = 0.6
+DRAIN_S = 0.25      # s after the fade-out before pausing: the sink's buffer (60 ms) and the queue
 HUM_HZ = {"": 60.0, "pal": 50.0, "ntsc": 60.0}
 HARMONICS = (1.0, 0.5, 0.3)
 
@@ -177,7 +178,10 @@ class StaticSound:
         else:
             self._level = self._from + (self._to - self._from) * (now - self._t0) / (self._t1 - self._t0)
         self._set_volumes()
-        if self._level <= 0.0 and self._to <= 0.0 and now >= self._warm_until:
+        # paused only once the silence has gone through to the device: paused
+        # sooner, the device's buffer still holds the last of the hiss, and
+        # the next burst would start with it (a blip, then the fade-in)
+        if self._level <= 0.0 and self._to <= 0.0 and now >= max(self._warm_until, self._t1 + DRAIN_S):
             self._pipe.set_state(Gst.State.PAUSED)          # live sources: no work
             self._playing = False
 

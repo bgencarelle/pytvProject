@@ -222,6 +222,23 @@ def main() -> int:
         check("then silent", env[-20:].max() < 1e-4, f"max {env[-20:].max():.2e}")
         check("then paused (no work between bursts)", not snd.playing)
 
+        print("bursts one after another (each starts once: no blip of the last one's hiss)")
+        rises, dips = [], []
+        for _ in range(4):
+            xb, onb, offb = run(snd, look, 1.0)
+            eb = envelope(xb, 240)                       # 5 ms
+            lb = np.median(eb[int(onb * 200) + 60:int(offb * 200) - 20])
+            first = int(np.argmax(eb > 0.1 * lb))
+            full = first + int(np.argmax(eb[first:] > 0.9 * lb))
+            # the fault: a blip of the last burst's hiss, silence, then the fade-in
+            dip = float(eb[first:full + 1].min() / lb)
+            rises.append((full - first) * 5)
+            dips.append(round(dip, 2))
+            time.sleep(0.5)
+        check("every burst starts once (no sound, silence, sound)", min(dips) > 0.05,
+              f"lowest point between its first sound and full: {dips} of full")
+        check("and fades in over its audio_fade", all(r <= 150 for r in rises), f"10→90 % in {rises} ms")
+
         print("level 0.5 (the viewer's volume)")
         x2, on2, off2 = run(snd, look, 3.0, level=0.5)
         e2 = envelope(x2)
