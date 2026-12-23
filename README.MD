@@ -766,17 +766,20 @@ starts no video without room for its copies plus that, and stops encoding
 gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
-The browser player starts every viewer on 360p (the smallest copy at
+The browser player starts a viewer on 360p (the smallest copy at
 least 360 high; the lightest if there is none, or when the browser
 reports a line under 1 Mbit/s): quick to start, and still a picture worth
-watching.  It steps up once the line has proven it can
-carry more - two speed tests in a row (5 s after tuning in, then every
-8 s; on a line that fails them, less and less often, down to every 2
-minutes), each with twice the next size's rate (its costliest clip's
-average, file size ÷ length), and no stall
+watching – or, when this browser's line proved a bigger size in the last
+30 minutes, on that size at once.  It steps up once the line has proven it can
+carry more - two speed tests in a row (2 s after tuning in, then every
+4 s, each once 4 s of picture is in hand; on a line that fails them, less
+and less often, down to every 2 minutes), each with twice the next size's
+rate (its costliest clip's average, file size ÷ length), and no stall
 for 30 s - and then as high as the slower of the two tests carries,
-several sizes at once on a fast line (360p straight to 1080p, say).  On a
-good line that is about 13 s after tuning in.  A test times the data
+several sizes at once on a fast line (360p straight to 1080p, say).  One
+test is enough when it carries four times the rate (a fast line: half
+its speed then counts).  On a good line the bigger size is on screen
+about 9 s after tuning in.  A test times the data
 itself, from each answer's start on, so a server far away (a slow first byte)
 isn't taken for a slow line.  A step up takes hold in the clip that is
 playing: the bigger copy is loaded alongside, a few seconds ahead, and
@@ -810,8 +813,10 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   a minute, or one stall within a minute of a step up - the next smaller
   copy from then on.  After a slow load or a slow test it goes on
   testing and climbs back once the line proves itself; after stalls it
-  tries that size again after 3 minutes at the earliest (a reload
-  included).  A phone in *data saver* mode or on a 3G/2G network stays
+  tries that size again after 30 s at the earliest – 60, 120, at most
+  240 s if it stalls again each time, back to 30 s after 10 minutes
+  without (a reload included): a short dip costs little, a line that
+  can't carry the size isn't bounced up and down.  A phone in *data saver* mode or on a 3G/2G network stays
   on the lightest.
 
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`

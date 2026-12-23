@@ -932,7 +932,7 @@ function upgrade(chan, idx, offUs, left) {
     return;
   }
   const ahead = Math.max(3, cueAhead() * 2);
-  if (standby._state !== 'idle' || left < ahead + 8 || wallNow() - active._startWall < 3) return;
+  if (standby._state !== 'idle' || left < ahead + 4 || wallNow() - active._startWall < 3) return;
   if (++S.upTries > 2) { S.upNow = null; return; }       // it won't load: the next clip, then
   arm(standby, S.ch, idx, offUs / 1e6 + ahead, 0, true);
   S.upAt = wallNow() + ahead + 1;      // it plays then, hidden; takes over a second on (the i panel)
@@ -1563,8 +1563,7 @@ function scaleText(t, chan, idx, offUs) {
   if (!S.qAuto) return `size fixed (${S.sched.tester ? 'chosen' : 'link'})`;
   // where it stands and what a step up waits for
   const top = topIndex(list);
-  const [cn, at] = (stGet('pytv.qcap', true) || '').split('@');
-  const capLeft = CAP_FOR - (Date.now() - Number(at || 0)) / 1000;
+  const capped = capInfo(), cn = capped && capped.name, capLeft = capped ? capped.left : 0;
   if (iw <= top) {
     if (cn && capLeft > 0 && ix(cn) === iw) return `top for now: ${nm(cn)} (too much earlier) – ${nm(list[iw - 1]?.name || S.q)} tried again in ${secs(capLeft)}`;
     return `top: ${nm(S.q)} (${iw === 0 ? "the site's best" : 'what this screen shows sharp'})`;
@@ -2422,7 +2421,7 @@ function stalled(v) {
 }
 // the line can't keep up: a lighter copy from the next load on (auto only).
 // After stalls (*hard*: the line ran dry while playing) the bigger size
-// waits a minute and isn't tried again for CAP_FOR, also after a reload;
+// isn't tried again for a while (capInfo: 30 s, longer if it freezes again), also after a reload;
 // after a slow load only the next speed tests decide (10 s on)
 // (*gap*: s since the last step down; the feed's own evidence – a fetch
 // slower than the picture it brought – may step again sooner.  *from*: the
@@ -2436,10 +2435,11 @@ function slowLine(why, hard, gap = 15, from = null) {
   S.q = list[i + 1];
   S.upNow = null;                       // no bigger copy cued mid-clip
   S.qDownAt = wallNow();
-  S.qDownHold = hard ? 60 : 10;
+  S.qDownHold = 10;                     // the tests go on; the size that froze waits (capInfo)
   S.stalls = [];
-  if (hard) stSet('pytv.qcap', `${S.q}@${Date.now()}`, true);   // for a while (topIndex)
-  LOG(`${why} → ${S.q}`);
+  const held = hard ? capSet(S.q) : 0;   // no higher than this for a while (topIndex)
+  if (!held && stGet('pytv.qgood')) stSet('pytv.qgood', `${S.q}@${Date.now()}`);   // remembered no higher than now
+  LOG(`${why} → ${S.q}` + (held ? ` (${list[i]} held back ${held} s)` : ''));
 }
 
 // ── main loop & start-up ────────────────────────────────────────────────
@@ -2487,10 +2487,29 @@ function frame() {
 // copy is cued in the hidden player a few seconds ahead and takes over
 // on time, without a stop (upgrade, in enforce).
 const UP_ROOM = 2;                     // the line must carry 2× the bigger size's average rate (a noisy test, a change's quick load)
-const SPEED_IN_HAND = 8;               // s of picture buffered at least before a speed test
-const UP_FIRST = 5, UP_EVERY = 8;      // s: first test after tuning in, then between tests
+const SPEED_IN_HAND = 4;               // s of picture buffered at least before a speed test
+const UP_FIRST = 2, UP_EVERY = 4;      // s: first test after tuning in, then between tests
+const UP_SURE = 2;                     // one test is proof enough when it carries UP_SURE × UP_ROOM the size's rate
+const GOOD_FOR = 30 * 60;              // s: the size a line proved, the next visit's start (this browser)
 const UP_SLOW = 120;                   // s: a line that fails keeps being tested, less often
-const CAP_FOR = 180;                   // s: a size that proved too much is not tried again before
+// a size that froze the picture is not tried again for a while: 30 s the
+// first time, twice that each time it freezes again, back to 30 s after
+// 10 min without a freeze (a short dip costs little; a line that can't
+// carry it isn't bounced up and down)
+const CAP_FIRST = 30, CAP_MAX = 240, CAP_FORGET = 600;
+function capInfo() {                    // the size held down and the s it is still held
+  const [cn, at, secs] = (stGet('pytv.qcap', true) || '').split('@');
+  const left = Number(secs || CAP_FIRST) - (Date.now() - Number(at || 0)) / 1000;
+  return cn && left > 0 ? { name: cn, left } : null;
+}
+function capSet(q) {
+  const [, at, secs] = (stGet('pytv.qcap', true) || '').split('@');
+  const prev = Number(secs || 0), recent = at && Date.now() - Number(at) < (prev + CAP_FORGET) * 1000;
+  const len = recent ? Math.min(CAP_MAX, Math.max(CAP_FIRST, prev * 2)) : CAP_FIRST;
+  stSet('pytv.qcap', `${q}@${Date.now()}@${len}`, true);
+  stSet('pytv.qgood', '');              // the size remembered: no longer proved
+  return len;
+}
 const START_H = 360;                   // the picture's height at the start (auto)
 // the time counted is the data's own: from each answer's start on,
 // so a long way to the server (a slow first byte) isn't taken for a slow line
@@ -2548,9 +2567,9 @@ function topIndex(list) {
     top = list.findIndex((q) => !q.height || q.height <= screenPx * 1.1);
     if (top < 0) top = list.length - 1;
   }
-  // a size that proved too much: no higher for 3 minutes, then tried again
-  const [cn, at] = (stGet('pytv.qcap', true) || '').split('@');
-  const cap = Date.now() - Number(at || 0) < CAP_FOR * 1000 ? list.findIndex((q) => q.name === cn) : -1;
+  // a size that proved too much: no higher for a while (capInfo), then tried again
+  const capped = capInfo();
+  const cap = capped ? list.findIndex((q) => q.name === capped.name) : -1;
   return Math.max(top, cap);
 }
 // where auto stands: the version in use if it is still on offer and
@@ -2572,6 +2591,10 @@ function startQuality(list) {
   }
   let j = list.length - 1;
   list.forEach((q, k) => { if ((q.height || Infinity) >= START_H) j = k; });
+  // the size this browser's line proved lately: from there at once
+  const [gq, gat] = (stGet('pytv.qgood') || '').split('@');
+  const g = list.findIndex((q) => q.name === gq);
+  if (g >= 0 && Date.now() - Number(gat || 0) < GOOD_FOR * 1000) j = Math.min(j, g);
   return list[Math.max(j, topIndex(list))].name;
 }
 // every so often: is the line good for a bigger size?  Two tests in a row
@@ -2616,20 +2639,23 @@ async function climbOnce() {
     return;
   }
   const ok = S.mbps >= next.kbps * UP_ROOM / 1000;
+  const sure = S.mbps >= next.kbps * UP_ROOM * UP_SURE / 1000;   // no second test needed
   if (ok) { upPassed += 1; upFails = 0; } else { upPassed = 0; upFails += 1; }
   // a slow line: tested less and less often (each test takes some of it);
   // one failed test is retried at the usual interval before backing off
   upWait = upPassed || upFails < 2 ? UP_EVERY : Math.min(UP_SLOW, upWait * 2);
-  LOG(`line ${S.mbps.toFixed(1)} Mbit/s for ${next.name} (${upPassed}/2)`);
-  const proven = Math.min(S.mbps, upPrev);
+  LOG(`line ${S.mbps.toFixed(1)} Mbit/s for ${next.name} (${sure ? 'sure: one is enough' : `${upPassed}/2`})`);
+  // two tests: the slower; one sure test: its speed with the same margin again
+  const proven = upPassed >= 2 ? Math.min(S.mbps, upPrev) : S.mbps / UP_SURE;
   upPrev = S.mbps;
-  if (upPassed < 2 || !S.qAuto || S.q !== list[i].name) return;
+  if ((upPassed < 2 && !sure) || !S.qAuto || S.q !== list[i].name) return;
   upPassed = 0; upFails = 0;
   let j = i - 1;                        // the best the slower test carries, up to the screen's
   while (j - 1 >= topIndex(list) && list[j - 1].kbps * UP_ROOM / 1000 <= proven) j--;
   S.q = list[j].name;
   S.upNow = S.q; S.upTries = 0;         // and in the clip playing now (upgrade)
   S.qUpAt = wallNow();                  // a stall soon after: back down (stalled)
+  stSet('pytv.qgood', `${S.q}@${Date.now()}`);   // the next visit starts there
   LOG(`line proven → ${S.q}`);
 }
 // the size wanted (auto: what the line carries) – with pieces, the picture
