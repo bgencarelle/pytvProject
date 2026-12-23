@@ -1284,6 +1284,10 @@ function tuneBegin(dest, t) {
   }
   if (old === standby) [active, standby] = [standby, active];   // the one left is "active"
   if (!old) stop(active);
+  // a phone or tablet: the channel left stops at the key – its last picture
+  // fades into the snow – so the next one loads alone, the line and the
+  // decoder all its own (and an iPhone can't fade its sound anyway)
+  else if (MOBILE) { old.pause(); old.muted = true; }
   stop(standby);
   if (!oldCard) hidePause();
   pageDrop();
@@ -1317,7 +1321,7 @@ function tuneTick(t) {
   const s = T.s = m.at(x);
   const k = S.muted || S.userMute ? 0 : S.volume;
   if (T.old) {
-    setVol(T.old, k * T.oldBase * s.old_vol, k);
+    if (!T.old.paused) setVol(T.old, k * T.oldBase * s.old_vol, k);   // (a phone's: stopped at the key)
     if (x > m.fade_out && s.old_vol < 0.002 && (s.new_picture || s.picture < 0.002)) {
       T.old.style.filter = T.old.style.transform = '';
       stop(T.old);                          // gone: no more decoding

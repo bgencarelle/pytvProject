@@ -906,6 +906,7 @@ def _file(h, fp: str, head: bool, cache: bool = False, extra: dict | None = None
             if partial and (start > end or start >= size):
                 h.send_response(416)
                 h.send_header("Content-Range", f"bytes */{size}")
+                h.send_header("Content-Length", "0")   # no body: else a kept-alive client waits for one
                 h.end_headers()
                 return True
 
