@@ -199,6 +199,21 @@ def main() -> int:
             rec = page.evaluate("window._rec")
             both = [r for r in rec if r["a"][1] and r["b"][1]]
             check("one picture at a time all through", not both, f"{len(both)} frames")
+            print("one picture, one sound")
+            page.wait_for_timeout(1500)
+            page.evaluate("arm(standby, 2, 0, 1)")        # a cue left from another channel
+            page.wait_for_timeout(3000)
+            st = page.evaluate("[standby._state, vids.filter((v) => !v.paused).length]")
+            check("another channel's clip in the hidden player: stopped", st == ["idle", 1], str(st))
+            until(page, """(() => { const c = chanOf(S.ch), [i, o] = locate(c, wallNow(), effRef());
+                              return c.durations_us[i] - o > 7e6; })()""", 20)     # well inside a clip
+            page.evaluate("""() => { const c = chanOf(S.ch), [i, o] = locate(c, wallNow(), effRef());
+                              arm(standby, S.ch, i, o / 1e6 + 1.5, 0, true); }""")   # this clip's step-up probe
+            until(page, "standby._state === 'playing'", 6)
+            page.wait_for_timeout(300)
+            st = page.evaluate("[standby._state, standby.muted, standby.classList.contains('on')]")
+            check("this clip's own probe: let play (muted, hidden)", st == ["playing", True, False], str(st))
+            page.evaluate("stop(standby)")
             print("?tune=0")
             page.goto(base + "/player?ch=1&tune=0")
             until(page, "S.started && S.phase === 'normal' && S.ch === 1 && active._state === 'playing'", 15)

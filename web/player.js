@@ -775,9 +775,31 @@ function pageDrop() {
   pageLoadedAt = 0;
 }
 
+// One picture, one sound: the hidden player may play only the clip due now
+// (a step-up probe, muted) or the one due in a moment (the next clip, cued
+// to start on time).  Anything else – a cue left from another channel, a
+// clip the schedule has moved past (a change that ended a clip later than
+// it was cued for) – is stopped: else two videos play at once.
+const NEXT_GRACE = 1.5;     // s: a cued next clip may start this much early
+function oneAtATime(chan, t) {
+  const v = standby;
+  if (v._state === 'idle') return;
+  let ok = false;
+  if (!chan.page && !chan.guide) {
+    const key = v.dataset.key || '';
+    ok = key === keyOf(S.ch, locate(chan, t, effRef())[0]) ||
+      (v._state !== 'playing' && key.split(':')[0] === String(S.ch)) ||   // cued, this channel: waits
+      key === keyOf(S.ch, locate(chan, t + NEXT_GRACE, effRef())[0]);
+  }
+  if (ok) return;
+  LOG(`${v.id} ${v.dataset.key || '?'} ${v._state} on channel ${S.ch}: not this channel's clip now → stopped`);
+  stop(v);
+}
+
 function enforce(t) {
   const chan = chanOf(S.ch);
   if (!chan || !S.started) return;
+  oneAtATime(chan, t);
   if (chan.page) {                            // a web page: no video
     if (active._state !== 'idle') stop(active);
     if (standby._state !== 'idle') stop(standby);
