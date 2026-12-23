@@ -257,6 +257,26 @@ CPU (`bench.py --gl`, a change every 3 s, this machine, no GPU): 480p
 timing within 3 ms.  The rest of the time it costs nothing.
 `PYTV_TUNE=0`: the snow alone, the channel cut in at its end.
 
+The browser does the same with its two video elements (`web/tuning.js`,
+the model's twin, the same numbers to 1e-13): the one left plays on under
+the snow (the static's opacity is the model's snow; CSS `saturate()` and
+`brightness()` for the colour killer and AGC, `translateY` for the roll),
+the next is cued on schedule for when the tuner first brings it in.
+Measured in headless Chromium (`test_tune_browser.py`, 1.2 s, fades 0.5 s,
+PAL, 4 runs): old sound under 3 % at 0.54–0.58 s, heard before seen
+136–167 ms, the whole change 1.30–1.39 s, position after it within 15 ms
+of the schedule (the browser's usual).  An iPhone can't set a video's
+volume: each sound is cut where it crosses half way.  `?tune=0`: the old
+change-over.
+
+The local static sound is stopped (READY), not paused, between bursts: a
+paused sink keeps what is in the device's buffer and plays it first at
+the next burst – the last of the hiss, the burst heard starting twice –
+wherever the device holds more than `DRAIN_S` (macOS's `autoaudiosink`
+never got the 60 ms buffer asked for: now set on the device's own sink
+inside it).  Measured with `DRAIN_S` 0 (a device that holds everything):
+every burst starts once.
+
 ## 5. If tighter sync matters more later
 
 In rough order of what to try; each needs measuring as in §4, on the real

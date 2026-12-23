@@ -406,7 +406,11 @@ to change channels.  It closes itself after 30 idle minutes too.
     hiss, rolling, over `audio_fade`; the next comes through it at its
     place in the schedule, its sound a little before its picture, colour
     last – every change a little different (`PYTV_TUNE=0`: the snow
-    alone).  Where its shaders don't compile (or with
+    alone).  The browser tunes in the same way (`web/tuning.js`, the
+    model's twin – `utilities/test_tuning_twin.py` checks they agree;
+    `test_tune_browser.py` checks it in Chromium; `?tune=0`: the snow
+    alone).  An iPhone can't fade a video's volume, so there each sound is
+    cut where it crosses half way; the picture and hiss are the same.  Where its shaders don't compile (or with
     `PYTV_GPU_STATIC=0`) it plays `movies/static_video.mp4` instead,
     rendered from the site look the same way: after changing the look, run
     `python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;

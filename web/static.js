@@ -237,6 +237,12 @@
         ramp(humGain, l.type === 'static' ? (l.hum || 0) / 1.8 : 0, l.audio_fade);
       },
       off(l) { const s = l ? l.audio_fade : 0.1; ramp(gain, 0, s); ramp(humGain, 0, s); },
+      /** the hiss at *x* of the look's level, now – a tune-in (tuning.js) moves it every frame */
+      follow(l, x) {
+        lp.frequency.value = l.tone; osc.frequency.value = std(l)[2];
+        ramp(gain, l.hiss * x, 0.03);
+        ramp(humGain, (l.hum || 0) / 1.8 * x, 0.03);
+      },
     };
   }
 

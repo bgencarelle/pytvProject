@@ -1145,13 +1145,13 @@ const hissLook = () => { const k = S.muted || S.userMute ? 0 : S.volume;
 // the static's hiss.  (An iPhone ignores a page's volume – its own buttons
 // set it – mute works there too.)
 function applySound() {
-  vids.forEach((v) => { v.muted = wantMuted(v); v.volume = S.volume; });
+  vids.forEach((v) => { v.muted = wantMuted(v); v.volume = S.volume * (S.loud || 1); });
   cardAudio.muted = S.muted || S.userMute;
   if (cardAudio.src && !cardAudio.paused) {
     const tpl = cardAudio._tpl;
     cardAudio.volume = Math.max(0, Math.min(1, tpl ? tpl.volume ?? 0.8 : 0.8)) * S.volume;
   }
-  if (hiss && S.phase === 'static') hiss.on(hissLook());
+  if (hiss && S.phase === 'static' && !S.tune) hiss.on(hissLook());   // a tune-in: its own each frame
 }
 function setVolume(v) {
   S.volume = Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
@@ -1175,6 +1175,8 @@ function beginStatic(dest) {
   S.look = lookFor(dest);
   S.staticEnd = t + S.look.sec;
   S.overlayUntil = t + S.sched.overlay_duration;
+  if (tuneBegin(dest, t)) return;
+  tuneClear();
   stop(active);
   stop(standby);
   hidePause();
@@ -1194,12 +1196,135 @@ function beginStatic(dest) {
 }
 
 function finishStatic() {
+  const tuned = !!S.tune;
+  if (tuned) S.loud = S.tune.m.loud;   // this change's loudness, kept
+  tuneClear();
   S.ch = S.nextCh;
   S.phase = 'normal';
   S.titleAt = wallNow();             // its title, if it has one
   showChInUrl();
+  if (tuned) applySound();
   if (hiss) hiss.off(S.look);
   fxStatic.end(() => { if (S.phase === 'normal') cv.classList.remove('on'); });
+}
+
+// ── tuning in, as a broadcast receiver does (web/tuning.js, tuning_model.py) ──
+// The channel left plays on into the snow – its picture rolling, its sound
+// sinking into the hiss – while the next is cued in the other video, on
+// schedule, for when the tuner reaches it; it comes through the snow, its
+// sound a little before its picture, colour last.  Every change its own
+// small variations.  The local player does the same (app.py).  ?tune=0: off.
+const TUNE_ON = new URLSearchParams(location.search).get('tune') !== '0';
+// an iPhone: a page can't set a video's volume (its own buttons do) – the
+// sounds are cut where they cross half way instead of faded
+const VOL_OK = (() => {
+  try { const a = document.createElement('audio'); a.volume = 0.5; return Math.abs(a.volume - 0.5) < 0.01; } catch (e) { return false; }
+})();
+function setVol(v, vol, k) {
+  vol = Math.max(0, Math.min(1, vol));
+  if (VOL_OK) { v.volume = vol; v.muted = wantMuted(v); } else v.muted = wantMuted(v) || vol < 0.5 * k;
+}
+const live = (v) => v && v._state === 'playing' && v.readyState >= 2 && !v.paused;
+
+function tuneBegin(dest, t) {
+  const look = S.look, chan = chanOf(dest);
+  if (!TUNE_ON || look.type !== 'static' || !window.PyTune || !chan || chan.page || chan.guide) return false;
+  const m = new window.PyTune.TuneIn(look.standard || '', look.sec, look.audio_fade ?? 0.5);
+  const first = m.firstAfter();
+  // where the next one will be: a video, not a card (a card: no tune-in)
+  if (chan.files[locate(chan, t + m.t_arrive + first, effRef())[0]] === null) return false;
+  const T = S.tune;
+  let t0 = t, old = null, oldCard = false;
+  if (T) {
+    // a change during a change: the station heard most is the one left,
+    // from as far gone as it is
+    const s = T.s, newOn = live(T.nw) && s.new_vol >= s.old_vol;
+    let level;
+    if (newOn) {
+      if (T.old && T.old !== T.nw) stop(T.old);
+      old = T.nw; level = s.new_vol / Math.max(T.m.loud, 1e-6);
+    } else {
+      stop(T.nw);
+      old = live(T.old) ? T.old : null; oldCard = T.oldCard;
+      level = old || oldCard ? s.old_vol : 0;
+    }
+    let x = 0;
+    while (x < m.fade_out * 1.5 && m.at(x).old_vol > level) x += 0.01;
+    m._state = null;
+    t0 = t - x;
+    tuneClear(false);
+  } else {
+    old = live(active) && active.classList.contains('on') ? active
+      : live(standby) && !standby._probe ? standby : null;      // between two clips: the next already playing
+    oldCard = !old && $('pause').classList.contains('on');
+  }
+  if (old === standby) [active, standby] = [standby, active];   // the one left is "active"
+  if (!old) stop(active);
+  stop(standby);
+  if (!oldCard) hidePause();
+  pageDrop();
+  const nw = standby;
+  nw.volume = VOL_OK ? 0 : nw.volume;
+  // cued for when the tuner first brings it in (or as soon as it can be:
+  // a phone; it then arrives later, still at the schedule's place)
+  const arrive = Math.max(t0 + m.t_arrive + Math.max(0, first - 0.05), t + firstAhead());
+  const [idx, offUs] = locate(chan, arrive, effRef());
+  if (chan.files[idx] !== null) arm(nw, dest, idx, offUs / 1e6);
+  S.tune = { m, t0, old, oldCard, nw, first, clean: m.cleanAfter(), oldBase: S.loud || 1,
+             s: m.at(t - t0) };
+  cv.classList.add('on');
+  fxStatic.start(look);
+  cv.style.opacity = old || oldCard ? String(S.tune.s.snow) : '1';
+  if (hiss) hiss.follow(hissLook(), S.tune.s.hiss);
+  return true;
+}
+
+// a frame of it: the volumes, the hiss, what is seen and how
+function tuneTick(t) {
+  const T = S.tune, m = T.m, nw = T.nw, x = t - T.t0;
+  if (!live(nw) && x > m.t_arrive + T.first - 0.02 && x < m.sec + STATIC_MAX)
+    m.t_arrive = x + 0.02 - T.first;        // not there yet: it comes in a moment later
+  const s = T.s = m.at(x);
+  const k = S.muted || S.userMute ? 0 : S.volume;
+  if (T.old) {
+    setVol(T.old, k * T.oldBase * s.old_vol, k);
+    if (x > m.fade_out && s.old_vol < 0.002 && (s.new_picture || s.picture < 0.002)) {
+      T.old.style.filter = T.old.style.transform = '';
+      stop(T.old);                          // gone: no more decoding
+      T.old = null;
+    }
+  }
+  if (T.oldCard && s.new_picture) { hidePause(); T.oldCard = false; }
+  setVol(nw, k * s.new_vol, k);
+  if (hiss) hiss.follow(hissLook(), s.hiss);
+  const showNew = s.new_picture && live(nw);
+  nw.classList.toggle('on', showNew);
+  if (T.old) T.old.classList.toggle('on', !s.new_picture);
+  const pic = showNew ? nw : (!s.new_picture ? T.old : null);
+  const seen = !!pic || (T.oldCard && !s.new_picture);
+  cv.style.opacity = seen ? s.snow.toFixed(3) : '1';   // the snow over the picture, as much as it is
+  if (pic) {
+    // the receiver: colour killer, AGC's brightness, field roll (the
+    // blanking between fields shows as the black it slides off), lost line hold
+    pic.style.filter = `saturate(${s.chroma.toFixed(3)}) brightness(${s.bright.toFixed(3)})`;
+    const dx = s.tear > 0.01 ? ` translateX(${((Math.random() - 0.5) * 6 * s.tear).toFixed(2)}%)` : '';
+    pic.style.transform = Math.abs(s.roll) > 0.0005 || dx ? `translateY(${(s.roll * 100).toFixed(2)}%)${dx}` : '';
+  }
+}
+
+function tuneDone(t) {
+  const T = S.tune, m = T.m, s = T.s, x = t - T.t0;
+  if (x > m.sec + STATIC_MAX) return true;  // never came: the usual waits from here
+  return live(T.nw) && s.new_picture && x >= m.t_arrive + T.clean && s.chroma > 0.9 && Math.abs(s.roll) < 0.003;
+}
+
+// its traces gone (*stopOld*: the station left stopped too)
+function tuneClear(stopOld = true) {
+  const T = S.tune;
+  S.tune = null;
+  cv.style.opacity = '';
+  vids.forEach((v) => { v.style.filter = v.style.transform = ''; });
+  if (T && stopOld && T.old && T.old !== T.nw) stop(T.old);
 }
 
 // the address bar follows the channel (?ch=3, or ?ch=<name> for a hidden
@@ -2217,7 +2342,11 @@ function tick() {
 function frame() {
   const t = wallNow();
   if (S.debug && S.phase === 'normal') traceShow(t);
-  if (S.phase === 'static') {
+  if (S.phase === 'static' && S.tune) {
+    drawStatic();
+    tuneTick(t);
+    if (tuneDone(t)) finishStatic();
+  } else if (S.phase === 'static') {
     drawStatic();
     // Like the local player, keep the static up until the destination is
     // actually playing on schedule (or it's a pause card / takes too long).
