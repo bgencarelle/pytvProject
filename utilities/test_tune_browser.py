@@ -203,8 +203,11 @@ def main() -> int:
             page.wait_for_timeout(1500)
             page.evaluate("arm(standby, 2, 0, 1)")        # a cue left from another channel
             page.wait_for_timeout(3000)
-            st = page.evaluate("[standby._state, vids.filter((v) => !v.paused).length]")
-            check("another channel's clip in the hidden player: stopped", st == ["idle", 1], str(st))
+            st = page.evaluate("[standby._state, vids.filter((v) => !v.paused).length, standby.dataset.key || '', "
+                               "keyOf(S.ch, locate(chanOf(S.ch), wallNow() + NEXT_GRACE, effRef())[0])]")
+            # stopped – or since then cued with this channel's own next clip (waiting, not playing)
+            check("another channel's clip in the hidden player: stopped",
+                  st[1] == 1 and (st[0] == "idle" or (st[2].startswith("1:") and st[0] != "playing")), str(st))
             until(page, """(() => { const c = chanOf(S.ch), [i, o] = locate(c, wallNow(), effRef());
                               return c.durations_us[i] - o > 7e6; })()""", 20)     # well inside a clip
             page.evaluate("""() => { const c = chanOf(S.ch), [i, o] = locate(c, wallNow(), effRef());
@@ -212,7 +215,8 @@ def main() -> int:
             until(page, "standby._state === 'playing'", 6)
             page.wait_for_timeout(300)
             st = page.evaluate("[standby._state, standby.muted, standby.classList.contains('on')]")
-            check("this clip's own probe: let play (muted, hidden)", st == ["playing", True, False], str(st))
+            check("this clip's own probe: let play (muted, hidden)", st == ["playing", True, False],
+                  str(st) + " " + " | ".join(x[11:120] for x in logs[-14:] if "show:" not in x))
             page.evaluate("stop(standby)")
             print("?tune=0")
             page.goto(base + "/player?ch=1&tune=0")
@@ -222,6 +226,9 @@ def main() -> int:
             check("the old change-over: no tune-in", not any(r["tune"] for r in rec) and any(r["phase"] == "static" for r in rec)
                   and page.evaluate("S.ch") == 2)
             check("no page errors", not errors, "; ".join(errors[:3]))
+            if os.environ.get("PYTV_TEST_LOG"):
+                with open(os.environ["PYTV_TEST_LOG"], "w") as f:
+                    f.write("\n".join(logs))
             b.close()
     finally:
         proc.terminate()

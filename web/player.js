@@ -347,8 +347,9 @@ const STUCK = 10;         // s: a load with no answer by then is dropped and mad
 const SEEK_STUCK = 3;      // s: a seek with no answer by then: the source loaded afresh, the same size (an iPhone)
 const SLOW_LOAD = 3;      // s: the picture's load taking longer: a lighter copy (auto)
 const SLOW_FIRST = 8;     // s: the same for the visit's first load (often slow: see learnLag)
-const SILENT_FIRST = 2.5; // s: the visit's first load with no answer at all by then is asked again, once
-                          // (an iPhone's first request sometimes goes unanswered; the second answers in < 1 s)
+const SILENT = 2.5;       // s: a load with no answer at all by then is asked again, once (an iPhone
+                          // leaves about 1 request in 10 unanswered for 5-20 s; the next answers in < 1 s;
+                          // an answer comes in 0.4-0.9 s, at most 1.4 s seen)
 const CUE_AHEAD = 0.35;   // s: when (re)starting mid-clip, cue at least this far ahead
 const LOG = (...a) => {
   if (!S.debug) return;
@@ -493,12 +494,22 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     stuck('no answer');
   };
   v._stuckT = setTimeout(noAnswer, Math.max(STUCK, S.loadLag * 3) * 1000);
-  if (!S.loads && !S.askedAgain) {           // (S.loads: loads finished)
+  // asked once more if it's silent; not again if a line this slow
+  // answers late twice running (each ask would start it over)
+  // answers late twice running (each ask would start it over), nor
+  // after two silent asks in a row (no line: STUCK's slower pace)
+  if (!retry && v.readyState === 0 && (S.lateAnswers || 0) < 2 && (S.silentAsks || 0) < 2) {
+    const asked = wallNow();
+    v.addEventListener('loadedmetadata', () => {
+      if (v._armId !== id) return;
+      S.silentAsks = 0;
+      S.lateAnswers = wallNow() - asked > SILENT ? (S.lateAnswers || 0) + 1 : 0;
+    }, { once: true });
     setTimeout(() => {
-      if (v._armId !== id || v._state !== 'cueing' || v._prog || v.readyState > 0 || S.askedAgain) return;
-      S.askedAgain = true;
-      stuck(`no answer at all in ${SILENT_FIRST} s (the first load)`);
-    }, SILENT_FIRST * 1000);
+      if (v._armId !== id || v._state !== 'cueing' || v._prog || v.readyState > 0) return;
+      S.silentAsks = (S.silentAsks || 0) + 1;
+      stuck(`no answer at all in ${SILENT} s`);
+    }, Math.max(SILENT, S.loadLag * 3) * 1000);
   }
   v.onerror = () => {
     // only this cue's own file: a late error from the one before is not
@@ -1307,7 +1318,7 @@ function tuneBegin(dest, t) {
   const arrive = Math.max(t0 + m.t_arrive + Math.max(0, first - 0.05), t + firstAhead());
   const [idx, offUs] = locate(chan, arrive, effRef());
   if (chan.files[idx] !== null) arm(nw, dest, idx, offUs / 1e6);
-  S.tune = { m, t0, old, oldCard, nw, first, clean: m.cleanAfter(), oldBase: S.loud || 1,
+  S.tune = { m, t0, old, oldCard, nw, dest, first, clean: m.cleanAfter(), oldBase: S.loud || 1,
              s: m.at(t - t0) };
   cv.classList.add('on');
   fxStatic.start(look);
@@ -1319,6 +1330,16 @@ function tuneBegin(dest, t) {
 // a frame of it: the volumes, the hiss, what is seen and how
 function tuneTick(t) {
   const T = S.tune, m = T.m, nw = T.nw, x = t - T.t0;
+  // its load dropped (no answer, late, the clip over): made again now –
+  // enforce, which would, waits for the change to end (STATIC_MAX)
+  if (nw._state === 'idle' && x < m.sec + STATIC_MAX) {
+    const chan = chanOf(T.dest);
+    const [idx, offUs] = chan ? locate(chan, t + firstAhead(), effRef()) : [0, 0];
+    if (chan && chan.files[idx] !== null) {
+      LOG(`${nw.id} dropped during the change → cued again`);
+      arm(nw, T.dest, idx, offUs / 1e6);
+    }
+  }
   if (!live(nw) && x > m.t_arrive + T.first - 0.02 && x < m.sec + STATIC_MAX) {
     if (!T.hurried) {                       // late: once it is there, it settles faster
       T.hurried = true;
