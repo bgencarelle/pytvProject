@@ -498,6 +498,21 @@ class Display:
         self._vao_rgba.render(moderngl.TRIANGLE_STRIP)
         return w, h
 
+    def shade(self, alpha: float) -> None:
+        """Black over the whole frame at *alpha* (a fade from black)."""
+        if self.ctx is None or alpha <= 0:
+            return
+        from PIL import Image
+        tex, _ = self._image(("shade",), lambda: Image.new("RGBA", (1, 1), (0, 0, 0, 255)))
+        if tex is None:
+            return
+        p = self._p_rgba
+        p["u_rect"].value = self._rect(0, 0, *self.size)
+        p["u_xscale"].value = 1.0
+        p["u_alpha"].value = min(1.0, float(alpha))
+        tex.use(0)
+        self._vao_rgba.render(moderngl.TRIANGLE_STRIP)
+
     def present(self) -> None:
         if self.window:
             glfw.swap_buffers(self.window)

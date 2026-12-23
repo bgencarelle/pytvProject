@@ -206,6 +206,27 @@ minutes to see drift corrections (`--plot lag.csv` shows the offset over time).
 
 ---
 
+### The change-over: the next channel loads behind it (2026-12-23)
+
+As the browser does: at the key, the local player starts the drawn static
+(`static_gl.py`, `static_sound.py`) and `VideoPlayer.load()` opens the next
+channel without waiting, aimed at the position due when the change-over
+ends; `poll()` moves it on (open → seek → preroll) and starts it locked to
+the wall clock at that moment.  The change-over ends at its time if the
+channel is ready, else at its first frame (at most 8 s later, as the
+browser's `STATIC_MAX`).  A "fade" look fades the picture in from black
+over `fade_in`.  Measured by `utilities/test_static_live.py`:
+
+| | longest gap between frames around a change |
+|---|---|
+| before (open after the static, blocking) | 283–321 ms |
+| now (loaded behind it) | 57–68 ms (the loop's own pace) |
+
+The channel starts on schedule: position against the schedule, median
+0.0–0.1 ms.  Two local players stay together (`audio_sync_test.py local
+local`, 40 s): median 0.06 ms, all within 5 ms.  Without the drawn static
+(`PYTV_GPU_STATIC=0`, or shaders that fail) the old blocking path is used.
+
 ## 5. If tighter sync matters more later
 
 In rough order of what to try; each needs measuring as in §4, on the real

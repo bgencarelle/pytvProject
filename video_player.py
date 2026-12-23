@@ -90,6 +90,7 @@ class VideoPlayer:
         # each start, then AUDIO_SLAVE_METHOD.
         self._asinks: list = []
         self._settle_at = 0.0
+        self._pend: dict | None = None     # a load() on its way (see there)
 
         self._bus     = self.player.get_bus()
         self.path     = ""
@@ -175,6 +176,7 @@ class VideoPlayer:
         """
         if at is None:
             at = time.time()
+        self._pend = None                 # a load() on its way: replaced by this
         t0 = time.time()
         lead = self._lead
         # position that will be due when we expect to be ready
@@ -207,6 +209,54 @@ class VideoPlayer:
         self._settle_at = target_at + float(getattr(config, "AUDIO_SETTLE_S", 1.0))
         self.player.set_state(Gst.State.PLAYING)
         return True
+
+    # ── opening without waiting: a channel loaded behind the change-over ──
+    def load(self, fp: str, start: float, at: float, accurate: bool = True) -> None:
+        """Begin opening *fp* so position *start* is on screen at wall time
+        *at* (ahead: the end of a change-over) – without waiting.  poll()
+        moves it on (the file opened, the seek, the preroll) and starts it,
+        locked to the wall clock as open() does, so its first frame and
+        sound come at *at*.  Not ready by then: it aims later, at the
+        position due then.  .loading is True until it has started."""
+        if fp != self.path or self._state() not in (Gst.State.PLAYING, Gst.State.PAUSED):
+            self.close()
+            self.path = fp
+            self.player.set_property("uri", Gst.filename_to_uri(os.path.abspath(fp)))
+            self._pend = {"start": start, "at": at, "acc": accurate, "stage": "open"}
+            self.frame = None
+            if self.player.set_state(Gst.State.PAUSED) == Gst.StateChangeReturn.FAILURE:
+                print(f"VideoPlayer: cannot open {fp}")
+                self.close()
+        else:
+            self._pend = {"start": start, "at": at, "acc": accurate, "stage": "open"}
+            self.frame = None
+            self.player.set_state(Gst.State.PAUSED)
+            self._pend_seek()
+
+    @property
+    def loading(self) -> bool:
+        return self._pend is not None
+
+    def _pend_seek(self) -> None:
+        p, now = self._pend, time.time()
+        p["target_at"] = max(p["at"], now + self._lead)       # can't be ready by *at*: later
+        p["t0"] = now
+        p["stage"] = "seek"
+        self._seek(p["start"] + (p["target_at"] - p["at"]), p["acc"])
+
+    def _pend_ready(self) -> None:
+        """The seek's preroll is done: start it (or aim again, too late)."""
+        p, now = self._pend, time.time()
+        took = now - p["t0"]
+        self._lead = min(2.0, 0.7 * self._lead + 0.3 * (took * 1.25 + 0.03))
+        if now > p["target_at"] - 0.005:
+            self._pend_seek()
+            return
+        self._pend = None
+        self.player.set_base_time(int(p["target_at"] * Gst.SECOND))
+        self._slave("none")
+        self._settle_at = p["target_at"] + float(getattr(config, "AUDIO_SETTLE_S", 1.0))
+        self.player.set_state(Gst.State.PLAYING)
 
     def _set_paused_and_wait(self, fp: str) -> bool:
         self.player.set_state(Gst.State.PAUSED)
@@ -259,6 +309,7 @@ class VideoPlayer:
         self.player.set_property("volume", max(0.0, min(1.0, vol)))
 
     def close(self) -> None:
+        self._pend = None
         self.player.set_state(Gst.State.NULL)
         self._bus.set_flushing(True)     # discard stale messages
         self._bus.set_flushing(False)
@@ -273,9 +324,16 @@ class VideoPlayer:
     def _drain_bus(self) -> None:
         while True:
             msg = self._bus.pop_filtered(
-                Gst.MessageType.ERROR | Gst.MessageType.EOS)
+                Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.ASYNC_DONE)
             if msg is None:
                 return
+            if msg.type == Gst.MessageType.ASYNC_DONE:
+                if self._pend is not None:          # a load(): its next step
+                    if self._pend["stage"] == "open":
+                        self._pend_seek()
+                    else:
+                        self._pend_ready()
+                continue
             if msg.type == Gst.MessageType.ERROR:
                 print("GStreamer error:", *msg.parse_error())
                 self.close()

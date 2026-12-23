@@ -15,6 +15,8 @@ gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
 from static_gl import GpuStatic
+
+STATIC_MAX = 8.0     # s: a change-over waits this long past its time for the channel (as the browser)
 from static_sound import StaticSound
 
 import config
@@ -195,6 +197,8 @@ class TVEmulator:
                         if getattr(config, "GPU_STATIC", True) else None)
         self.ssound = StaticSound() if self.gstatic else None
         self._live_burst = None            # the look of a live change-over, while one is on
+        self._pending = None               # the video loading behind it (player.load)
+        self._fade = None                  # (start, sec): the picture fading in after a "fade"
         why = None if self.gstatic else static_video_problem(self.static_fp, self.ch_mgr.transition)
         if why:                                     # says so once; the video is left as it is
             print(f"Note: {why}", flush=True)
@@ -403,8 +407,18 @@ class TVEmulator:
         if self.gstatic is not None:
             # drawn live: nothing to open – the channel's picture and sound stop
             self.min_static = float(look["sec"])
-            self.player.close()
             now = time.time()
+            # the channel loads behind it, aimed at the moment it ends (as the
+            # browser): its first frame and sound come then, nothing waits
+            self._pending = None
+            end = now + self.min_static
+            path, off = self._path_off(dest, end)
+            if path and path not in (GUIDE_PATH, PAUSE_SENTINEL, self.static_fp):
+                self.player.load(path, off, at=end)
+                self._pending = path
+                self._set_vol(1.0)
+            else:                               # a guide, a card, nothing: opened at the end
+                self.player.close()
             if look["type"] == "static":
                 self.gstatic.start(look, now)
                 self.ssound.on(look, self._level(), now)
@@ -412,6 +426,7 @@ class TVEmulator:
                 self.gstatic.stop()
                 self.ssound.off(now)
             self._live_burst = look
+            self._dirty = True                  # drawn now (a black one has no new frames)
         else:
             off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
             self.player.open(self.static_fp, off, accurate=False)
@@ -430,19 +445,36 @@ class TVEmulator:
     def _maybe_finish_static(self):
         if self.phase != "static":
             return
-        if time.time() - self.static_start < self.min_static:
+        now = time.time()
+        if now - self.static_start < self.min_static:
+            return
+        # the channel loading behind it: the change-over goes on until its
+        # first frame is there (at most STATIC_MAX longer, then opened here)
+        if self._pending and self.player.path == self._pending and \
+                (self.player.loading or self.player.frame is None) and \
+                now - self.static_start < self.min_static + STATIC_MAX:
             return
 
         # swap into the destination channel, at the position that is
         # correct *now* (the static open may have taken a while)
+        fade = 0.0
         if self._live_burst is not None:
-            self.ssound.off(time.time())
+            self.ssound.off(now)
             self.gstatic.stop()
+            if self._live_burst["type"] == "fade":
+                fade = float(self._live_burst.get("fade_in", 0.0))
             self._live_burst = None
         self.curr_ch = self.next_ch
         self.phase   = "normal"
-        self.title_at = time.time()
-        self._open_channel(self.curr_ch, overlay=False)
+        self.title_at = now
+        if self._pending and self.player.path == self._pending and not self.player.loading:
+            self.curr_path = self._pending      # already playing, from the right moment
+            self._dirty = True
+        else:
+            self._open_channel(self.curr_ch, overlay=False)
+        self._pending = None
+        # "fade": the picture comes up out of black (the browser's fade_in)
+        self._fade = (now, fade) if fade > 0 else None
 
     # ── main loop ---------------------------------------------------------
     def _draw_captions(self, off: float) -> None:
@@ -570,6 +602,8 @@ class TVEmulator:
             burst = self._live_burst
             if burst is not None and burst["type"] == "static" and self.gstatic.frame_due(now_t):
                 new_frame = True                # new snow (the standard's rate)
+            if self._fade is not None:
+                new_frame = True                # the fade moves every pass
             show = self.force_overlay or (time.time() < self.overlay_expire) \
                 or self.curr_ch is None         # no channels: said (draw_overlay)
             # the channel's title, for a few seconds after tuning in (it fades:
@@ -609,6 +643,12 @@ class TVEmulator:
                         self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t)
                 elif redraw:
                     render_frame(self.display, self.player.frame)
+                    if self._fade is not None:
+                        k = (now_t - self._fade[0]) / self._fade[1]
+                        if k >= 1.0:
+                            self._fade = None
+                        else:
+                            self.display.shade(1.0 - k)
                     if self.phase == "normal":
                         self._draw_captions(off_now)
 
