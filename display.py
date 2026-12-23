@@ -359,6 +359,10 @@ class Display:
             self._fbo.use()
         self.ctx.clear(0.0, 0.0, 0.0, 1.0)
 
+    def framebuffer(self):
+        """What is drawn into: the window, or the headless frame buffer."""
+        return self._fbo or self.ctx.screen
+
     def fill(self) -> None:
         """Black screen (alias of begin, for readability)."""
         self.begin()

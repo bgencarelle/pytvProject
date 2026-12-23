@@ -14,6 +14,9 @@ import gi  # silence version warning
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
+from static_gl import GpuStatic
+from static_sound import StaticSound
+
 import config
 from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOADED_STAMP,
                              TITLE_POS, code_changed, code_files, static_video_problem)
@@ -185,10 +188,16 @@ class TVEmulator:
         # static resources ------------------------------------------------
         self.static_fp  = os.path.join(self.ch_mgr.root_dir, "static_video.mp4")
         self.static_len = _probe_len(self.static_fp)
-        why = static_video_problem(self.static_fp, self.ch_mgr.transition)
+        self.min_static = getattr(config, "STATIC_BURST_SEC", 1.0)
+        # the change-over drawn live (snow on the GPU, hiss and hum made):
+        # None → static_video.mp4 is played instead
+        self.gstatic = (GpuStatic.create(self.display.ctx, self.display.gles)
+                        if getattr(config, "GPU_STATIC", True) else None)
+        self.ssound = StaticSound() if self.gstatic else None
+        self._live_burst = None            # the look of a live change-over, while one is on
+        why = None if self.gstatic else static_video_problem(self.static_fp, self.ch_mgr.transition)
         if why:                                     # says so once; the video is left as it is
             print(f"Note: {why}", flush=True)
-        self.min_static = getattr(config, "STATIC_BURST_SEC", 1.0)
 
         # transition / overlay -------------------------------------------
         self.phase          = "normal"     # normal | static
@@ -321,11 +330,23 @@ class TVEmulator:
             self._orig_of[fp] = chan.path
         return fp, off
 
+    def _look_for(self, ch: int) -> dict:
+        """The change-over to *ch*: its own look, else the site's (as the
+        browser's lookFor)."""
+        chan = self.ch_mgr.channels.get(ch)
+        return getattr(chan, "transition", None) or self.ch_mgr.transition
+
+    def _level(self) -> float:
+        """The viewer's volume now (0 when muted)."""
+        return 0.0 if self.muted else self.volume
+
     def _set_vol(self, base: float) -> None:
         """What is playing wants *base* (1.0; a card's sound its own), at
         the viewer's volume, nothing while muted."""
         self._base_vol = base
         self.player.set_volume(0.0 if self.muted else base * self.volume)
+        if self.ssound is not None:
+            self.ssound.set_level(self._level())
 
     def _sound_toast(self, msg: str) -> None:
         self._toast_msg, self._cc_toast, self._dirty = msg, time.time() + 1.5, True
@@ -378,9 +399,23 @@ class TVEmulator:
             self.min_static = float(self.ch_mgr.transition["sec"])
         except (KeyError, TypeError, ValueError):
             pass
-        off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
-        self.player.open(self.static_fp, off, accurate=False)
-        self._set_vol(1.0)
+        look = self._look_for(dest)
+        if self.gstatic is not None:
+            # drawn live: nothing to open – the channel's picture and sound stop
+            self.min_static = float(look["sec"])
+            self.player.close()
+            now = time.time()
+            if look["type"] == "static":
+                self.gstatic.start(look, now)
+                self.ssound.on(look, self._level(), now)
+            else:                               # "fade" / "cut": black, silent
+                self.gstatic.stop()
+                self.ssound.off(now)
+            self._live_burst = look
+        else:
+            off = random.uniform(0.0, max(0.0, self.static_len - self.min_static))
+            self.player.open(self.static_fp, off, accurate=False)
+            self._set_vol(1.0)
 
         args = self._guide_args(dest)            # a guide: drawn while the static plays
         if args:
@@ -400,6 +435,10 @@ class TVEmulator:
 
         # swap into the destination channel, at the position that is
         # correct *now* (the static open may have taken a while)
+        if self._live_burst is not None:
+            self.ssound.off(time.time())
+            self.gstatic.stop()
+            self._live_burst = None
         self.curr_ch = self.next_ch
         self.phase   = "normal"
         self.title_at = time.time()
@@ -525,6 +564,12 @@ class TVEmulator:
             # overlay (which needs the frame underneath redrawn), or a new
             # pause card.  Between video frames the loop just sleeps.
             new_frame = self.player.poll()
+            now_t = time.time()
+            if self.ssound is not None:
+                self.ssound.tick(now_t)         # its fades; paused when silent
+            burst = self._live_burst
+            if burst is not None and burst["type"] == "static" and self.gstatic.frame_due(now_t):
+                new_frame = True                # new snow (the standard's rate)
             show = self.force_overlay or (time.time() < self.overlay_expire) \
                 or self.curr_ch is None         # no channels: said (draw_overlay)
             # the channel's title, for a few seconds after tuning in (it fades:
@@ -558,7 +603,11 @@ class TVEmulator:
             else:
                 self._pause_key = None
                 redraw = new_frame or self._dirty or live or changed
-                if redraw:
+                if redraw and self._live_burst is not None and self.phase == "static":
+                    self.display.begin()            # black ("fade", "cut"), and the snow on it
+                    if self._live_burst["type"] == "static" and self.display.ctx is not None:
+                        self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t)
+                elif redraw:
                     render_frame(self.display, self.player.frame)
                     if self.phase == "normal":
                         self._draw_captions(off_now)
@@ -587,6 +636,8 @@ class TVEmulator:
             self.clock.tick(config.FPS)
 
         self.player.close()
+        if self.ssound is not None:
+            self.ssound.close()
         self.display.close()
         if restart:                    # same process, the updated code
             print("Restarting: the player's code was updated", flush=True)

@@ -394,11 +394,18 @@ to change channels.  It closes itself after 30 idle minutes too.
     browser draws it live (`web/static.js`), so nothing has to load while
     the next channel does – on an old-TV raster (240 lines, 320×240 on 4:3)
     smoothly scaled up, cheap enough for slow phones and TVs.  The local
-    player plays `movies/static_video.mp4`, rendered from the same site
-    look the same way: after changing it, run
+    player draws it live too (`static_gl.py`: the snow on the GPU, one
+    shader written for GLES 2 and up; `static_sound.py`: the hiss and hum
+    made by GStreamer) – at once, new noise every time, a channel's own
+    look as in the browser, nothing to load or render after a change.
+    Checked against the reference renderer and the browser's sound by
+    `utilities/test_static_gl.py`, `test_static_sound.py` and
+    `test_static_live.py`.  Where its shaders don't compile (or with
+    `PYTV_GPU_STATIC=0`) it plays `movies/static_video.mp4` instead,
+    rendered from the site look the same way: after changing the look, run
     `python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;
-    `--look config` for config.py's settings only).  Per-channel looks are
-    the browser's only.  It also writes `movies/static_video.json`: how
+    `--look config` for config.py's settings only); that video has the
+    site's look only.  It also writes `movies/static_video.json`: how
     the loop was made (size, frame rate, standard, the look).  The local
     player compares that with the site's look when it starts and prints
     one `Note:` line if the look has changed since, the sidecar is

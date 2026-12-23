@@ -147,6 +147,12 @@ INFO_OVERLAY_DURATION = 8.0   # seconds to show overlay on “i”
 
 # ── Static‐transition defaults (blocky CRT snow + filtered hiss) ───────────
 
+# The change-over drawn live (static_gl.py: snow on the GPU; static_sound.py:
+# hiss and hum), as the browser does – instant, new noise every time, the
+# channel's own look.  Off (PYTV_GPU_STATIC=0), or where the shaders don't
+# compile: static_video.mp4 is played instead.
+GPU_STATIC = os.environ.get("PYTV_GPU_STATIC", "1") not in ("0", "")
+
 STATIC_BURST_SEC           = .75
 STATIC_BLOCK_SIZE         = 1
 STATIC_CUTOFF_HZ          = 1600.0
