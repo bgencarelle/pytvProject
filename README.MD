@@ -377,12 +377,12 @@ to change channels.  It closes itself after 30 idle minutes too.
   with them shown; viewers switch them with **`c`** (a browser remembers its
   viewer's choice; `?cc=1` / `?cc=0` in a link forces it).
 * **Look & fonts** tab:
-  * **Screen shape** – the TV's shape in the browser player: 4:3 (the
-    default, `SCREEN_ASPECT` in `config.py`), 16:9, 3:2, 1:1, any
-    width : height, or the whole window; and the **picture** in it: whole
-    (black bars) or filling it (edges cut).  The picture, static, cards,
-    captions and badge stay inside the shape, black around it.  The local
-    player uses the whole screen.
+  * **Screen shape** – the TV's shape, in the browser player and the
+    local one: 4:3 (the default, `SCREEN_ASPECT` in `config.py`), 16:9,
+    3:2, 1:1, any width : height, or the whole window; and the **picture**
+    in it: whole (black bars) or filling it (edges cut).  The picture,
+    static, cards, guide, captions and badge stay inside the shape, black
+    around it.
   * **Channel change** – what viewers see and hear while the next channel
     loads, with a live preview (and its sound, if you tick it): static
     (snow and hiss), a fade from black, or a cut to black; for static the
@@ -1480,7 +1480,8 @@ the test.  A change made to one side only fails it.
 `display.py` opens a GLFW window and draws with ModernGL, as
 videoInterleaving does.  GStreamer hands over each frame at its native size
 in the decoder's own I420 layout; the GPU converts it to RGB, scales it and
-letter-boxes it (honouring non-square pixels, e.g. 4:3 SD).  Overlay and
+letter-boxes it (honouring non-square pixels, e.g. 4:3 SD) inside the
+site's screen shape (`Display.set_shape`, black around it).  Overlay and
 pause-card text is drawn with Pillow into small cached textures.
 
 * Context: desktop OpenGL 3.3 core (macOS, PCs), else OpenGL ES 3.x over

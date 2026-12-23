@@ -16,6 +16,7 @@ framebuffer of WINDOWED_SIZE, so servers / CI run the real drawing code.
 If no GL is available at all it falls back to a display that draws nothing.
 """
 from __future__ import annotations
+import re
 
 import sys
 import time
@@ -208,6 +209,8 @@ class Display:
         self._keys: list[str] = []
         self.closed = False
         self._fbo = None
+        self.aspect = None              # the screen's shape (W/H); None: the whole window
+        self.fit = "contain"            # the video in it: "contain" | "cover"
         self._images: "OrderedDict[object, tuple]" = OrderedDict()
 
         if headless:
@@ -353,14 +356,33 @@ class Display:
 
     def _resize(self):
         if self.window:
-            self.size = tuple(glfw.get_framebuffer_size(self.window))
+            self.full = tuple(glfw.get_framebuffer_size(self.window))
         else:
-            self.size = self.windowed_size
+            self.full = tuple(self.windowed_size)
+        fw, fh = self.full
+        w, h = fw, fh
+        if self.aspect and fw > 0 and fh > 0:      # as the browser's #screen.shaped
+            w = min(fw, round(fh * self.aspect))
+            h = min(fh, round(fw / self.aspect))
+        self.size = (max(1, w), max(1, h))
+        # GL's origin is bottom-left; the screen centred, black around it
+        self.view = ((fw - self.size[0]) // 2, (fh - self.size[1]) // 2, *self.size)
         if self.ctx is not None:
-            self.ctx.viewport = (0, 0, *self.size)
+            self.framebuffer().use()
+            self.ctx.viewport = self.view
+
+    def set_shape(self, screen: dict) -> None:
+        """The site's screen shape (channel_manager.normalize_screen): every
+        thing is drawn inside it, black around it, as the browser player."""
+        m = re.match(r"^\s*([\d.]+)\s*[:/x]\s*([\d.]+)\s*$", str((screen or {}).get("aspect", "")))
+        a = float(m.group(1)) / float(m.group(2)) if m and float(m.group(2)) > 0 else None
+        fit = "cover" if (screen or {}).get("fit") == "cover" else "contain"
+        if (a, fit) != (self.aspect, self.fit):
+            self.aspect, self.fit = a, fit
+            self._resize()
 
     def _resize_if_changed(self):
-        if tuple(glfw.get_framebuffer_size(self.window)) != self.size:
+        if tuple(glfw.get_framebuffer_size(self.window)) != self.full:
             self._resize()
 
     # ── drawing ──────────────────────────────────────────────────────
@@ -373,9 +395,10 @@ class Display:
     def begin(self) -> None:
         if self.ctx is None:
             return
-        if self._fbo is not None:
-            self._fbo.use()
-        self.ctx.clear(0.0, 0.0, 0.0, 1.0)
+        fbo = self.framebuffer()
+        fbo.use()
+        self.ctx.viewport = self.view
+        fbo.clear(0.0, 0.0, 0.0, 1.0)         # the whole window, around the screen too
 
     def set_tune(self, roll: float = 0.0, chroma: float = 1.0, gain: float = 1.0,
                  tear: float = 0.0, phase: float = 0.0) -> None:
@@ -426,7 +449,7 @@ class Display:
         # display aspect ratio (honours non-square pixels, e.g. 4:3 SD)
         dar = (w * info.par_n) / (h * info.par_d) if info.par_d else w / h
         sw, sh = self.size
-        if sw / sh > dar:
+        if (sw / sh > dar) != (self.fit == "cover"):   # cover: fills it, edges cut
             dh = sh
             dw = round(sh * dar)
         else:
@@ -552,7 +575,7 @@ class Display:
             return None
         fbo = self._fbo or self.ctx.screen
         # RGBA: the one readback format every GL / GLES driver supports
-        return fbo.read(viewport=(0, 0, *self.size), components=4), self.size
+        return fbo.read(viewport=self.view, components=4), self.size
 
     def close(self) -> None:
         if self.window:

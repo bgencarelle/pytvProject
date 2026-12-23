@@ -126,7 +126,7 @@ uniform float u_mix;            // over what is drawn already: 1 all snow
 void main() {
     vec3 c = TEX(u_snow, v_uv).rgb;
     float period = max(2.0, 2.0 * u_screen.y / 1080.0);
-    float row = u_screen.y - gl_FragCoord.y;              // from the top
+    float row = floor((1.0 - v_uv.y) * u_screen.y) + 0.5; // from the top
     if (u_scan > 0.0 && mod(row, period) >= period * 0.5) c *= 1.0 - u_scan;
     if (u_vig > 0.0) {
         vec2 d = v_uv * 2.0 - 1.0;
@@ -253,7 +253,8 @@ class GpuStatic:
         self._cur = nxt
         self._first = False
 
-    def draw(self, fbo, screen: tuple[int, int], now: float, mix: float = 1.0) -> bool:
+    def draw(self, fbo, screen: tuple[int, int], now: float, mix: float = 1.0,
+             view=None) -> bool:
         """Draw the snow full-screen into *fbo* (the display's); new noise
         when one is due; *mix*: over what is drawn there (a station coming
         through it).  Returns True when the noise changed."""
@@ -264,7 +265,7 @@ class GpuStatic:
         if new:
             self._snow(now)
         fbo.use()
-        self.ctx.viewport = (0, 0, *screen)
+        self.ctx.viewport = view or (0, 0, *screen)     # the display's screen in its window
         p = self.p_screen
         p["u_snow"].value = 0
         p["u_screen"].value = (float(screen[0]), float(screen[1]))

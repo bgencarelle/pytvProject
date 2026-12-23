@@ -73,11 +73,17 @@ class StaticSound:
         sink = Gst.ElementFactory.make(sink_name, "out")
         if sink is not None and sink.find_property("sync") is not None:
             sink.set_property("sync", True)
-        if sink is not None and sink.find_property("buffer-time") is not None:
+        def short(el):
             # a short device buffer: the hiss starts soon after a press
             # (plain generated noise: nothing to protect with a long one)
-            sink.set_property("buffer-time", 60_000)        # µs
-            sink.set_property("latency-time", 20_000)
+            if el.find_property("buffer-time") is not None:
+                el.set_property("buffer-time", 60_000)      # µs
+                el.set_property("latency-time", 20_000)
+        if sink is not None:
+            short(sink)
+            if isinstance(sink, Gst.Bin):               # autoaudiosink (macOS): the device's own sink inside it
+                sink.connect("deep-element-added", lambda _b, _p, el: short(el))
+        self._sink = sink
         for el in (mix, conv, res, sink):
             if el is None:
                 raise RuntimeError("missing GStreamer audio elements")
@@ -157,8 +163,13 @@ class StaticSound:
         self._ramp(1.0, float(look.get("audio_fade", 0.1)), now)
         self._set_volumes()
         if not self._playing:
-            self._pipe.set_state(Gst.State.PLAYING)
-            self._playing = True
+            self._resume()
+
+    def _resume(self) -> None:
+        """Playing again after a burst's end (READY: the device's buffer
+        let go of, nothing of the last burst left in it to play first)."""
+        self._pipe.set_state(Gst.State.PLAYING)
+        self._playing = True
 
     def follow(self, x: float, now: float) -> None:
         """The hiss at *x* of the look's level, now (no ramp) – a tune-in
@@ -171,8 +182,7 @@ class StaticSound:
         self._level = x
         self._set_volumes()
         if x > 0.0 and not self._playing:
-            self._pipe.set_state(Gst.State.PLAYING)
-            self._playing = True
+            self._resume()
 
     def set_level(self, level: float) -> None:
         """The viewer's volume changed (or mute) during a burst."""
@@ -196,7 +206,11 @@ class StaticSound:
         # sooner, the device's buffer still holds the last of the hiss, and
         # the next burst would start with it (a blip, then the fade-in)
         if self._level <= 0.0 and self._to <= 0.0 and now >= max(self._warm_until, self._t1 + DRAIN_S):
-            self._pipe.set_state(Gst.State.PAUSED)          # live sources: no work
+            # READY, not PAUSED: a paused sink keeps what is in the device's
+            # buffer and plays it first at the next burst – the last of this
+            # one's hiss, the burst heard starting twice, wherever the device
+            # holds more than DRAIN_S (macOS).  Live sources: no work either way.
+            self._pipe.set_state(Gst.State.READY)
             self._playing = False
 
     @property

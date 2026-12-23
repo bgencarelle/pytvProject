@@ -177,6 +177,7 @@ class TVEmulator:
 
         # core state ------------------------------------------------------
         self.ch_mgr    = ChannelManager(config.MOVIES_PATH)
+        self.display.set_shape(self.ch_mgr.screen)   # the site's screen shape, as the browser's
         self.ref_time  = config.REFERENCE_START_TIME
         # the start channel if it is one here (as the browser player), else the first
         start = getattr(config, "START_CHANNEL", None)
@@ -281,6 +282,7 @@ class TVEmulator:
             print(f"Channel reload failed: {e}", flush=True)
             return False
         old, self.ch_mgr = self.ch_mgr, new
+        self.display.set_shape(new.screen)
         self._lf = self._cues = None
         print(f"Channels reloaded ({len(new.channels)} channels)", flush=True)
         if new.captions_default != old.captions_default:
@@ -795,11 +797,13 @@ class TVEmulator:
                             render_frame(self.display, frame)
                             self.display.set_tune()
                         self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t,
-                                          mix=s_["snow"] if frame is not None or card else 1.0)
+                                          mix=s_["snow"] if frame is not None or card else 1.0,
+                                          view=self.display.view)
                 elif redraw and self._live_burst is not None and self.phase == "static":
                     self.display.begin()            # black ("fade", "cut"), and the snow on it
                     if self._live_burst["type"] == "static" and self.display.ctx is not None:
-                        self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t)
+                        self.gstatic.draw(self.display.framebuffer(), self.display.size, now_t,
+                                          view=self.display.view)
                 elif redraw:
                     render_frame(self.display, self.player.frame)
                     if self._fade is not None:
