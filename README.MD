@@ -1125,6 +1125,12 @@ and the site's settings (pages, guides), fonts and sounds:
   its original where that is no bigger – far less to send.  (The wizard:
   "Which quality to bring?" – every size, or one.)  Then set `LOCAL_QUALITY = "480"` in that machine's `config.py`
   (the clone says so; it never edits it).
+- **`everything`** – all of it, for an exact copy of this machine: every
+  original, every copy (every size, past the site's best picture too), the
+  static video and captions – as `local --quality all`, but it doesn't
+  expect the receiving machine to be a web server or a kiosk (it says what
+  each would need; `--server` / `--autostart` set them up).  The wizard:
+  "everything – … an exact copy".
 - `full` – the originals only.
 - `--originals` (with `web`, or `local` up to a size): every original
   too, besides the copies.  That machine can then serve the originals,
@@ -1133,9 +1139,13 @@ and the site's settings (pages, guides), fonts and sounds:
 - `--no-media` – the channels and settings alone: the receiver finds its
   own videos with `--library`.
 
-Originals go to `--originals-to DIR` on the receiving machine (default
-`movies/library`); copies always into its `movies/.web`, where its
-players look.  Without `--apply` it only looks: what the export brings by
+Originals go to `--originals-to DIR` on the receiving machine (default:
+where the last clone put them, else `movies/library`); copies always into
+its `movies/.web`, where its players look.  The receiving machine keeps
+the folders its originals went to (`movies/.pytv-clone.json`): a later
+clone counts what is in any of them as there already and finds it there –
+a `web` clone first, `everything` later, sends only what the first didn't
+bring, wherever its originals were put.  Without `--apply` it only looks: what the export brings by
 kind (copies of each size, originals, captions, static) and in all,
 every file with `--list`, each video the source can't bring (no original
 and no copy there), and the import's plan.  It stops when the two

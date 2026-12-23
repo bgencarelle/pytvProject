@@ -31,7 +31,7 @@
 # over that connection, closed when the wizard ends.
 #
 # Anything given on the command line isn't asked (scripts, tests):
-#   --direction pull|push  --host user@host  --port N  --what web|local|full|settings
+#   --direction pull|push  --host user@host  --port N  --what web|local|everything|full|settings
 #   --quality all|1080|720|480|360|180  --originals  --remote-repo PATH  --originals-to DIR
 #   --ssh "ssh -i key"  --movies DIR  --remote-movies DIR  --yes
 # Not at a terminal, a menu takes the option's number or name, one per line.
@@ -173,6 +173,7 @@ ask_what() {
   { [ -n "$again" ] || [ -z "$what" ]; } && menu what "What should it bring?" "${what:-web}" \
     web "a web server: what the browser player sends (copies up to the best picture)" \
     local "a machine for the local player (a kiosk, a Pi): every size, or one quality only" \
+    everything "everything – every original, every copy, the static video: an exact copy (web server, kiosk, backup)" \
     full "the originals only" \
     settings "the channels and settings alone, no videos"
   if [ "$what" = local ]; then
@@ -201,7 +202,7 @@ ask_originals() {
   local opts=()
   [ "$what" = settings ] && return 0
   [ -n "$originals" ] && opts=("$originals" "$originals (as typed)")
-  menu originals "Where the originals go on the receiving machine" "$originals" "" "its movies/library – the usual" \
+  menu originals "Where the originals go on the receiving machine" "$originals" "" "where the last clone put them – else its movies/library (the usual)" \
     ${opts[@]+"${opts[@]}"} "@other" "other… (type a folder)"
   [ "$originals" = "@other" ] && typed originals "folder" ok_path
 }
@@ -211,7 +212,7 @@ then="" how="" d="" lg=""
 ask_then() {
   local def
   [ "$direction" = pull ] && recv="this machine" || recv="$host"
-  case "$what" in web) def=server ;; local|full) def=autostart ;; *) def=none ;; esac
+  case "$what" in web) def=server ;; local|full) def=autostart ;; everything) def=both ;; *) def=none ;; esac
   menu then "After the clone, set $recv up to run by itself?" "${then:-$def}" \
     server "the web server – setup_server.sh: the web player as a service, nginx" \
     autostart "autostart – the local player starts with the desktop, and again if it stops" \

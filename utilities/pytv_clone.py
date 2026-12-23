@@ -46,6 +46,9 @@ Presets – each brings the channels, the site's settings, fonts and sounds:
            size (else its lightest), or the original where it is no
            bigger – far less to send; set LOCAL_QUALITY = "480" there
   full     … the originals only
+  everything … all of it: every original, every copy, the static video,
+           captions – an exact copy, for a web server, a kiosk or a backup
+           (as local --quality all, without needing either set up there)
 --originals (web, local up to a size): every original too, besides the
 copies – that machine can then serve the originals, make its own copies,
 or keep them as a backup.
@@ -118,7 +121,15 @@ PRESETS = {
     "web":    ("web", None, None, False),
     "local":  ("all", None, None, True),           # --quality 480: ("plays:480", "480", "480", True)
     "full":   ("source", "source", "source", False),
+    # all of it, for any use (web server, kiosk, backup): every original and
+    # every copy, the static video, captions – as local --quality all, but
+    # neither a web server nor GStreamer expected there
+    "everything": ("all", None, None, True),
 }
+# on the receiving machine: where earlier clones put the originals – the next
+# puts them there too and counts them all as there already (nothing sent twice)
+STATE = ".pytv-clone.json"
+MAX_BASES = 20                      # rsync's limit of --compare-dest folders
 INFO = ("import json, os, config, chrony_status; print(json.dumps({'ref': config.REFERENCE_START_TIME, "
         "'tz': config.REFERENCE_TZ, 'movies': os.path.abspath(config.MOVIES_PATH), "
         "'quality': getattr(config, 'LOCAL_QUALITY', 'source'), 'home': os.path.expanduser('~'), "
@@ -306,6 +317,11 @@ def checklist(here: dict, there: dict, a, host: str) -> int:
                    f"--movies {recv['movies']} (--server does)")
         code = code or 5
     notes = []
+    if a.preset == "everything" and recv.get("setup", True):
+        if recv.get("web_service") != "active":
+            notes.append(f"{names[0]}: no web player service yet – --server sets it up (for a web server)")
+        if recv.get("gst") is False:
+            notes.append(f"{names[0]}: the local player can't load GStreamer – bootstrap.sh (for a kiosk)")
     if a.preset == "local" and not a.no_media and recv.get("setup", True) and recv.get("autostart") is False:
         notes.append(f"{names[0]}: the local player isn't started by itself – setup_autostart.sh "
                      "(--autostart does)")
@@ -526,14 +542,42 @@ def same_reference(here: dict, there: dict, host: str) -> None:
                    "REFERENCE_START_TIME / REFERENCE_TZ the same in both config.py first.")
 
 
-def basis_script(movies: str, originals_to: str | None) -> tuple[str, str]:
+def bases_script(movies: str, originals_to: str | None, earlier: list[str]) -> tuple[list[str], str]:
+    """basis_script for every folder originals went to (this run's first,
+    then earlier clones'): (the basis folders, one script making them all)."""
+    dirs = [originals_to or os.path.join(movies, "library")]
+    dirs += [d for d in earlier if d not in dirs]
+    out, scripts = [], []
+    for i, d in enumerate(dirs[:MAX_BASES]):
+        b, make = basis_script(movies, d, sub="basis" if i == 0 else f"basis{i}")
+        out.append(b)
+        scripts.append(make)
+    return out, " ; ".join(f"( {m} )" for m in scripts)
+
+
+def load_state(text: str | None) -> dict:
+    try:
+        st = json.loads(text or "{}")
+        return st if isinstance(st, dict) else {}
+    except ValueError:
+        return {}
+
+
+def state_after(st: dict, originals_to: str, exists=os.path.isdir) -> str:
+    """The receiving machine's record with this clone's originals folder
+    first – folders an original really went to (*exists*)."""
+    dirs = [originals_to] + [d for d in st.get("originals", []) if d != originals_to]
+    return json.dumps({"originals": [d for d in dirs if exists(d)][:MAX_BASES]}, indent=1)
+
+
+def basis_script(movies: str, originals_to: str | None, sub: str = "basis") -> tuple[str, str]:
     """(the basis folder, a shell script making it) on the receiving
     machine: the staging folder's layout, pointing at where an import puts
     each file – copies/ → movies/.web, originals/ → the library, static/ →
     movies.  rsync --compare-dest skips what is there already, so a clone
     again sends only what changed (the staging folder is emptied by the
     import, or removed)."""
-    b = os.path.join(movies, STAGE, "basis")
+    b = os.path.join(movies, STAGE, sub)
     q = shlex.quote
     lib = originals_to or os.path.join(movies, "library")
     return b, (f"rm -rf {q(b)} && mkdir -p {q(b)} && cd {q(b)} && "
@@ -543,15 +587,15 @@ def basis_script(movies: str, originals_to: str | None) -> tuple[str, str]:
 
 
 def rsync(src: str, dst: str, ssh: str, dry: bool, only: list[str] | None = None,
-          basis: str | None = None) -> str:
+          basis: list[str] | str | None = None) -> str:
     """rsync -a --partial *src*/ to *dst*/; *only*: these files alone;
     *basis*: files the same there (size and time) are not sent.
     Returns its summary (dry: what would come over)."""
     # --delete: the staging folder mirrors this export (not an older run's files)
     # --copy-links: a staged symlink (a file on another disk) is sent as the file
     cmd = ["rsync", "-a", "--copy-links", "--partial", "--delete", "-e", ssh]
-    if basis:
-        cmd.append("--compare-dest=" + basis)
+    for b in ([basis] if isinstance(basis, str) else basis or []):
+        cmd.append("--compare-dest=" + b)
     if only:
         cmd += ["--include=" + n for n in only] + ["--exclude=*"]
     cmd += ["--dry-run", "--stats"] if dry else ["--info=progress2", "--stats"]
@@ -583,8 +627,14 @@ def pull(a, remote: Remote, here: dict, there: dict) -> int:
     print("\n".join("  " + ln for ln in r.stdout.strip().splitlines()))
     os.makedirs(l_stage, exist_ok=True)
     src = f"{a.host}:{r_stage}"
-    basis, make = basis_script(movies, a.originals_to)
+    st_fp = os.path.join(movies, STATE)
+    st = load_state(open(st_fp, encoding="utf-8").read() if os.path.isfile(st_fp) else None)
+    if not a.originals_to and st.get("originals"):
+        a.originals_to = st["originals"][0]
+        print(f"  originals to {a.originals_to} (where the last clone put them)")
+    basis, make = bases_script(movies, a.originals_to, st.get("originals", []))
     subprocess.run(["bash", "-c", make], check=False)
+    a.library = a.library + [d for d in st.get("originals", []) if d != a.originals_to and d not in a.library]
     stats = rsync(src, l_stage, a.ssh, True, basis=basis)
     if not a.apply:
         print("would come over:\n" + "\n".join("  " + ln for ln in stats.splitlines()))
@@ -611,6 +661,9 @@ def pull(a, remote: Remote, here: dict, there: dict) -> int:
     if not a.apply:
         print("\n(a look – nothing changed here; --apply to clone)")
         return 0
+    if videos != "none":
+        with open(st_fp, "w", encoding="utf-8") as f:
+            f.write(state_after(st, a.originals_to or os.path.join(movies, "library")))
     bad = [c for c in plan["channels"] if not c.get("same")]
     ready(a, bad, here, "here")
     return 1 if bad else 0
@@ -638,8 +691,15 @@ def push(a, remote: Remote, here: dict, there: dict) -> int:
         print(f"  ⚠ missing here (no original, no copy): {k}")
     remote.sh("mkdir -p " + shlex.quote(r_stage))
     dst = f"{a.host}:{r_stage}"
-    basis, make = basis_script(r_movies, a.originals_to)
+    st_fp = os.path.join(r_movies, STATE)
+    st = load_state(remote.raw("cat " + shlex.quote(st_fp) + " 2>/dev/null").stdout)
+    if not a.originals_to and st.get("originals"):
+        a.originals_to = st["originals"][0]
+        print(f"  originals to {a.originals_to} on {a.host} (where the last clone put them)")
+    basis, make = bases_script(r_movies, a.originals_to, st.get("originals", []))
     remote.sh(make)
+    # originals an earlier clone put elsewhere: not sent again, found there by the import
+    a.library = a.library + [d for d in st.get("originals", []) if d != a.originals_to and d not in a.library]
     stats = rsync(l_stage, dst, a.ssh, True, basis=basis)
     if not a.apply:
         print("would go over:\n" + "\n".join("  " + ln for ln in stats.splitlines()))
@@ -665,6 +725,10 @@ def push(a, remote: Remote, here: dict, there: dict) -> int:
     if a.clean:
         shutil.rmtree(os.path.join(movies, STAGE), ignore_errors=True)
         remote.sh("rm -rf " + shlex.quote(os.path.join(r_movies, STAGE)))
+    if a.apply and videos != "none" and r.returncode in (0, 1):
+        isdir = lambda d: remote.raw("test -d " + shlex.quote(d)).returncode == 0   # noqa: E731
+        remote.sh("printf %s " + shlex.quote(state_after(st, a.originals_to or os.path.join(r_movies, "library"), isdir))
+                  + " > " + shlex.quote(st_fp))
     if r.returncode in (0, 1):
         ready(a, ["?"] * r.returncode, there, f"on {a.host}")
     return r.returncode if r.returncode in (0, 1) else 2
@@ -712,7 +776,7 @@ def main() -> int:
         ap.error("--quality: all, or a height (1080, 720, 480, 360, 180)")
     if a.quality != "all" and a.preset != "local":
         ap.error("--quality goes with --preset local")
-    if a.originals and (a.no_media or a.preset == "full" or (a.preset == "local" and a.quality == "all")):
+    if a.originals and (a.no_media or a.preset in ("full", "everything") or (a.preset == "local" and a.quality == "all")):
         ap.error("--originals: those bring every original already (or no videos: --no-media)")
     if not shutil.which("rsync"):
         print("⚠ rsync not found (apt install rsync)", file=sys.stderr)

@@ -296,6 +296,30 @@ def main() -> int:
         check("… a copy changed here: just that one comes again (and the settings)",
               code3 == 0 and sent(out3) and 1 <= sent(out3)[-1] <= 3, f"{sent(out3)} {out3[-400:]}")
 
+        print("everything: all of it, building on what is there already")
+        for way in ("pull", "push"):
+            ev = os.path.join(t, "ev-" + way)
+            orig_a, orig_b = os.path.join(t, f"ev-{way}-origA"), os.path.join(t, f"ev-{way}-origB")
+            c1, o1 = run(way, ev, "web", "--apply", "--clean")
+            c2, o2 = run(way, ev, "everything", "--apply", "--clean", "--originals-to", orig_a)
+            n_orig = sum(len(fs) for _, _, fs in os.walk(orig_a))
+            have_static = os.path.isfile(os.path.join(ev, "static_video.mp4"))
+            check(f"{way}: everything after a web clone – the originals, the static video, every copy",
+                  c1 == 0 and c2 == 0 and n_orig >= 3 and have_static and ids(ev) == want
+                  and "ready: plays in step" in o2, f"{n_orig} originals, static {have_static}; {o2[-400:]}")
+            st = json.load(open(os.path.join(ev, ".pytv-clone.json")))
+            check(f"… {way}: where the originals went, remembered there (the newest first, each a real folder)",
+                  (st.get("originals") or [None])[0] == orig_a and all(os.path.isdir(d) for d in st["originals"]), str(st))
+            c3, o3 = run(way, ev, "everything", "--apply", "--clean")
+            check(f"… {way}: again, no folder given: the same one, nothing more sent",
+                  c3 == 0 and "where the last clone put them" in o3 and sent(o3) and sent(o3)[-1] <= 2
+                  and ids(ev) == want, f"{sent(o3)} {o3[-400:]}")
+            c4, o4 = run(way, ev, "everything", "--apply", "--clean", "--originals-to", orig_b)
+            n_b = sum(len(fs) for _, _, fs in os.walk(orig_b)) if os.path.isdir(orig_b) else 0
+            check(f"… {way}: another originals folder: those in the first aren't sent again (found there)",
+                  c4 == 0 and sent(o4) and sent(o4)[-1] <= 2 and n_b == 0 and ids(ev) == want
+                  and "ready: plays in step" in o4, f"{sent(o4)}, {n_b} in the new folder; {o4[-500:]}")
+
         print("--no-media")
         nm = os.path.join(t, "nm")
         code, out = run("pull", nm, "local", "--apply", "--no-media", "--library", lib)
@@ -364,7 +388,7 @@ def main() -> int:
               and os.path.isfile(os.path.join(home, ".config", "autostart", "pytv.desktop")) and os.path.isfile(lt)
               and "export PYTV_LOCAL_QUALITY=480" in open(lt).read() and f"# repo: {ROOT}" in open(lt).read(),
               out[-400:])
-        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n4\n\n\nno\n")
+        code, out, calls = wizard(os.path.join(t, "wz3"), "pull\n3\nnot a host\nuser@box\n2\nx\n2222\n5\n\n\nno\n")
         check("other… : typed (asked again when wrong); another port goes to ssh",
               out.count("⚠") >= 2 and any("-p 2222 " in c for c in calls) and "not cloned" in out, out[-400:])
         # at a terminal: ↑/↓ (j/k, a number) and Enter, nothing typed
