@@ -2505,6 +2505,7 @@ function slowLine(why, hard, gap = 15, from = null) {
   if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < gap) return;
   S.q = list[i + 1];
   S.upNow = null;                       // no bigger copy cued mid-clip
+  if (i + 1 > atMost(S.sched.qualities, START_H)) stSet('pytv.qslow', String(Date.now()));   // the next visit starts on SLOW_H
   S.qDownAt = wallNow();
   S.qDownHold = 10;                     // the tests go on; the size that froze waits (capInfo)
   S.stalls = [];
@@ -2548,8 +2549,8 @@ function frame() {
 // ── picture quality: lighter copies (utilities/web_copies.py) ───────────
 // Chosen automatically – viewers have no say.  ?q=source|1080|720|480|360|180 in
 // the link fixes it (for testing, or a kiosk); otherwise "auto": every
-// viewer starts on 360p (quick to start; the lightest on "save data" or
-// 2G/3G) and steps up once the line has proven it – two speed tests in a
+// viewer starts on 480p (so the step up shows less; 360p on a line known
+// to be slow, the lightest on "save data" or 2G/3G) and steps up once the line has proven it – two speed tests in a
 // row, 5 and 13 s after tuning in, each with twice the bigger size's
 // rate (its costliest clip's average: file size ÷ length – CRF copies,
 // a few seconds buffered take their busy moments), and no stall meanwhile – up to what the screen can
@@ -2581,7 +2582,14 @@ function capSet(q) {
   stSet('pytv.qgood', '');              // the size remembered: no longer proved
   return len;
 }
-const START_H = 360;                   // the picture's height at the start (auto)
+const START_H = 480;                   // the picture's height at the start (auto), any device
+const SLOW_H = 360, SLOW_MBPS = 3;     // … on a line known to be slow: Chrome's own estimate, or
+const SLOW_FOR = 24 * 3600;            // s: START_H was too much for this browser's line lately (pytv.qslow)
+// the biggest copy no taller than h, else the smallest there is (an index)
+function atMost(list, h) {
+  const j = list.findIndex((q) => q.height && q.height <= h);
+  return j < 0 ? list.length - 1 : j;
+}
 // the time counted is the data's own: from each answer's start on,
 // so a long way to the server (a slow first byte) isn't taken for a slow line
 async function measureSpeed() {        // up to 4 MB in at most 2.5 s
@@ -2622,8 +2630,9 @@ const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) ||
 // the best version this screen can use (an index in the list, best first):
 // a phone or tablet the smallest version at least as tall as the picture
 // is shown – held sideways, 16:9, in the screen's own points (not its
-// device pixels: on a phone those would ask for 1080p) – so a phone goes
-// no higher than 480p and a tablet 720p; a computer what its screen
+// device pixels: on a phone those would ask for 1080p) – and never less
+// than the start (START_H), so a phone goes to 480p, however small, and a
+// tablet to 720p; a computer what its screen
 // shows sharp.  No better than a copy that already proved too much this
 // visit (slowLine).  The list is already capped by the site's best picture.
 function topIndex(list) {
@@ -2633,6 +2642,7 @@ function topIndex(list) {
     const shown = Math.min(short, long * 9 / 16);
     top = 0;
     list.forEach((q, j) => { if ((q.height || Infinity) >= shown) top = j; });
+    top = Math.min(top, atMost(list, START_H));
   } else {
     const screenPx = Math.min(screen.width, screen.height) * (devicePixelRatio || 1);
     top = list.findIndex((q) => !q.height || q.height <= screenPx * 1.1);
@@ -2651,17 +2661,18 @@ function autoQuality() {
   const i = list.findIndex((q) => q.name === S.q);
   return i >= topIndex(list) ? S.q : startQuality(list);
 }
-// the start: the smallest copy at least 360 high (360p, or the lightest
-// there is), no better than the screen or a size that just proved too
-// much; the lightest on "save data" or a 2G/3G network
+// the start: 480p on any device (the biggest copy no taller), no better
+// than the screen or a size that just proved too much; 360p on a line
+// known to be slow; the lightest on "save data" or a 2G/3G network
 function startQuality(list) {
   const c = navigator.connection;
   // (and where the browser knows the line is under 1 Mbit/s: Chrome)
   if (c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || '') || (c.downlink && c.downlink < 1))) {
     return list[list.length - 1].name;
   }
-  let j = list.length - 1;
-  list.forEach((q, k) => { if ((q.height || Infinity) >= START_H) j = k; });
+  const slow = (c && c.downlink && c.downlink < SLOW_MBPS) ||
+    Date.now() - Number(stGet('pytv.qslow') || 0) < SLOW_FOR * 1000;
+  let j = atMost(list, slow ? SLOW_H : START_H);
   // the size this browser's line proved lately: from there at once
   const [gq, gat] = (stGet('pytv.qgood') || '').split('@');
   const g = list.findIndex((q) => q.name === gq);
@@ -2727,6 +2738,7 @@ async function climbOnce() {
   S.upNow = S.q; S.upTries = 0;         // and in the clip playing now (upgrade)
   S.qUpAt = wallNow();                  // a stall soon after: back down (stalled)
   stSet('pytv.qgood', `${S.q}@${Date.now()}`);   // the next visit starts there
+  if (j <= atMost(list, START_H)) stSet('pytv.qslow', '');   // not a slow line (any more)
   LOG(`line proven → ${S.q}`);
 }
 // the size wanted (auto: what the line carries) – with pieces, the picture

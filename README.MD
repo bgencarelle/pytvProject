@@ -766,17 +766,20 @@ starts no video without room for its copies plus that, and stops encoding
 gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
-The browser player starts a viewer on 360p (the smallest copy at
-least 360 high; the lightest if there is none, or when the browser
-reports a line under 1 Mbit/s): quick to start, and still a picture worth
-watching – or, when this browser's line proved a bigger size in the last
-30 minutes, on that size at once.  It steps up once the line has proven it can
+The browser player starts a viewer on 480p, on any device (the biggest
+copy no taller; the smallest if there is none), so the step up to 720p
+shows less.  It starts on 360p when the line is known to be slow: Chrome
+reports under 3 Mbit/s, or 480p was too much for this browser in the last
+24 hours (forgotten as soon as the line proves 480p again) – and on the
+lightest copy on data saver, 2G/3G or a reported line under 1 Mbit/s.
+When this browser's line proved a bigger size in the last 30 minutes, it
+starts on that size at once.  It steps up once the line has proven it can
 carry more - two speed tests in a row (2 s after tuning in, then every
 4 s, each once 4 s of picture is in hand; on a line that fails them, less
 and less often, down to every 2 minutes), each with twice the next size's
 rate (its costliest clip's average, file size ÷ length), and no stall
 for 30 s - and then as high as the slower of the two tests carries,
-several sizes at once on a fast line (360p straight to 1080p, say).  One
+several sizes at once on a fast line (480p straight to 1080p, say).  One
 test is enough when it carries four times the rate (a fast line: half
 its speed then counts).  On a good line the bigger size is on screen
 about 9 s after tuning in.  A test times the data
@@ -788,7 +791,7 @@ load).  It climbs no higher than the screen can use: your originals for a
 big screen on a fast line, 1080p for most, and on phones and tablets the smallest
 version at least as tall as the picture is shown on them held sideways
 (counted in the screen's points, not its device pixels): 480p on a phone,
-720p on a tablet.  Viewers have no say;
+however small, 720p on a tablet.  Viewers have no say;
 `?q=source|1080|720|480|360|180` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
 
 On a slow line (a phone) it keeps the screen alive and catches up:
