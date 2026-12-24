@@ -774,15 +774,16 @@ reports under 3 Mbit/s, or 480p was too much for this browser in the last
 lightest copy on data saver, 2G/3G or a reported line under 1 Mbit/s.
 When this browser's line proved a bigger size in the last 30 minutes, it
 starts on that size at once.  It steps up once the line has proven it can
-carry more - two speed tests in a row (2 s after tuning in, then every
-4 s, each once 4 s of picture is in hand; on a line that fails them, less
+carry more - two speed tests in a row (2 s after tuning in, the second right
+after the first passes, else 4 s on, each once 4 s of picture is in hand and
+as three downloads at once, as the picture's own load shares the line; on a line that fails them, less
 and less often, down to every 2 minutes), each with twice the next size's
 rate (its costliest clip's average, file size ÷ length), and no stall
 for 30 s - and then as high as the slower of the two tests carries,
 several sizes at once on a fast line (480p straight to 1080p, say).  One
 test is enough when it carries four times the rate (a fast line: half
 its speed then counts).  On a good line the bigger size is on screen
-about 9 s after tuning in.  A test times the data
+about 6-7 s after the picture appears.  A test times the data
 itself, from each answer's start on, so a server far away (a slow first byte)
 isn't taken for a slow line.  A step up takes hold in the clip that is
 playing: the bigger copy is loaded alongside, a few seconds ahead, and

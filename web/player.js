@@ -975,6 +975,9 @@ function takeOver(why) {
   S.upNow = null;
   LOG(`picture → ${S.q} mid-clip (${why})`);
 }
+// s ahead the bigger copy is cued: this browser's usual load, a bit more
+// for its size; UP_SETTLE: how long it then plays hidden before it is looked at
+const upAhead = () => Math.max(1.5, cueAhead() * 1.3), UP_SETTLE = 0.5;
 function upgrade(chan, idx, offUs, left) {
   // piece by piece: the feed changes size by itself (or at the next clip)
   if (active._feed) { S.upNow = null; return; }
@@ -985,12 +988,12 @@ function upgrade(chan, idx, offUs, left) {
   }
   const key = keyOf(S.ch, idx);
   if (standby.dataset.key === key && standby._state === 'playing') {
-    // its start settled first (a second, hidden and muted), then it takes
+    // its start settled first (UP_SETTLE, hidden and muted), then it takes
     // over only on schedule – off by more: cued again, still hidden
-    if (standby.readyState < 2 || wallNow() - standby._startWall < 1) return;
+    if (standby.readyState < 2 || wallNow() - standby._startWall < UP_SETTLE) return;
     const err = standby.currentTime - offUs / 1e6 - S.audioBias;
     if (Math.abs(err) > START_FIX) {
-      // a second into it, at rate 1: the error is its start-up delay – the
+      // that far into it, at rate 1: the error is its start-up delay – the
       // next try allows for it (else it misses again by as much: an
       // iPhone's probe, its first real start, ~0.1–0.25 s late twice over)
       const lead = standby._lead ?? S.playLead;
@@ -1002,11 +1005,11 @@ function upgrade(chan, idx, offUs, left) {
     takeOver(`${((standby.currentTime - active.currentTime) * 1000).toFixed(0)} ms`);
     return;
   }
-  const ahead = Math.max(3, cueAhead() * 2);
-  if (standby._state !== 'idle' || left < ahead + 4 || wallNow() - active._startWall < 3) return;
+  const ahead = upAhead();
+  if (standby._state !== 'idle' || left < ahead + 4 || wallNow() - active._startWall < 2) return;
   if (++S.upTries > 2) { S.upNow = null; return; }       // it won't load: the next clip, then
   arm(standby, S.ch, idx, offUs / 1e6 + ahead, 0, true);
-  S.upAt = wallNow() + ahead + 1;      // it plays then, hidden; takes over a second on (the i panel)
+  S.upAt = wallNow() + ahead + UP_SETTLE;   // it plays then, hidden, and takes over (the i panel)
 }
 
 /** Steady: how far behind the clip may run, when a card follows it – the
@@ -1627,7 +1630,7 @@ function scaleText(t, chan, idx, offUs) {
     if (up && S.upNow === S.q) {
       if (standby._probe && standby._state !== 'idle')
         return `${to} in ~${secs(Math.max(1, (S.upAt || t) - t))} (${standby._state === 'playing' ? 'playing it hidden' : 'cueing it hidden'})`;
-      if (left > Math.max(3, cueAhead() * 2) + 8) return `${to} in ~${secs(Math.max(3, cueAhead() * 2) + 1)}`;
+      if (left > upAhead() + 8) return `${to} in ~${secs(upAhead() + UP_SETTLE)}`;
     }
     return `${to} at the next clip, in ${secs(left)}`;
   }
@@ -2551,7 +2554,7 @@ function frame() {
 // the link fixes it (for testing, or a kiosk); otherwise "auto": every
 // viewer starts on 480p (so the step up shows less; 360p on a line known
 // to be slow, the lightest on "save data" or 2G/3G) and steps up once the line has proven it – two speed tests in a
-// row, 5 and 13 s after tuning in, each with twice the bigger size's
+// row, the second right after the first passed, each with twice the bigger size's
 // rate (its costliest clip's average: file size ÷ length – CRF copies,
 // a few seconds buffered take their busy moments), and no stall meanwhile – up to what the screen can
 // show.  When it struggles (two stalls in 30 s, one soon after a step up,
@@ -2592,7 +2595,7 @@ function atMost(list, h) {
 }
 // the time counted is the data's own: from each answer's start on,
 // so a long way to the server (a slow first byte) isn't taken for a slow line
-async function measureSpeed() {        // up to 4 MB in at most 2.5 s
+async function measureSpeed() {        // up to 3 MB in at most 2.5 s
   // piece by piece: the fetches are the test (lately: within 30 s)
   if (FEED && S.feedAt && wallNow() - S.feedAt < 30) return S.feedMbps;
   // not while the picture has little in hand (a phone's first seconds):
@@ -2602,26 +2605,29 @@ async function measureSpeed() {        // up to 4 MB in at most 2.5 s
   for (let i = 0; i < b.length; i++) if (b.start(i) <= ct + 0.1 && b.end(i) > ct) inHand = b.end(i) - ct;
   if (inHand < Math.min(SPEED_IN_HAND, (v.duration || Infinity) - ct - 0.5)) return null;
   const t0 = performance.now();
-  let bytes = 0, busy = 0;
+  let bytes = 0, t1 = 0;                // the clock runs from the first answer's start
   const loading = () => S.phase !== 'normal' || active._state === 'cueing' || standby._state === 'cueing';
-  try {
-    // a phone or tablet: 2 MB at most (its data plan), a computer 4
-    for (let n = 0; n < (MOBILE ? 2 : 4) && performance.now() - t0 < 2500; n++) {
-      if (loading()) return null;        // a channel change needs the line
-      const r = await fetch('/api/speed', { cache: 'no-store' });
-      const t1 = performance.now();      // the answer has begun: the clock runs from here
-      const rd = r.body.getReader();
-      for (;;) {
-        const { done, value } = await rd.read();
-        if (done) break;
-        bytes += value.length;
-        if (performance.now() - t0 > 2500) { rd.cancel(); break; }   // slow line: enough to know
-        if (loading()) { rd.cancel(); return null; }
-      }
-      busy += performance.now() - t1;
+  let off = false;
+  const one = async () => {
+    const r = await fetch('/api/speed', { cache: 'no-store' });
+    t1 = t1 || performance.now();
+    const rd = r.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) return;
+      bytes += value.length;
+      if (loading()) off = true;
+      if (off || performance.now() - t0 > 2500) { rd.cancel(); return; }
     }
+  };
+  // three at once (a phone: two, 2 MB): beside the picture's own load one
+  // alone gets half the line, and reads half its speed
+  try {
+    if (loading()) return null;
+    await Promise.all(Array.from({ length: MOBILE ? 2 : 3 }, one));
   } catch (_) { return 0; }
-  return bytes * 8 / 1e6 / Math.max(0.05, busy / 1000);
+  if (off) return null;                  // a channel change needs the line
+  return bytes * 8 / 1e6 / Math.max(0.05, (performance.now() - t1) / 1000);
 }
 // a phone or tablet: no bigger than the smallest copy that fills its screen
 const MOBILE = (navigator.userAgentData && navigator.userAgentData.mobile) ||
@@ -2686,8 +2692,10 @@ function startQuality(list) {
 let upPassed = 0, upPrev = 0, upFails = 0;   // tests in a row that were, the one before, fails in a row
 let upWait = UP_EVERY;                 // s to the next test: doubles while the line fails
 async function climb() {
+  // sooner when it couldn't test yet, or after one pass (not with pieces:
+  // their speed is the last fetch's, the same one twice proves nothing)
   let next = upWait;
-  try { if (await climbOnce() === 'retry') next = 2; } finally { setTimeout(climb, next * 1000); S.testAt = wallNow() + next; }
+  try { if (await climbOnce() === 'retry' || (upPassed === 1 && !active._feed)) next = 0.5; } finally { setTimeout(climb, next * 1000); S.testAt = wallNow() + next; }
 }
 async function climbOnce() {
   const list = S.sched.qualities || [];
