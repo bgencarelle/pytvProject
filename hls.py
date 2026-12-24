@@ -92,8 +92,18 @@ def _pieces(b: bytes) -> tuple[int, list[tuple[int, int, float]]]:
     raise NotPieces("no piece table")
 
 
-def playlist(fp: str, uri: str) -> bytes:
-    """The HLS playlist of copy *fp*, its pieces fetched from *uri*."""
+def playlist(fp: str, uri: str, start: float = 0.0) -> bytes:
+    """The HLS playlist of copy *fp*, its pieces fetched from *uri*; with
+    *start* (s) a player begins there (EXT-X-START), nothing before it
+    fetched and no seek needed."""
+    body = _playlist(fp, uri)
+    if not start > 0:
+        return body
+    head, rest = body.split(b"\n", 1)
+    return head + f"\n#EXT-X-START:TIME-OFFSET={start:.3f},PRECISE=YES\n".encode() + rest
+
+
+def _playlist(fp: str, uri: str) -> bytes:
     st = os.stat(fp)
     key = (fp, st.st_size, st.st_mtime_ns, uri)
     with _LOCK:

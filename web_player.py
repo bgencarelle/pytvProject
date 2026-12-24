@@ -40,6 +40,8 @@ web_remote.py on the same port.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import datetime
 import email.utils
 import gzip
 import hashlib
@@ -707,14 +709,18 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             sent = alt or playable(fp, ch_mgr.root_dir)
             if hls_list:                          # its pieces: fetched from /media, the same q
                 raw = urllib.parse.urlparse(h.path).path
-                uri = "/media/" + raw.split("/", 2)[2] + (f"?q={urllib.parse.quote(q)}" if q else "")
-                return _playlist(h, sent, uri, head)
+                d = _debug_id(h)
+                args = ([f"q={urllib.parse.quote(q)}"] if q else []) + ([f"d={d}"] if d else [])
+                uri = "/media/" + raw.split("/", 2)[2] + ("?" + "&".join(args) if args else "")
+                with _request_log(h, "playlist"):
+                    return _playlist(h, sent, uri, head, _start_at(h.path))
             extra = ({"X-PyTV-Version": _version(ch_mgr.root_dir, fp, q, sent)}
                      if is_tester(h) else None)
             # no-cache: kept, but asked about each time (a 304, no data, when
             # it is the same) – one address can mean another file: a new
             # best picture, a copy made again
-            return _file(h, sent, head, cache=False, extra=extra)
+            with _request_log(h, "video"):
+                return _file(h, sent, head, cache=False, extra=extra)
         h.send_error(404, "Not found")
         return True
     return False
@@ -778,10 +784,39 @@ def _client_log(h) -> None:
     q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
     sess = "".join(c for c in q.get("s", ["?"])[0] if c.isalnum())[:12] or "?"
     lines = q.get("l", [""])[0].splitlines()[:200]
-    if not lines:
+    if lines:
+        _log_lines(sess, "T" if is_tester(h) else "-", lines)
+
+
+def _debug_id(h) -> str:
+    """?d= on a video's address: the ?debug player asking (its log's id)."""
+    d = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("d", [""])[0]
+    return "".join(c for c in d if c.isascii() and c.isalnum())[:12]
+
+
+@contextlib.contextmanager
+def _request_log(h, what: str):
+    """A ?debug player's video request in its log: when it came in and when
+    it was answered – none there: it never reached this server."""
+    sess = _debug_id(h)
+    if not sess:
+        yield
         return
+    now = lambda: datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]   # noqa: E731
+    name = urllib.parse.unquote(urllib.parse.urlparse(h.path).path).rsplit("/", 1)[-1][:60]
+    name = "".join(c if c.isprintable() else "?" for c in name)          # (one line stays one)
+    t0, rng = time.monotonic(), h.headers.get("Range", "whole")[:40]
+    _log_lines(sess, "S", [f"{now()} asked: {what} {name} {rng}"])
+    h.cut_off = False
+    try:
+        yield
+    finally:
+        end = "cut off" if h.cut_off else "sent"
+        _log_lines(sess, "S", [f"{now()} {end}: {what} {rng} in {(time.monotonic() - t0) * 1000:.0f} ms"])
+
+
+def _log_lines(sess: str, tester: str, lines: list[str]) -> None:
     stamp = time.strftime("%H:%M:%S")
-    tester = "T" if is_tester(h) else "-"
     out = "".join(f"{stamp} {sess} {tester} {ln[:2000]}\n" for ln in lines if ln.strip())
     with _CLIENT_LOCK:
         try:
@@ -793,10 +828,20 @@ def _client_log(h) -> None:
             f.write(out)
 
 
-def _playlist(h, fp: str, uri: str, head: bool) -> bool:
-    """Copy *fp* as an HLS playlist (hls.py); 404 when it isn't in pieces."""
+def _start_at(url: str) -> float:
+    """?t= of a playlist's address: where to begin, in s (0: the start)."""
     try:
-        body = hls.playlist(fp, uri)
+        t = float(urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("t", ["0"])[0])
+    except ValueError:
+        return 0.0
+    return t if 0 < t < 1e6 else 0.0             # (nan and inf fail both)
+
+
+def _playlist(h, fp: str, uri: str, head: bool, start: float = 0.0) -> bool:
+    """Copy *fp* as an HLS playlist (hls.py), begun at *start* s; 404 when
+    it isn't in pieces."""
+    try:
+        body = hls.playlist(fp, uri, start)
     except (OSError, hls.NotPieces) as e:
         h.send_error(404, f"No playlist: {e}")
         return True
@@ -930,6 +975,7 @@ def _file(h, fp: str, head: bool, cache: bool = False, extra: dict | None = None
             # where it can't, e.g. TLS): no Python reads, no GIL per chunk
             h.connection.sendfile(f, offset=start, count=end - start + 1)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            h.cut_off = True                      # (_request_log)
             h.close_connection = True              # browser cancelled/seeked, or gone
     return True
 

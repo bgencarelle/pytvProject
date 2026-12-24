@@ -213,7 +213,7 @@ let active = vids[0];
 let standby = vids[1];
 const keyOf = (ch, idx) => `${ch}:${idx}`;
 
-function load(v, ch, idx) {
+function load(v, ch, idx, pos = 0) {
   const base = chanOf(ch).files[idx];
   v.dataset.key = keyOf(ch, idx);
   // piece by piece (?mse=1, web/feed.js): the size can change mid-clip
@@ -236,7 +236,10 @@ function load(v, ch, idx) {
     dropFeed(v);
     v.dataset.url = url;
     if (v.srcObject) v.srcObject = null;   // a feed's (iOS): else it would still play
-    v.src = url;
+    const hls = url.startsWith('/hls/');
+    v._startAt = hls && S.hlsStart && pos > 1 ? +pos.toFixed(3) : null;   // (arm: begin)
+    v.src = url + (v._startAt !== null ? `&t=${v._startAt}` : '') +
+      (S.debug ? `${url.includes('?') ? '&' : '?'}d=${LOG_ID}` : '');     // the server logs its requests (?debug)
     v._warm = false;          // new file = new media pipeline = cold start
   }
 }
@@ -264,6 +267,13 @@ if (APPLE && stGet('pytv.playLead') === null) S.playLead = 0.2;
 // the start – not found out by a PRESEEK_S wait each first visit
 if (APPLE && HLS) S.noPreSeek = true;
 S.noHls = new Set();                   // clips whose playlist failed: whole
+// …and its first seek into a clip often never ends (iPhone logs: 20 of 110;
+// 5–10 s until a reload gets there).  So the playlist says where to begin
+// (&t=, EXT-X-START): the element plays from there, no seek at all.  A
+// browser that begins at 0 anyway (Chrome), or twice doesn't get going:
+// off for the visit, sought as before.  ?start=0 off
+S.hlsStart = HLS && new URLSearchParams(location.search).get('start') !== '0';
+S.startFails = 0;
 function clipUrl(base) {
   const q = S.q && S.q !== 'source' ? S.q : '';
   if (HLS && /^\d+$/.test(q) && base.startsWith('/media/') && !S.noHls.has(base)) {
@@ -381,8 +391,9 @@ function sendLog() {
 if (new URLSearchParams(location.search).has('debug')) {
   setInterval(sendLog, 3000);
   addEventListener('pagehide', sendLog);
+  document.addEventListener('visibilitychange', () => shipLog(`page ${document.visibilityState}`));
   shipLog(`start ${navigator.userAgent} screen ${screen.width}x${screen.height}@${devicePixelRatio} ` +
-          `cores ${navigator.hardwareConcurrency || '?'} memory ${navigator.deviceMemory || '?'} GB ${location.search}`);
+          `page ${document.visibilityState} cores ${navigator.hardwareConcurrency || '?'} memory ${navigator.deviceMemory || '?'} GB ${location.search}`);
 }
 // ?debug: how this browser plays the clips, and why (once, at start-up):
 // each clip's own way is logged as it loads ("source:"), with any fallback
@@ -475,7 +486,7 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   v._glideEnd = null;                  // a glide (steady's trim) ends with the cue
   v._idleAt = null;
   const prevUrl = v.dataset.url || '';
-  load(v, ch, idx);
+  load(v, ch, idx, pos);
   const armUrl = v.dataset.url || '';
   if (armUrl !== prevUrl) retry = 0;    // a new file/quality is a fresh load, not a seek
   // a load that fails or never answers: dropped and made afresh, not
@@ -483,7 +494,8 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   // cue too (armed, playing), not only while loading
   const stuck = (why, any = false) => {
     if (v._armId !== id || (!any && v._state !== 'cueing') || v._state === 'idle') return;
-    LOG(`${v.id} ${why} → load again`);
+    LOG(`${v.id} ${why} → load again (ready ${v.readyState} net ${v.networkState} ${v.paused ? 'paused' : 'playing'} ` +
+        `page ${document.visibilityState})`);
     stop(v);
     v.dataset.url = '';                  // the next load sets src again: a new request
   };
@@ -687,7 +699,63 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     }, seekWait * 1000);
     v.currentTime = pos;
   };
-  if (v.readyState === 0) v.addEventListener('loadedmetadata', cue, { once: true });
+  // the playlist begins at the place (S.hlsStart): played at once, muted
+  // and hidden (the warm-up; an iPhone loads for a play, not always for a
+  // paused element), paused there, fired when the schedule reaches it
+  const begin = () => {
+    const at = v._startAt;
+    v._startAt = null;
+    v._warm = true;
+    v.muted = true;
+    let over = false;
+    const mine = () => !over && v._armId === id;
+    const done = () => {
+      if (!mine()) return;
+      over = true;
+      clearTimeout(v._seekT);
+      v.pause();
+      v.muted = wantMuted(v);
+      setTimeout(() => {
+        if (v._armId !== id) return;
+        if (Math.abs(v.currentTime - at) < 3) {
+          S.startFails = 0;
+          pos = v.currentTime;           // fired from where it stands: no seek
+          LOG(`${v.id} began at ${pos.toFixed(2)} (asked ${at.toFixed(2)})`);
+          return fire();
+        }
+        S.hlsStart = false;
+        LOG(`${v.id} began at ${v.currentTime.toFixed(2)}, not ${at.toFixed(2)} → seeks from now on`);
+        cue();
+      }, 0);
+    };
+    const refused = () => {
+      if (!mine()) return;
+      over = true;
+      v._warm = false;
+      LOG(`${v.id} first play refused → tap to start`);
+      needTap();
+    };
+    const wait = Math.max(SILENT, S.loadLag * 3) * 1000, asked = performance.now();
+    const check = () => {
+      if (!mine()) return;
+      if (v.readyState >= 3 && !v.paused) return done();    // it plays: a play() that never settled
+      if (v.paused && v.readyState < 3) return refused();   // stopped without a word
+      const waited = performance.now() - asked;
+      // nothing at all: the silent wait above; a slow line, data coming: longer
+      if (v.readyState === 0 || (waited < 2 * wait && performance.now() - v._prog < 1000)) {
+        v._seekT = setTimeout(check, 500);
+        return;
+      }
+      if (++S.startFails >= 2) S.hlsStart = false;
+      stuck(`begin at ${at.toFixed(1)}: no answer in ${(waited / 1000).toFixed(1)} s`);
+    };
+    clearTimeout(v._seekT);
+    v._seekT = setTimeout(check, wait);
+    const p = v.play();
+    if (p) p.then(() => setTimeout(done, 120), (e) => { if (e && e.name === 'NotAllowedError') refused(); });
+  };
+  if (v._startAt != null) begin();
+  else if (v.readyState === 0) v.addEventListener('loadedmetadata', cue, { once: true });
   else cue();
 }
 

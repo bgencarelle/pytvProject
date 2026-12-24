@@ -807,6 +807,13 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   with no answer at all after 2.5 s (1.5 s for a visit's first; an iPhone
   leaves a request unanswered now and then, and a second answers at once)
   is asked again sooner, and so is a seek with no answer after 1.5 s.
+- **An iPhone begins at the place, without a seek**: its first seek into
+  a clip often never ends (20 of 110 in its logs), so the HLS playlist
+  says where to begin (`&t=`, `EXT-X-START`).  A browser that begins at
+  0 all the same seeks as before; `?start=0` turns it off.
+- **`?debug` logs the server's side too**: each video request of that
+  player, when it came in and when it was sent (`S` lines in
+  `client-debug.log`) – none there: it never reached the server.
 - **It steps down to a lighter copy by itself** (when the version is
   chosen automatically): when the picture on screen is still loading
   after 3 s (8 s for the first load of a visit, when the server or its
