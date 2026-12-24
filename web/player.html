@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PyTV</title>
 <link rel="stylesheet" href="/web/player.css">
+<script>
+// the schedule asked for at once, beside the scripts (player.js loadSchedule)
+try {
+  const c = (new URLSearchParams(location.search).get('ch') || '').trim(), s = localStorage.getItem('pytv.seenHidden');
+  if (/^\d*$/.test(c) && (!s || s === '[]')) {
+    window.EARLY = fetch('/api/schedule', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  }
+} catch (_) {}
+</script>
 </head>
 <body>
  <div id="screen">

@@ -2877,6 +2877,13 @@ function needTap() {
 }
 
 async function loadSchedule() {
+  // the page asked for it already, beside the scripts (player.html)
+  const early = window.EARLY;
+  window.EARLY = null;
+  if (early && S.schedUrl === '/api/schedule') {
+    const s = await Promise.race([early, new Promise((ok) => setTimeout(ok, 10000, null))]);
+    if (s) return s;
+  }
   for (let n = 0; ; n++) {
     try {
       const r = await fetchT(S.schedUrl, 10000, { cache: 'no-store' });
@@ -2907,9 +2914,9 @@ async function main() {
   // is used until one succeeds (again in 5 s, then every minute)
   [S.sched] = await Promise.all([
     loadSchedule(),
-    syncClock(1200).catch((e) => LOG(`clock: ${e}`)),
+    syncClock(0).catch((e) => LOG(`clock: ${e}`)),      // three tries: a visitor is waiting
   ]);
-  if (S.clockMeasured == null) setTimeout(() => syncClock().catch(() => {}), 5000);
+  setTimeout(() => syncClock().catch(() => {}), 5000);   // all ten, once it plays
   setInterval(() => syncClock().catch(() => {}), 60000);
   pickQuality(qs);
   logPath(qs);
