@@ -120,7 +120,7 @@ TOKEN_FILE = os.path.join(HERE, ".setup-token")      # --stay: the link stays th
 # out the picture versions (web_player.py is_tester; gone when this stops)
 RUN_FILE = os.path.join(HERE, ".setup-run")
 MAX_SOUND = 16 << 20
-# a channel another follows: "7" (numbered) or "~haru" (hidden)
+# a channel another follows: "7" (numbered) or "~hugo" (hidden)
 _FOLLOW_RE = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 MAX_CHANNEL = 999
 
@@ -373,7 +373,7 @@ def state(lib: Library) -> dict:
 # the remote key (web_player.py /action?…&to=<screen>&key=…): 12–64 safe characters
 _REMOTE_KEY = re.compile(r"^[A-Za-z0-9_-]{12,64}$")
 
-# a channel group's member: "7" (numbered) or "~haru" (hidden)
+# a channel group's member: "7" (numbered) or "~hugo" (hidden)
 _GROUP_KEY = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
 
 
@@ -873,7 +873,7 @@ FIND_MAX = 2000                     # results; a whole disk can hold many more
 def name_matcher(q: str):
     """Case-blind match of *q* anywhere in a file name; * is any text.  A
     number in *q* matches only that number: "Marker 2" finds "Marker 2.mov"
-    but not "Marker 20.mov", "01_haru" not "101_haru"."""
+    but not "Marker 20.mov", "01_hugo" not "101_hugo"."""
     q = q.strip()
     if not q:
         raise ValueError("type part of a name to find")

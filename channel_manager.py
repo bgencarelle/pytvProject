@@ -47,8 +47,8 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #                                             a title shown when someone
 #                                             tunes in (see TITLE_DEFAULT)
 #   {"name": "Questions"}     the channel's name ({name} in its badge)
-#   {"meta": {"names": {"haru": "Haru Tanaka"}, "markers": {"1": "…"},
-#             "videos": {"01_haru_H264_Marker 1.mov": "{person}\nown words"}}}
+#   {"meta": {"names": {"hugo": "Hugo Berger"}, "markers": {"1": "…"},
+#             "videos": {"01_hugo_H264_Marker 1.mov": "{person}\nown words"}}}
 #                             its metadata block: names and phrases (over
 #                             the site's), each video's own line under the
 #                             title (see normalize_meta)
@@ -158,10 +158,10 @@ def normalize_title(t) -> dict:
 
 
 # ── words from a video's file name: who it is and which marker ──────────
-# "01_haru_H264_Marker 1.mov": the name is "haru" (the first word that is not
+# "01_hugo_H264_Marker 1.mov": the name is "hugo" (the first word that is not
 # a number or a codec – or any word the names table knows), the marker 1
 # (from "Marker 1", or else the folder's "Marker 01").  movies/pytv.json
-# "file_text" turns them into words: {"names": {"haru": "Haru Tanaka"},
+# "file_text" turns them into words: {"names": {"hugo": "Hugo Berger"},
 # "markers": {"1": "What does home mean to you?"}}; a title's "under" line
 # puts them on screen.
 FILE_TEXT_HELP = ("{person} = the real name, {phrase} = the marker's phrase, "
@@ -172,7 +172,7 @@ _CODEC_RE = re.compile(r"^(?:[hx]\.?26[45]|hevc|avc|av1|vp[89]|prores\w*|dnx\w*|
 
 
 def file_words(fp: str, names: dict | None = None, real: str | None = None) -> dict:
-    """{"who": "haru", "marker": "1"} for a video (either may be "").
+    """{"who": "hugo", "marker": "1"} for a video (either may be "").
     *real*: its real path, when the caller has it already."""
     real = real or os.path.realpath(fp)
     stem = os.path.splitext(os.path.basename(real))[0]
@@ -324,7 +324,7 @@ def normalize_guide(g, default: dict = GUIDE_DEFAULT) -> dict:
 def listing_text(template: str, fp: str, table: dict, videos: dict | None = None) -> str:
     """A video's words in the guide: its own line (the channel's metadata),
     else its line from *template*, else its file name made readable
-    ("01_haru_H264_Marker 1" → "01 haru H264 Marker 1")."""
+    ("01_hugo_H264_Marker 1" → "01 hugo H264 Marker 1")."""
     if fp == PAUSE_SENTINEL:
         return ""
     text = under_text(template, fp, table, videos)

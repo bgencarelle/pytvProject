@@ -47,16 +47,16 @@ def main() -> int:
     d = os.path.join(mov, "chan_01")
     os.makedirs(os.path.join(lib, "more"))
     os.makedirs(d)
-    names = ["Marker 1 - 01_haru.mp4", "Marker 1 - 02_sam.mp4", "Marker 1 - 03_toni.mp4"]
+    names = ["Marker 1 - 01_hugo.mp4", "Marker 1 - 02_stan.mp4", "Marker 1 - 03_tycho.mp4"]
     for i, (n, sec) in enumerate(zip(names, (47, 61, 53))):
         fp = os.path.join(lib, n[11:].replace(".mp4", "_Marker 1.mp4"))
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s=320x240:r=25:d={sec}", "-f", "lavfi", "-i", f"sine=d={sec}",
                         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", fp], check=True)
         os.symlink(fp, os.path.join(d, n))
     os.symlink(os.path.join(lib, "more"), os.path.join(d, "Marker 2"))
-    shutil.copy(os.path.join(lib, "01_haru_Marker 1.mp4"), os.path.join(lib, "more", "x.mp4"))
+    shutil.copy(os.path.join(lib, "01_hugo_Marker 1.mp4"), os.path.join(lib, "more", "x.mp4"))
     with open(os.path.join(mov, "pytv.json"), "w") as f:
-        json.dump({"pause_cards": False, "file_text": {"names": {"sam": "Samuel"}, "markers": {"1": "What is home?"}}}, f)
+        json.dump({"pause_cards": False, "file_text": {"names": {"stan": "Stanley"}, "markers": {"1": "What is home?"}}}, f)
     # the second video is on now, for the next minute
     ref = config.REFERENCE_START_TIME
     m = build(mov)
@@ -65,9 +65,9 @@ def main() -> int:
     with open(os.path.join(d, "channel.json"), "w") as f:
         json.dump(st, f)
     whole = build(mov).channels[1]
-    sam = os.path.join(lib, "02_sam_Marker 1.mp4")
+    stan = os.path.join(lib, "02_stan_Marker 1.mp4")
 
-    os.rename(sam, sam + ".away")
+    os.rename(stan, stan + ".away")
     os.rename(os.path.join(lib, "more"), os.path.join(lib, "more.away"))
     for again in ("the next build", "the one after"):
         got = build(mov).channels[1]
@@ -116,7 +116,7 @@ def main() -> int:
                     page.screenshot(path=os.path.join(os.environ["SHOTS"], "missing.png"))
                 web["local"] = tv.curr_path
                 web["back"] = time.time()
-                os.rename(sam + ".away", sam)
+                os.rename(stan + ".away", stan)
                 try:                          # (the site looks every 30 s)
                     page.wait_for_function("[...document.querySelectorAll('video')].some(v => v.classList.contains('on') && v.currentTime > 0 && !v.paused)", timeout=38000)
                     web["plays"] = time.time() - web["back"]
@@ -130,13 +130,13 @@ def main() -> int:
     finally:
         srv.terminate()
         srv.wait()
-    check("the browser shows the card, with the person and the question", all(x in web.get("card", "") for x in ("Please stand by", "Samuel", "What is home?")), str(web))
+    check("the browser shows the card, with the person and the question", all(x in web.get("card", "") for x in ("Please stand by", "Stanley", "What is home?")), str(web))
     x, y, h = web.get("mid", (0, 0, 0))
     check("its words in the middle, on one line", abs(x - 320) < 2 and abs(y - 240) < 2 and h < 90, str(web.get("mid")))
     check("back: the browser plays it, by itself", web.get("plays", 99) < 38, str(web))
     print("the local player")
     check("shows the card", bool(shown) and shown[0][1] and shown[0][1][3]["name"] == "Missing video" and
-          shown[0][1][0].card_texts[1] == ["Please stand by", "Samuel\nWhat is home?"], str(shown[:1])[:300])
+          shown[0][1][0].card_texts[1] == ["Please stand by", "Stanley\nWhat is home?"], str(shown[:1])[:300])
     check("back: plays it, in step", web.get("local2") == os.path.join(d, names[1]) and abs(web["pos"]) < 0.05, f"{web.get('local2')} {web.get('pos')}")
     shutil.rmtree(top, ignore_errors=True)
     print("PASS" if not fails else f"{fails} FAILED")

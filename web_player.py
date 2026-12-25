@@ -270,7 +270,7 @@ def _media_table(chan) -> dict:
 
 def _media_name(chan, fp: str) -> str:
     """A file's name in its channel's URLs: its path inside the channel
-    folder ("Marker 01/01_haru.mov" for a video in a linked folder)."""
+    folder ("Marker 01/01_hugo.mov" for a video in a linked folder)."""
     if chan.dir:
         rel = os.path.relpath(fp, chan.dir)
         if not rel.startswith(".."):

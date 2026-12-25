@@ -4,9 +4,9 @@ captions.py – .srt captions and caption fonts, shared by both players.
 A video's captions are the .srt file with the same name, next to it or in
 a "subs" folder beside it (for a link: beside the file it points to):
 
-    Marker 01/01_haru_H264_Marker 1.mov
-    Marker 01/subs/01_haru_H264_Marker 1.srt      ← found
-    Marker 01/subs/01_haru_H264_Marker 1.en.srt   ← also found (language tag)
+    Marker 01/01_hugo_H264_Marker 1.mov
+    Marker 01/subs/01_hugo_H264_Marker 1.srt      ← found
+    Marker 01/subs/01_hugo_H264_Marker 1.en.srt   ← also found (language tag)
 
 Names are compared loosely (case, spaces/punctuation, codec words such as
 H264 ignored) when there is no exact match.

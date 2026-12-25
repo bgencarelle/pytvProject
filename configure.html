@@ -164,7 +164,7 @@
     <div class="bar chips" id="roots"></div>
     <form class="bar" id="gotoform"><input id="goto" placeholder="Go to folder, e.g. /mnt/storage/fromlinbackup or ~/Videos" style="flex:1">
       <button>Go</button></form>
-    <form class="bar" id="findform"><input id="findq" placeholder="Find videos named like… in this folder and below – e.g. haru, Marker 2, 01_*" style="flex:1">
+    <form class="bar" id="findform"><input id="findq" placeholder="Find videos named like… in this folder and below – e.g. hugo, Marker 2, 01_*" style="flex:1">
       <button>Find</button></form>
     <div class="bar crumbs" id="crumbs"></div>
     <div id="group">
@@ -179,7 +179,7 @@
         <span class="muted">(a folder's own number picks its channel when every folder has one: “Marker 07” → 7th)</span></label>
       <label><span class="muted">The name is the part of each file name matched by</span>
         <input type="text" id="gre" value="^(\d+)_" spellcheck="false">
-        <span class="muted">– default: the leading number, “01_” in “01_haru_….mov”; the hidden channel is called after the word that follows (“haru”).</span></label>
+        <span class="muted">– default: the leading number, “01_” in “01_hugo_….mov”; the hidden channel is called after the word that follows (“hugo”).</span></label>
       <div id="gpreview" class="muted"></div>
       <button id="gapply" class="primary">Add these channels</button>
       <button id="gclose">Cancel</button>
@@ -221,7 +221,7 @@
   <p class="hint" style="margin:.2rem 0 .6rem">What viewers see and hear while the next channel loads, in the browser player. A channel can have its own (Channel looks → that channel → “Tuning to this channel”). The local player keeps its rendered static video (utilities/make_static.py).</p>
   <div id="sitelook"></div>
   <h2>Names and phrases – from file names</h2>
-  <p class="hint" style="margin:.2rem 0 .4rem">The word for the person in each file name (“haru” in “01_haru_H264_Marker 1.mov”) and its marker number (1) turn into the real name and the marker's phrase. A channel shows them on a line under its title (Channel looks → that channel → Title → “Second line”), in both players. This table is for every channel; a channel's own names and phrases (Channel looks tab) come first.</p>
+  <p class="hint" style="margin:.2rem 0 .4rem">The word for the person in each file name (“hugo” in “01_hugo_H264_Marker 1.mov”) and its marker number (1) turn into the real name and the marker's phrase. A channel shows them on a line under its title (Channel looks → that channel → Title → “Second line”), in both players. This table is for every channel; a channel's own names and phrases (Channel looks tab) come first.</p>
   <div id="filetext"></div>
   <h2>Guide channel – both players</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">A channel of its own that shows what is on and coming up: laid out like a cable programme guide, with a row for every public channel – and for the hidden ones each viewer has opened – and a cell per video, as long as it plays, with words from its file name (the names and phrases above). The rows share the screen; when there are too many the grid rolls up slowly. Silent; the local player doesn't show it.</p>
@@ -837,7 +837,7 @@ function metaEditor(st) {
     el('span', { className: 'muted', textContent: 'What the line under the title says. Names and phrases missing here come from the site\'s table (Look & fonts tab).' }),
     el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap' },
       el('label', { style: 'flex:1;min-width:220px' }, 'Names ', el('span', { className: 'muted', textContent: 'name in the file = real name' }),
-        Object.assign(table('names', byWord, false, Object.keys(T.names).length ? 'from the site: ' + Object.entries(T.names).slice(0, 2).map(([k, v]) => `${k} = ${v}`).join(', ') : 'haru = Haru Tanaka'), { id: 'mtnames' })),
+        Object.assign(table('names', byWord, false, Object.keys(T.names).length ? 'from the site: ' + Object.entries(T.names).slice(0, 2).map(([k, v]) => `${k} = ${v}`).join(', ') : 'hugo = Hugo Berger'), { id: 'mtnames' })),
       el('label', { style: 'flex:1;min-width:220px' }, 'Markers ', el('span', { className: 'muted', textContent: 'number = phrase' }),
         Object.assign(table('markers', byNum, true, '1 = What does home mean to you?'), { id: 'mtmarkers' }))),
     el('div', { style: 'display:flex;gap:.4rem;align-items:center;flex-wrap:wrap' },
@@ -881,10 +881,10 @@ function chanTable(ch) {
 }
 // words made from each video's file name: a box, buttons that put in the
 // pieces, and what it says for a real video as you type
-const WORD_PIECES = [['person', 'real name', 'the person in the file name, as you named them in Names (e.g. “haru” → “Haru Tanaka”)'],
+const WORD_PIECES = [['person', 'real name', 'the person in the file name, as you named them in Names (e.g. “hugo” → “Hugo Berger”)'],
                      ['phrase', 'question', 'the phrase for the file\'s marker number (e.g. “Marker 1” → “What does home mean to you?”)'],
                      ['marker', 'marker number', 'the number after “Marker” in the file name'],
-                     ['who', 'name as in the file', 'the person\'s word exactly as written in the file name (e.g. “haru”)']];
+                     ['who', 'name as in the file', 'the person\'s word exactly as written in the file name (e.g. “hugo”)']];
 function wordsField({ value, rows = 2, max = 360, placeholder, oninput, onchange, example }) {
   const box = el('textarea', { value: value || '', rows, maxLength: max, placeholder: placeholder || '', spellcheck: false,
     style: 'width:100%;max-width:30em;font-family:monospace;display:block' });
@@ -935,7 +935,7 @@ function renderFileText() {
       n.value = [n.value.trim(), ...missing().who.map(w => `${w} = `)].filter(Boolean).join('\n');
       k.value = [k.value.trim(), ...missing().markers.map(x => `${x} = `)].filter(Boolean).join('\n');
       status('Write the real name or phrase after each “=”.'); } });
-  const names = box('names', byWord, false, 'haru = Haru Tanaka'), marks = box('markers', byNum, true, '1 = What does home mean to you?');
+  const names = box('names', byWord, false, 'hugo = Hugo Berger'), marks = box('markers', byNum, true, '1 = What does home mean to you?');
   names.id = 'ftnames'; marks.id = 'ftmarkers';
   $('filetext').replaceChildren(el('div', { style: 'display:flex;gap:1rem;flex-wrap:wrap' },
     el('label', { style: 'flex:1;min-width:260px' }, el('strong', { textContent: 'Names' }), el('span', { className: 'muted', textContent: ' name in the file = real name' }), names),
@@ -1415,7 +1415,7 @@ function renderCrumbs() {
   $('crumbs').replaceChildren(...kids);
 }
 function similarParts(name) {
-  // "01_haru_H264_Marker 2.mov" → ["01_haru", "Marker 2"]: who, and which question
+  // "01_hugo_H264_Marker 2.mov" → ["01_hugo", "Marker 2"]: who, and which question
   const stem = name.replace(/\.[^.]+$/, ''), bits = stem.split('_').filter(Boolean);
   const out = bits.length >= 2 ? [bits.slice(0, 2).join('_'), bits[bits.length - 1]]
                                : [stem.replace(/[\s_-]*\d+$/, '') || stem];
@@ -1934,7 +1934,7 @@ function fillCard(text, vals) {             // cards.py fill(): lines whose word
   return out.join('\n');
 }
 function cardSampleVals(k) {                // the words, from channel k's first two videos
-  const fake = { prev: '01_haru_Marker 1.mov', next: '02_ursula_Marker 1.mov', prev_person: 'Haru Tanaka', prev_phrase: 'What does home mean to you?',
+  const fake = { prev: '01_hugo_Marker 1.mov', next: '02_ursula_Marker 1.mov', prev_person: 'Hugo Berger', prev_phrase: 'What does home mean to you?',
                  next_person: 'Ursula Klein', next_phrase: 'Who taught you to speak?', prev_line: '', next_line: '', n: '01', name: 'Questions' };
   if (k === null || !(k in S.plan)) return fake;
   const v = chanVideos(k), T = chanTable(k), lbl = isHidden(k) ? hname(k) : String(k).padStart(2, '0');

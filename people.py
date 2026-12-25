@@ -2,10 +2,10 @@
 people.py – "Add a person" on the setup page (configure.py).
 
 An interview project is one video per person and question, kept as one folder
-per question (Marker 01/23_kasra_H264_Marker 1.mov) and shown by channels that
-play every question in turn ("Marker 01 - 23_kasra_…") or every person in turn
-("23 - Marker 01 - 23_kasra_…").  A new person comes as a folder of loose files
-(paula_H264_Marker 1.mov).  look() works out who that is, their number, where
+per question (Marker 01/23_karla_H264_Marker 1.mov) and shown by channels that
+play every question in turn ("Marker 01 - 23_karla_…") or every person in turn
+("23 - Marker 01 - 23_karla_…").  A new person comes as a folder of loose files
+(petra_H264_Marker 1.mov).  look() works out who that is, their number, where
 each file goes and what it is called in each kind of channel; nothing is
 touched.  move() sorts the files in, as part of a Save, and undo() takes that
 back if the Save fails.  A link's name decides its place (ordering.py), so
@@ -68,7 +68,7 @@ def look(folder: str, dirs: dict, who: str = "", after: str = "") -> dict:
     kinds, folk, folders = channels(dirs)
     if not kinds:
         raise ValueError("no channel here is made of people and questions "
-                         "(“Marker 01 - 23_kasra_…”) – make those first")
+                         "(“Marker 01 - 23_karla_…”) – make those first")
     known = {w.lower() for w in folk.values()}
     found: dict[str, dict] = {}
     subs: dict = {}
@@ -90,7 +90,7 @@ def look(folder: str, dirs: dict, who: str = "", after: str = "") -> dict:
             elif n.lower().endswith(".srt"):
                 subs.setdefault((m[1].lower(), int(m[3])), []).append((os.path.join(d, n), m))
     if not found:
-        raise ValueError("no new person in this folder: their videos are named like “paula_H264_Marker 1.mov”")
+        raise ValueError("no new person in this folder: their videos are named like “petra_H264_Marker 1.mov”")
     pick = found.get(who.lower()) or next(iter(found.values()))
     word = pick["who"]
     order = sorted(folk, key=natural_key)

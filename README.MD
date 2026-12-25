@@ -131,7 +131,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   next Save, or a restart of the player).  **+ each video** adds the
   videos one by one instead, so some can be left out.
 * **Add a person…** (shown in a folder of loose answers named like
-  `paula_H264_Marker 1.mov` or `…_Question 1.mov`) adds someone to an
+  `petra_H264_Marker 1.mov` or `…_Question 1.mov`) adds someone to an
   interview project in one go.  Pick after whom they come (the last one,
   unless you say otherwise) and type their real name; it shows where each
   file goes and which questions have no answer.  They get the next free
@@ -142,10 +142,10 @@ to change channels.  It closes itself after 30 idle minutes too.
   not before, and moved back if the Save fails.  Channels that follow
   another need nothing.
 * **Find** lists every video in the folder you are in, and all folders
-  below it, whose name contains what you type: `haru`, `Marker 2` (a number
+  below it, whose name contains what you type: `hugo`, `Marker 2` (a number
   matches only itself – not Marker 20), `01_*`.  The **≈** button on a
-  video looks for its neighbours: for `01_haru_H264_Marker 2.mov` the same
-  interviewee (`01_haru`) or the same question (`Marker 2`), searching the
+  video looks for its neighbours: for `01_hugo_H264_Marker 2.mov` the same
+  interviewee (`01_hugo`) or the same question (`Marker 2`), searching the
   folder above.  Add the ones you want, or **+ add all**.  Found videos are
   named `<folder> - <file>` in the channel, as “Make channels from these
   folders” names them, so they play in folder order (Marker 1, 2 … 10).
@@ -184,16 +184,16 @@ to change channels.  It closes itself after 30 idle minutes too.
   settings by itself, and restarts if its code was updated.
 * **Make channels from these folders…** (shown in a folder of folders)
   builds channels in one go.  For interviews kept as one folder per
-  question (`Marker 01/01_haru_….mov`, …):
+  question (`Marker 01/01_hugo_….mov`, …):
   * channel 1: every video in question order; channel 2: every video in
     interviewee order (the leading number of each file name, `01_`, is the
     interviewee – the pattern is editable);
   * a **hidden channel** per interviewee, named after the word after the
-    number (`haru`).  Every video is still stored once.
+    number (`hugo`).  Every video is still stored once.
 * **Hidden channels** (`movies/hidden/<name>/`) have a name and a number.
   Nobody finds one by channel up/down, by typing its number or by
   `?ch=<number>` – the browser player opens it only by its link,
-  `/player?ch=<name>` (e.g. `https://itow.example.com/player?ch=haru`; the
+  `/player?ch=<name>` (e.g. `https://itow.example.com/player?ch=hugo`; the
   page shows each one's link).  **Once a viewer has opened it by its link,
   it is theirs**: that browser remembers it, and from then on finds it at
   its number in channel up/down, by its number and in the guides – other
@@ -302,10 +302,10 @@ to change channels.  It closes itself after 30 idle minutes too.
   draw the same title.
 * **Second line – under the title, from the file name** (per channel): who is
   speaking and the marker's phrase, e.g. `{person}` and `{phrase}` on two
-  lines.  In `01_haru_H264_Marker 1.mov` the name is `haru` (the first word
+  lines.  In `01_hugo_H264_Marker 1.mov` the name is `hugo` (the first word
   that is not a number or a codec) and the marker is 1 (from “Marker 1”,
   or the folder's “Marker 01”).  The **Names and phrases** table on the
-  *Look & fonts* tab turns them into words, one `haru = Haru Tanaka` or
+  *Look & fonts* tab turns them into words, one `hugo = Hugo Berger` or
   `1 = What does home mean to you?` per line; its button adds every name
   and marker the channels have that is not filled in yet.  `{who}` and
   `{marker}` give the word and the number as they are in the file.  A
@@ -1417,7 +1417,7 @@ machine next to what it plays on the one it came from, and the videos
 missing here or of another length, e.g. on a Pi with `LOCAL_QUALITY = "480"`:
 
 ```
-hidden/Jerome            25 × 480p copy here (original there)  ✓ same timeline
+hidden/Jasper            25 × 480p copy here (original there)  ✓ same timeline
 ```
 
 The setup page's *Copy channels* exports and imports the zip alone; under

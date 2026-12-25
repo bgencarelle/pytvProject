@@ -38,32 +38,32 @@ def port():
 
 
 def project(top):
-    """Three people, three questions; channels 1 (questions), 2 (people), 3 following 1; haru's hidden."""
+    """Three people, three questions; channels 1 (questions), 2 (people), 3 following 1; hugo's hidden."""
     lib, mov = os.path.join(top, "lib"), os.path.join(top, "movies")
     clip = os.path.join(top, "clip.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=20", "-f", "lavfi", "-i",
                     "sine=d=20", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", clip], check=True)
-    for c in ("chan_01", "chan_02", "chan_03", "hidden/sam"):
+    for c in ("chan_01", "chan_02", "chan_03", "hidden/stan"):
         os.makedirs(os.path.join(mov, c))
     for q in (1, 2, 3):
         d = os.path.join(lib, "all", f"Marker {q:02d}")
         os.makedirs(os.path.join(d, "subs"))
-        for n, w in ((1, "haru"), (2, "Melli"), (3, "sam")):
+        for n, w in ((1, "hugo"), (2, "Molly"), (3, "stan")):
             f = os.path.join(d, f"{n:02d}_{w}_H264_Marker {q}.mp4")
             shutil.copy(clip, f)
             os.symlink(f, os.path.join(mov, "chan_01", f"Marker {q:02d} - {os.path.basename(f)}"))
             os.symlink(f, os.path.join(mov, "chan_02", f"{n:02d} - Marker {q:02d} - {os.path.basename(f)}"))
-            if w == "sam":
-                os.symlink(f, os.path.join(mov, "hidden/sam", f"Marker {q:02d} - {os.path.basename(f)}"))
-    for c, st in (("chan_01", {"name": "Questions", "meta": {"names": {"sam": "Samuel"}}}), ("chan_02", {"name": "Interviews"}),
-                  ("chan_03", {"follow": "1", "shift": 30, "name": "Questions EST"}), ("hidden/sam", {"number": 89, "badge": {"size": 5.0}})):
+            if w == "stan":
+                os.symlink(f, os.path.join(mov, "hidden/stan", f"Marker {q:02d} - {os.path.basename(f)}"))
+    for c, st in (("chan_01", {"name": "Questions", "meta": {"names": {"stan": "Stanley"}}}), ("chan_02", {"name": "Interviews"}),
+                  ("chan_03", {"follow": "1", "shift": 30, "name": "Questions EST"}), ("hidden/stan", {"number": 89, "badge": {"size": 5.0}})):
         with open(os.path.join(mov, c, "channel.json"), "w") as f:
             json.dump(st, f)
     new = os.path.join(lib, "new")
     os.makedirs(new)
-    for n in ("paula_H264_Marker 1.mp4", "24_Paula_H264_Question 3.mp4"):     # (question 2: no answer)
+    for n in ("petra_H264_Marker 1.mp4", "24_Petra_H264_Question 3.mp4"):     # (question 2: no answer)
         shutil.copy(clip, os.path.join(new, n))
-    with open(os.path.join(new, "paula_H264_Marker 1.srt"), "w") as f:
+    with open(os.path.join(new, "petra_H264_Marker 1.srt"), "w") as f:
         f.write("1\n00:00:00,000 --> 00:00:02,000\nHello\n")
     return lib, mov, new
 
@@ -72,7 +72,7 @@ def rules(mov, new):
     print("where everyone goes (people.py)")
     dirs = {1: os.path.join(mov, "chan_01"), 2: os.path.join(mov, "chan_02"), 3: os.path.join(mov, "chan_03")}
     P = people.look(new, dirs)
-    check("who, number, place", (P["who"].lower(), P["number"], P["after"]) == ("paula", "04", "03"), str(P)[:200])
+    check("who, number, place", (P["who"].lower(), P["number"], P["after"]) == ("petra", "04", "03"), str(P)[:200])
     check("the kinds of channel", P["channels"] == {"1": "question", "2": "person"}, str(P["channels"]))
     check("the missing question", P["missing"] == [2], str(P["missing"]))
     check("captions go along", any(a.endswith(".srt") and "/subs/04_" in b for a, b in P["moves"]), str(P["moves"]))
@@ -82,11 +82,11 @@ def rules(mov, new):
         at = [n.split(" - ")[1].split("_")[1].lower() for n in q if n.startswith("Marker 01")]
         i = [n for n in natural_sorted(os.listdir(dirs[2]) + [f["names"]["person"] for f in P["files"]]) if n[0].isdigit()]
         folk = list(dict.fromkeys(re.search(r"\d\w?_([^_]+)", n)[1].lower() for n in i))
-        check(f"after {after}: in place in both", at.index("paula") == place and folk.index("paula") == place, f"{at} {folk}")
+        check(f"after {after}: in place in both", at.index("petra") == place and folk.index("petra") == place, f"{at} {folk}")
     check("room between, twice", people.between("10", "11") == "10m" and people.between("10", "10m") == "10f"
           and people.between("10m", "11") == "10t")
     have = os.path.join(new, "x.mp4")
-    shutil.copy(os.path.join(new, "paula_H264_Marker 1.mp4"), have)
+    shutil.copy(os.path.join(new, "petra_H264_Marker 1.mp4"), have)
     try:
         people.move([[have, os.path.join(new, "y.mp4")], [os.path.join(new, "none.mp4"), os.path.join(new, "z.mp4")]], lambda p: True)
         check("a move that can't be done is refused", False)
@@ -168,13 +168,13 @@ def main() -> int:
             page.click("#personb")
             page.wait_for_selector("#person[open]")
             words = page.inner_text("#person")
-            check("the look says what will happen", "number 04" in words and "no answer to question 2" in words and "Samuel" in words
+            check("the look says what will happen", "number 04" in words and "no answer to question 2" in words and "Stanley" in words
                   and "follows it" in words, words[:300])
-            page.fill("#pname", "Paula Example")
+            page.fill("#pname", "Petra Example")
             if os.environ.get("SHOTS"):
                 page.screenshot(path=os.path.join(os.environ["SHOTS"], "person.png"))
             page.click("#padd")
-            check("nothing moved before Save", sorted(os.listdir(new))[0].startswith("24_Paula") and len(os.listdir(new)) == 3)
+            check("nothing moved before Save", sorted(os.listdir(new))[0].startswith("24_Petra") and len(os.listdir(new)) == 3)
             page.click("#save")
             page.wait_for_selector("#ask[open]", timeout=8000)
             if os.environ.get("SHOTS"):
@@ -187,15 +187,15 @@ def main() -> int:
             page.click("#askyes")
             page.wait_for_function("document.querySelector('#status').textContent.startsWith('Saved')", timeout=40000)
             check("the files are sorted in", os.listdir(new) == [] and
-                  os.path.isfile(os.path.join(lib, "all/Marker 01/04_Paula_H264_Marker 1.mp4")) and
-                  os.path.isfile(os.path.join(lib, "all/Marker 01/subs/04_Paula_H264_Marker 1.srt")), str(os.listdir(new)))
-            pl = {c: json.load(open(os.path.join(mov, c, "playlist.json")))["files"] for c in ("chan_01", "chan_02", "hidden/Paula")}
+                  os.path.isfile(os.path.join(lib, "all/Marker 01/04_Petra_H264_Marker 1.mp4")) and
+                  os.path.isfile(os.path.join(lib, "all/Marker 01/subs/04_Petra_H264_Marker 1.srt")), str(os.listdir(new)))
+            pl = {c: json.load(open(os.path.join(mov, c, "playlist.json")))["files"] for c in ("chan_01", "chan_02", "hidden/Petra")}
             who = lambda c: [re.search(r"\d\w?_([^_]+)", f)[1].lower() for f in pl[c] if f != "__PAUSE__"]  # noqa: E731
-            check("Questions: after sam at each question", who("chan_01") == "haru melli sam paula haru melli sam haru melli sam paula".split(), str(who("chan_01")))
-            check("Interviews: at the end, in question order", who("chan_02") == ["haru"] * 3 + ["melli"] * 3 + ["sam"] * 3 + ["paula"] * 2, str(who("chan_02")))
-            st = json.load(open(os.path.join(mov, "hidden/Paula/channel.json")))
-            check("a hidden channel, looks as the one before, a number of its own", len(who("hidden/Paula")) == 2 and st["badge"]["size"] == 5 and st["number"] not in (None, 89), str(st)[:200])
-            check("the real name", json.load(open(os.path.join(mov, "chan_01/channel.json")))["meta"]["names"].get("paula") == "Paula Example")
+            check("Questions: after stan at each question", who("chan_01") == "hugo molly stan petra hugo molly stan hugo molly stan petra".split(), str(who("chan_01")))
+            check("Interviews: at the end, in question order", who("chan_02") == ["hugo"] * 3 + ["molly"] * 3 + ["stan"] * 3 + ["petra"] * 2, str(who("chan_02")))
+            st = json.load(open(os.path.join(mov, "hidden/Petra/channel.json")))
+            check("a hidden channel, looks as the one before, a number of its own", len(who("hidden/Petra")) == 2 and st["badge"]["size"] == 5 and st["number"] not in (None, 89), str(st)[:200])
+            check("the real name", json.load(open(os.path.join(mov, "chan_01/channel.json")))["meta"]["names"].get("petra") == "Petra Example")
             check("all links lead to a file", all(os.path.exists(os.path.join(mov, c, f)) for c in pl for f in pl[c] if f != "__PAUSE__"))
 
             print("the warning only when it matters")
