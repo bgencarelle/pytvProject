@@ -1546,7 +1546,7 @@ function showPause(chan, idx, offUs) {
   // (measured only when the words or the screen change: each read of a
   // size is a layout, every frame on a slow phone shows)
   const scr = $('screen'), W = scr.clientWidth, H = scr.clientHeight;
-  const placed = el._live + '|' + W + '|' + H;
+  const placed = el._live + '|' + W + '|' + H + '|' + document.fonts.size;     // (again once its font is in)
   for (const d of el._placed === placed ? [] : el._blocks) {
     if (d.style.display === 'none') continue;
     const [fx, fy, ax, ay] = (S.sched.title_pos || {})[d._pos] || [0.5, 0.5, 0.5, 0.5];
