@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 color_test.py – a page to see which colour tag a browser shows as the local
-player does: web/colortest.html (the web player serves it at
-/web/colortest.html), with its clips and pictures next to it in web/.
+player does: utilities/testpages/colortest.html, with its clips and
+pictures next to it.  The website doesn't serve the test pages; --serve does.
 
 Apple's browsers (Safari, Chrome on macOS, iOS) colour-manage video: a clip
 tagged with the BT.709 transfer curve – as cameras, editors and PyTV's web
@@ -19,6 +19,9 @@ and in the MP4 header's colr box set apart: old, now, both sRGB, neither.
 
     python3 utilities/color_test.py                   # colour bars + a grey ramp
     python3 utilities/color_test.py --video FILE --at 12   # + a frame of a real video
+    python3 utilities/color_test.py --serve [--host ADDR] [--port 8099]
+                    # shows the pages there are (nothing made again): this one and
+                    # hlstest.html (the timecode clip, movies/.web-test)
     python3 utilities/color_test.py --remove
 
 The files are generated (not in git: .gitignore).
@@ -37,7 +40,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-WEB = os.path.join(ROOT, "web")
+PAGES = os.path.join(ROOT, "utilities", "testpages")
 W, H = 960, 540
 TAGS = [("709", 1, "BT.709 – as the copies are now"), ("srgb", 13, "sRGB"),
         ("g22", 4, "gamma 2.2 (BT.470M)"), ("unspec", 2, "unspecified"),
@@ -79,9 +82,9 @@ def set_colr(fp: str, trc: int, prim: int | None = None) -> None:
 
 def make_hls(name: str) -> None:
     import hls
-    base = os.path.join(WEB, f"colortest-{name}-709.mp4")
+    base = os.path.join(PAGES, f"colortest-{name}-709.mp4")
     for tag, sps, box, _ in HLS_TAGS:
-        mp4 = os.path.join(WEB, f"colortest-{name}-hls-{tag}.mp4")
+        mp4 = os.path.join(PAGES, f"colortest-{name}-hls-{tag}.mp4")
         ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={sps}"
            + (f":colour_primaries={P3}" if tag == "p3" else ""), "-movflags", FRAG, mp4)
         set_colr(mp4, box, P3 if tag == "p3" else None)
@@ -92,7 +95,7 @@ def make_hls(name: str) -> None:
 def make_clip(name: str, src: list[str]) -> None:
     """A 2 s clip of *src* (ffmpeg input args), BT.709 / TV range, then the
     same stream with each transfer tag (h264_metadata: no re-encode)."""
-    base = os.path.join(WEB, f"colortest-{name}-709.mp4")
+    base = os.path.join(PAGES, f"colortest-{name}-709.mp4")
     ff(*src, "-t", "2", "-vf",
        f"scale={W}:{H}:force_original_aspect_ratio=decrease:out_color_matrix=bt709:out_range=tv,"
        f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
@@ -103,8 +106,8 @@ def make_clip(name: str, src: list[str]) -> None:
         prim = P3 if tag == "p3" else None
         ff("-i", base, "-c", "copy", "-bsf:v", f"h264_metadata=transfer_characteristics={n}"
            + (f":colour_primaries={P3}" if prim else ""),
-           "-movflags", "+faststart", os.path.join(WEB, f"colortest-{name}-{tag}.mp4"))
-        set_colr(os.path.join(WEB, f"colortest-{name}-{tag}.mp4"), n, prim)   # the header's tag too
+           "-movflags", "+faststart", os.path.join(PAGES, f"colortest-{name}-{tag}.mp4"))
+        set_colr(os.path.join(PAGES, f"colortest-{name}-{tag}.mp4"), n, prim)   # the header's tag too
     # the local player's picture of its frame at 1 s: display.py's matrix on the decoded YCbCr
     import display as D
     from PIL import Image
@@ -116,7 +119,7 @@ def make_clip(name: str, src: list[str]) -> None:
     img = Image.fromarray((np.clip(rgb, 0, 1) * 255 + 0.5).astype(np.uint8), "RGB")
     buf = io.BytesIO()
     img.save(buf, "PNG")                 # untagged: shown as sRGB, its values as they are
-    with open(os.path.join(WEB, f"colortest-{name}-local.png"), "wb") as f:
+    with open(os.path.join(PAGES, f"colortest-{name}-local.png"), "wb") as f:
         f.write(buf.getvalue())
 
 
@@ -192,16 +195,69 @@ if (!document.createElement('video').canPlayType('application/vnd.apple.mpegurl'
 """
 
 
+def serve(host: str, port: int, movies: str) -> int:
+    """The test pages, their clips and the timecode clip, until Ctrl-C."""
+    import http.server
+    import time
+    import urllib.parse
+    import web_player as wp
+
+    class Pages(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_HEAD(self):
+            self.do_GET(head=True)
+
+        def do_GET(self, head: bool = False):
+            u = urllib.parse.urlparse(self.path)
+            name = os.path.basename(urllib.parse.unquote(u.path))
+            stem, ext = os.path.splitext(name)
+            if u.path == "/api/time":
+                wp._json(self, {"t": time.time()}, head)
+            elif u.path == "/api/log":               # what the page measured on that device
+                print("\n".join(urllib.parse.parse_qs(u.query).get("l", [""])).encode(
+                    "ascii", "backslashreplace").decode(), flush=True)
+                wp._json(self, {}, head)
+            elif u.path.startswith("/hls-test/") and stem.isdigit() and ext in (".mp4", ".m3u8"):
+                fp = os.path.join(movies, ".web-test", f"timecode [{stem}p].mp4")
+                if ext == ".mp4":
+                    wp._file(self, fp, head)
+                else:
+                    wp._playlist(self, fp, f"/hls-test/{stem}.mp4", head)
+            elif u.path == f"/{name}" and name in os.listdir(PAGES):
+                wp._file(self, os.path.join(PAGES, name), head)
+            else:
+                self.send_error(404, "Not found")
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.ThreadingHTTPServer((host, port), Pages) as srv:
+        for page in sorted(f for f in os.listdir(PAGES) if f.endswith(".html")):
+            print(f"http://{host}:{srv.server_address[1]}/{page}", flush=True)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--video", help="also a frame of this video")
     ap.add_argument("--at", type=float, default=10.0, help="its time, s (default 10)")
     ap.add_argument("--remove", action="store_true", help="remove the page and its files")
+    ap.add_argument("--serve", action="store_true", help="show the pages made before, until Ctrl-C")
+    ap.add_argument("--host", default="127.0.0.1", help="with --serve: the address to listen on (default: this machine only)")
+    ap.add_argument("--port", type=int, default=8099)
+    ap.add_argument("--movies", default=os.path.join(ROOT, "movies"), help="with --serve: where .web-test is")
     a = ap.parse_args()
-    for fp in glob.glob(os.path.join(WEB, "colortest*")):
+    if a.serve:
+        return serve(a.host, a.port, a.movies)
+    for fp in glob.glob(os.path.join(PAGES, "colortest*")):
         os.remove(fp)
     if a.remove:
-        print("removed web/colortest*")
+        print("removed utilities/testpages/colortest*")
         return 0
     contents = [("bars", "colour bars and a grey ramp", [
         "-f", "lavfi", "-i", f"smptehdbars=size={W}x{H // 2}:rate=25",
@@ -215,7 +271,7 @@ def main() -> int:
     for name, label, src in contents:
         if "-filter_complex" in src:                   # stacked inputs: render to a plain clip first
             i = src.index("-filter_complex")
-            tmp = os.path.join(WEB, f"colortest-{name}-src.mkv")
+            tmp = os.path.join(PAGES, f"colortest-{name}-src.mkv")
             ff(*src[:i], "-filter_complex", src[i + 1], "-t", "2", "-r", "25", "-an", "-c:v", "ffv1", tmp)
             make_clip(name, ["-i", tmp])
             os.remove(tmp)
@@ -235,10 +291,10 @@ def main() -> int:
                         f'autoplay loop></video><figcaption>H{k}. {html.escape(what)}</figcaption></figure>')
         rows.append(f"<h2>{html.escape(label)} – as the player plays it in Safari / iPhone (HLS)</h2>"
                     f"<div class=row>{''.join(figs)}</div>")
-    with open(os.path.join(WEB, "colortest.html"), "w", encoding="utf-8") as f:
+    with open(os.path.join(PAGES, "colortest.html"), "w", encoding="utf-8") as f:
         f.write(PAGE.format(rows="\n".join(rows), ua="", measure=MEASURE))
-    print("wrote web/colortest.html (served at /web/colortest.html) and its clips:")
-    for fp in sorted(glob.glob(os.path.join(WEB, "colortest*"))):
+    print("wrote utilities/testpages/colortest.html (to see it: --serve) and its clips:")
+    for fp in sorted(glob.glob(os.path.join(PAGES, "colortest*"))):
         print(f"  {os.path.basename(fp):34} {os.path.getsize(fp) / 1024:7.0f} KB")
     return 0
 

@@ -19,7 +19,6 @@ Routes
   /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
   /hls/<ch>/<name>?q=     the same copy as an HLS playlist (iPhones; hls.py)
-  /hls-test/<size>.m3u8   the timecode test clip (movies/.web-test, web/hlstest.html)
   /api/log?s=&l=          a ?debug player's log lines → client-debug.log
   /fonts/<file>           fonts of badges, titles, captions and cards
   /sounds/<file>          the cards' sounds (movies/sounds)
@@ -648,15 +647,6 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True
-    if path.startswith("/hls-test/"):             # the timecode test clip
-        name, ext = os.path.splitext(os.path.basename(path))
-        fp = os.path.join(ch_mgr.root_dir, ".web-test", f"timecode [{name}p].mp4")
-        if not name.isdigit() or ext not in (".m3u8", ".mp4") or not os.path.isfile(fp):
-            h.send_error(404, "Not found")
-            return True
-        if ext == ".mp4":
-            return _file(h, fp, head, cache=False)
-        return _playlist(h, fp, f"/hls-test/{name}.mp4", head)
     subs = hls_list = False
     if path.startswith("/api/subs/"):             # /api/subs/<ch>/<file>
         path = "/media/" + path[len("/api/subs/"):]

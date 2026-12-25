@@ -11,5 +11,5 @@ bench_results.jsonl
 /pytv-backups/
 /*.log
 /deletable.txt
-/web/colortest*
+/utilities/testpages/colortest*
 /.idea/

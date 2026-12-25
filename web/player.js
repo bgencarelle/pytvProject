@@ -244,7 +244,7 @@ function load(v, ch, idx, pos = 0) {
 // Their own player reads a fragmented MP4 (the copies) from end to end
 // before it plays: 40–50 MB before the first picture.  The same copy as an
 // HLS playlist (web_player /hls, hls.py: byte ranges into it) plays from
-// the first piece, on schedule (web/hlstest.html: within a frame).  The
+// the first piece, on schedule (utilities/testpages/hlstest.html: within a frame).  The
 // originals ('source', or a clip without copies) have no playlist: whole,
 // as before (a failed playlist: that clip whole from then on).
 // ?hls=0 off, ?hls=1 on in any browser that plays HLS (tests).

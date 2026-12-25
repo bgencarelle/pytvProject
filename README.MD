@@ -687,10 +687,12 @@ Windows and Android browsers do either way.  Only the tag changes, never
 the picture.  Copies made before are fixed on the next run (no
 re-encode: the header's 2 bytes, or a quick rewrite for the oldest; after
 a Save the setup page's run does it).
-`utilities/color_test.py` writes a page (`/web/colortest.html`) with
+`utilities/color_test.py` writes a page (`utilities/testpages/`) with
 colour bars, a frame of a video (`--video FILE --at S`) and the same
 picture under four tags, to see on any device which looks like the local
-player; `--remove` takes it away.
+player; `--remove` takes it away.  The website doesn't show it: `--serve`
+does, on this machine only (`--host ADDR`: for a phone on the same
+network), with the timecode page `hlstest.html`, until Ctrl-C.
 
 Picture quality is `--crf`: lower is finer and bigger.  18 is about
 indistinguishable from the original, 20 (the default) very close, 23
