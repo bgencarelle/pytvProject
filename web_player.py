@@ -381,6 +381,20 @@ def _font_url(fp: str | None) -> str | None:
     return f"/fonts/{urllib.parse.quote(os.path.basename(fp))}" if fp else None
 
 
+_SOUND_LEN: dict = {}
+
+
+def _sound_len(fp: str) -> float | None:
+    """A sound's length in seconds, measured once: every player goes round a
+    hold song by this one."""
+    from playlist_builder import video_duration_us
+    st = os.stat(fp)
+    key = (fp, st.st_size, st.st_mtime_ns)
+    if key not in _SOUND_LEN:
+        _SOUND_LEN[key] = video_duration_us(fp) / 1e6
+    return _SOUND_LEN[key] or None
+
+
 def templates_json(ch_mgr: ChannelManager) -> dict:
     """The card templates, with their fonts and sounds as URLs."""
     out = {}
@@ -388,6 +402,7 @@ def templates_json(ch_mgr: ChannelManager) -> dict:
     for name, t in ch_mgr.card_templates.items():
         snd = t["sound"] if t["sound"] and os.path.isfile(os.path.join(sounds, t["sound"])) else ""
         out[name] = {**t, "sound": f"/sounds/{urllib.parse.quote(snd)}" if snd else None,
+                     "sound_len": _sound_len(os.path.join(sounds, snd)) if snd else None,
                      "texts": [{**x, "font": _font_url(captions.font_file(ch_mgr.root_dir, x["font"]))}
                                for x in t["texts"]]}
     return out

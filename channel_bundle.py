@@ -215,7 +215,7 @@ def export_bundle(root: str, channels: list[str] | None = None, quality: str | N
                 else:
                     e["size"] = _size(real)
                 entries.append(e)
-            if not entries and not (st and st.get("follow")):
+            if not entries and not (st and (st.get("follow") or st.get("hold"))):
                 continue                                  # an empty folder
             playlist = None
             if pl and isinstance(pl.get("files"), list):

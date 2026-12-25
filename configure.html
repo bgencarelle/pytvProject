@@ -404,7 +404,7 @@ function loadState(st) {
   S.plan = {}; S.orig = {}; S.moved = {}; S.sort = [];
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
-    cards: clone(cs.cards || S.rulesDef), follow: cs.follow || '', card: cs.card && { ...cs.card, keep: true },
+    cards: clone(cs.cards || S.rulesDef), follow: cs.follow || '', hold: cs.hold || '', card: cs.card && { ...cs.card, keep: true },
     captions: { on: cs.captions.on, size: cs.captions.size, font: cs.captions.font ? { folder: cs.captions.font } : null },
     badge: { ...(cs.badge || BADGE_DEFAULT), font: cs.badge && cs.badge.font ? { folder: cs.badge.font } : null },
     title: { ...(cs.title || TITLE_DEFAULT), font: cs.title && cs.title.font ? { folder: cs.title.font } : null },
@@ -1701,7 +1701,18 @@ function renderChannels() {
     !e.keep ? el('span', { className: 'tag on', textContent: 'new' }) : null,
     el('button', { textContent: '✕', disabled: e.kind === 'file', title: e.kind === 'file' ? 'Real file – move it yourself' : 'Remove from this channel',
                    onclick: () => { S.plan[S.ch] = S.plan[S.ch].filter(x => x !== e); markDirty(); render(); } })))
-    : [el('div', { className: 'row muted', textContent: 'Empty – add videos from the library.' })]));
+    : [el('div', { className: 'row muted', textContent: 'Empty – add videos from the library.' }), holdRow(st)]));
+}
+// a channel without videos on purpose: a card, with its song, all the time
+function holdRow(st) {
+  const sel = el('select', { onchange: e => { st.hold = e.target.value; markDirty(); renderChannels(); } },
+    ...S.cardTpls.map(t => el('option', { value: t.name, textContent: t.name + (t.sound ? ` ♪ ${t.sound}` : ' (silent)') })));
+  sel.value = st.hold;
+  return el('div', { className: 'row' },
+    el('label', { title: 'The channel is there without videos: this card, with its sound round and round, the same moment on every screen' },
+      el('input', { type: 'checkbox', checked: !!st.hold, onchange: e => { st.hold = e.target.checked ? 'Hold' : ''; markDirty(); renderChannels(); } }), ' no videos on purpose – show the card '),
+    st.hold ? sel : null,
+    st.hold ? el('button', { textContent: 'its words and song →', title: 'The Cards tab', onclick: () => { S.cardSel = st.hold; showTab('cards'); } }) : null);
 }
 // ── the Channel looks tab: how the open channel looks ───────────────────
 function renderChLooks() {
@@ -1896,6 +1907,7 @@ function tplUsers(name) {
 function tplRefs(old, nu) {                 // a template renamed or deleted: what uses it follows
   const fix = r => { if (!r) return; for (const x of RULE_KEYS) if (r[x] === old) r[x] = nu; };
   for (const s of Object.values(S.settings)) fix(s && s.cards);
+  for (const s of Object.values(S.settings)) if (s && s.hold === old) s.hold = nu;
   for (const p of S.chPresets || []) fix(p.settings && p.settings.cards);
 }
 const uniqueName = base => { let n = base, i = 2; while (tplOf(n)) n = `${base} ${i++}`; return n.slice(0, 40); };
@@ -2078,7 +2090,8 @@ function renderCards() {
         (() => { const f = el('select', { onchange: e => { t.fit = e.target.value; ch(); } }, el('option', { value: 'contain', textContent: 'whole' }), el('option', { value: 'cover', textContent: 'fill the screen' })); f.value = t.fit; return f; })()),
       el('span', {}, 'Sound'), el('span', { style: 'display:flex;gap:.3rem;flex-wrap:wrap;align-items:center' }, snd,
         t.sound ? el('input', { type: 'range', min: 0, max: 1, step: 0.05, value: t.volume, title: 'Volume', oninput: e => { t.volume = Number(e.target.value); ch(false); } }) : null,
-        t.sound ? el('button', { textContent: '✕', title: `Delete ${t.sound} from movies/sounds`, onclick: () => removeSound(t.sound) }) : null),
+        t.sound ? el('button', { textContent: '✕', title: `Delete ${t.sound} from movies/sounds`, onclick: () => removeSound(t.sound) }) : null,
+        t.sound ? el('label', { title: 'Round and round for as long as the card shows (a hold song)' }, el('input', { type: 'checkbox', checked: !!t.loop, onchange: e => { t.loop = e.target.checked; ch(false); } }), ' repeat') : null),
       el('span', {}, ''), el('span', { className: 'hint' }, 'Add a sound to movies/sounds: ', sndFile, ' – it plays from the start of the card (up to 16 MB).')),
     ...t.texts.map(textBox),
     t.texts.length < 8 ? el('div', {}, el('button', { textContent: '+ words', onclick: () => { t.texts.push({ ...clone(S.cardTextDef), text: '{next_person}' }); ch(false); renderCards(); } })) : null,
@@ -2392,7 +2405,7 @@ function planBody() {
     const st = settingsOf(k);
     settings[k] = st.follow ? { follow: st.follow, shift: st.shift || 0, name: (st.name || '').trim() } : { cards: st.cards, card: !st.card ? null : st.card.keep ? { keep: 1 } : { root: st.card.src.root, rel: st.card.src.rel },
                     captions: { on: st.captions.on, size: st.captions.size, font: st.captions.font },
-                    badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition, meta: st.meta, shift: st.shift || 0 };
+                    badge: st.badge, title: st.title, name: (st.name || '').trim(), transition: st.transition, meta: st.meta, shift: st.shift || 0, hold: st.hold || '' };
     if (isHidden(k)) settings[k].number = st.number ?? null;   // where viewers who opened it find it
     if (S.moved[k]) moves.push({ from: S.moved[k], to: k });    // hidden ⇄ not
     if (isHidden(k)) {
@@ -2467,7 +2480,7 @@ function whatPlays() {
   const out = {};
   for (const k of keys()) {
     const r = rootOf(k);
-    out[isHidden(k) ? k.toLowerCase() : k] = r === null ? '' : JSON.stringify([S.plan[r].map(e => [e.name, e.real || '']).sort(), settingsOf(r).cards, settingsOf(k).shift || 0]);
+    out[isHidden(k) ? k.toLowerCase() : k] = r === null ? '' : JSON.stringify([S.plan[r].map(e => [e.name, e.real || '']).sort(), settingsOf(r).cards, settingsOf(k).shift || 0, S.plan[r].length ? '' : settingsOf(r).hold || '']);
   }
   return out;
 }

@@ -1014,6 +1014,7 @@ const GAP_MAX = 10;       // s: the most a clip runs into the card after it
 function armNext(chan, idx) {
   const j = nextReal(chan, idx, +1);
   const key = keyOf(S.ch, j);
+  if (chan.files[j] === null) return;                 // no videos at all: a hold card
   if (j === idx || active.dataset.key === key) {
     // same file again (single-clip channel): reuse the active element
     if (active._state === 'idle' || active._state === 'playing' && chan.files[idx] === null) {
@@ -1568,7 +1569,8 @@ function cardSound(tpl, t, fresh) {
   cardAudio._tpl = tpl;
   cardAudio.volume = Math.max(0, Math.min(1, tpl.volume ?? 0.8)) * S.volume;
   cardAudio.muted = S.muted || S.userMute;
-  const dur = cardAudio.duration;
+  const dur = tpl.sound_len || cardAudio.duration;     // the server's: the same for everyone
+  if (tpl.loop && dur > 0) t %= dur;                    // a hold song, round and round
   if (Number.isFinite(dur) && t >= dur) { if (!cardAudio.paused) cardAudio.pause(); return; }
   // paused (not loaded yet, or play() refused): tried again once a second,
   // not every frame

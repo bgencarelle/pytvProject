@@ -231,6 +231,7 @@ class TVEmulator:
         self._overlay_shown = False
         self._pause_key     = None
         self._sound_len: dict = {}             # cards' sounds: their length
+        self._song_again = None                # when a hold song starts over
         self.guide          = LocalGuide()                    # the Guide and Today channels
         self._guide_rows    = None                            # (ch_mgr, its rows)
         if not hasattr(config, "SHOW_OVERLAYS"):
@@ -395,6 +396,7 @@ class TVEmulator:
     def _card_sound(self, ch: int, now: float) -> None:
         """A card's sound (its template's, movies/sounds), from the card's
         place in the schedule – none: silence."""
+        self._song_again = None
         card = _card_now(self.ch_mgr, ch, self.ref_time, now)
         fp = None
         if card and card[3]["sound"]:
@@ -404,10 +406,13 @@ class TVEmulator:
             return
         if fp not in self._sound_len:
             self._sound_len[fp] = _probe_len(fp)
-        t = card[2]
-        if self._sound_len[fp] and t >= self._sound_len[fp] - 0.05:
+        n = self._sound_len[fp] or 0.0
+        t = cards.sound_at(card[3], card[2], n)
+        if t is None:
             self.player.close()                 # it is over already
             return
+        if card[3]["loop"] and n:               # a hold song: from the top again then
+            self._song_again = now + n - t
         self._set_vol(card[3]["volume"])
         self.player.open(fp, t, at=now)
 
@@ -837,6 +842,8 @@ class TVEmulator:
                 self._draw_guide()              # it rolls: every frame
                 redraw = True
             elif self.phase == "normal" and self.curr_path == PAUSE_SENTINEL:
+                if self._song_again and time.time() >= self._song_again:
+                    self._card_sound(self.curr_ch, time.time())      # its hold song, from the top
                 key = _pause_card_key(self.ch_mgr, self.curr_ch,
                                       self.ref_time)
                 if key != self._pause_key or self._dirty or live or changed:

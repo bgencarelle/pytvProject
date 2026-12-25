@@ -240,6 +240,12 @@ def _channel(path: str, root: str, stats, fresh, tpls, pauses, site_names):
         site_names = normalize_file_text(site.get("file_text"))["names"] if site_names is None else site_names
     st = _read_json(os.path.join(path, SETTINGS_FILE))
     old = _old_playlist(path)
+    hold = cards.hold_name(st)
+    if hold and not st.get("follow") and not channel_videos(path):   # no videos, on purpose: one long card
+        tpl = tpls.get(hold) or tpls[cards.HOLD]
+        fp = os.path.join(root, cards.CARD_SOUND_DIR, tpl["sound"])
+        song = video_duration_us(fp) if tpl["sound"] and tpl["loop"] and os.path.isfile(fp) else 0
+        return st, old, ([PAUSE_SENTINEL], [cards.hold_us(song)], {}, [tpl["name"]])
     if st.get("follow"):                      # plays its source's timeline
         return st, old, None
     known = None if fresh else old.get("probe")

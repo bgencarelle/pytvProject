@@ -347,7 +347,7 @@ def state(lib: Library) -> dict:
         # empty chan_NN folders (bootstrap.sh makes 57) are not channels
         # (a channel that follows another has no videos of its own)
         "channels": {str(ch): items for ch, d in sorted(chan_dirs.items())
-                     if (items := _items(lib, d, memo)) or _follows(d)},
+                     if (items := _items(lib, d, memo)) or _on_purpose(d)},
         "hidden": {name: _items(lib, d, memo)
                    for name, d in sorted(hidden_dirs.items())},
         "site": site,
@@ -394,6 +394,16 @@ def renders(lib: Library) -> dict:
                 count[str(rung)] = count.get(str(rung), 0) + 1
     return {"rungs": [{"name": r, "videos": n} for r, n in sorted(count.items(), key=lambda x: -int(x[0]))],
             "with_copies": len(cp.entry), "originals_gone": len(cp.gone)}
+
+
+def _on_purpose(d: str) -> bool:
+    """A channel without videos that is one all the same: it follows
+    another, or shows its hold card (cards.hold_name)."""
+    try:
+        with open(os.path.join(d, SETTINGS_FILE), encoding="utf-8") as f:
+            return bool(_follows(d) or cards.hold_name(json.load(f)))
+    except (OSError, ValueError):
+        return False
 
 
 def _follows(d: str) -> str:
@@ -647,7 +657,7 @@ def _settings(lib: Library, d: str, site: dict | None = None,
     site = site or _site(lib)
     rules = cards.channel_rules(st, bool(site["pause_cards"]),
                                 _template_names(lib, site) if names is None else names)
-    return {"cards": rules, "follow": _follows(d), "card": card,
+    return {"cards": rules, "follow": _follows(d), "card": card, "hold": cards.hold_name(st) or "",
             "captions": {"on": bool(cap.get("on", True)), "font": font,
                          "size": size},
             "badge": badge, "title": title, "name": name, "transition": trans,
@@ -759,7 +769,7 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
     shift = normalize_shift(st.get("shift"))
     number = normalize_number(st.get("number")) if _hidden_folder(lib, d) else None
     if (not rules and not name and not cap and not badge and not title and not chname
-            and not trans and not meta and not shift and number is None):
+            and not trans and not meta and not shift and number is None and not st.get("hold")):
         if os.path.isfile(sf):
             os.remove(sf)                          # defaults: no file needed
         return
@@ -782,6 +792,8 @@ def _write_settings(lib: Library, d: str, st: dict) -> None:
         data["meta"] = meta
     if shift:
         data["shift"] = shift
+    if st.get("hold"):                 # without videos on purpose: the card it shows then
+        data["hold"] = str(st["hold"])[:40]
     if number is not None:
         data["number"] = number        # a hidden channel's: where viewers who opened it find it
     with open(sf, "w", encoding="utf-8") as f:
@@ -1124,8 +1136,8 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
             name, n = f"{base} ({n}){ext}", n + 1
         os.symlink(_link_target(lib, real, d), os.path.join(d, name))
 
-    if settings is not None and settings.get("follow"):
-        os.makedirs(d, exist_ok=True)               # no videos: plays its source's
+    if settings is not None and (settings.get("follow") or settings.get("hold")):
+        os.makedirs(d, exist_ok=True)               # no videos: plays its source's, or its hold card
         _write_settings(lib, d, settings)
     elif os.path.isdir(d) and any(True for _ in _videos(d)):
         if settings is not None:
@@ -1266,7 +1278,7 @@ def _apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
         _write_site(lib, plan["site"])
     settings = plan.get("settings", {})
     dirs = {ch: d for ch, d in lib.chan_dirs().items()
-            if ch in want or any(True for _ in _videos(d)) or _follows(d)}   # skip empty ones
+            if ch in want or any(True for _ in _videos(d)) or _on_purpose(d)}   # skip empty ones
     for ch in sorted(set(dirs) | set(want)):
         _apply_one(lib, f"channel {ch}",
                    dirs.get(ch) or os.path.join(lib.movies, f"chan_{ch:02d}"),

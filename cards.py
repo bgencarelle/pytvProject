@@ -60,7 +60,7 @@ TEXT_DEFAULT = {"text": "", "font": None, "size": 5.0, "color": "#fbde15",
                 "box_color": "#000000", "box_alpha": 0.6, "pos": "c"}
 TEMPLATE_DEFAULT = {"name": "Card", "sec": 3.0, "fade_in": 0.0, "fade_out": 0.0,
                     "bg": "#000000", "image": True, "fit": "contain",
-                    "sound": "", "volume": 0.8, "texts": []}
+                    "sound": "", "volume": 0.8, "loop": False, "texts": []}
 _RANGES = {"sec": (0.5, 60.0), "fade_in": (0.0, 10.0), "fade_out": (0.0, 10.0), "volume": (0.0, 1.0)}
 _TEXT_RANGES = {"size": (1.0, 30.0), "outline": (0.0, 25.0), "box_alpha": (0.0, 1.0)}
 
@@ -82,8 +82,36 @@ BUILTIN = [
     {"name": "Missing video", "sec": 10.0, "image": True,
      "texts": [{"text": "Please stand by", "size": 9.0, "pos": "c"},
                {"text": "{next_person}\n{next_phrase}", "size": 4.5, "pos": "b3"}]},
+    # a channel that has no videos on purpose (channel.json "hold"), all the time
+    {"name": "Hold", "sec": 10.0, "image": True,
+     "texts": [{"text": "{name}", "size": 9.0, "pos": "c"}]},
 ]
 HOLDER = "Missing video"
+HOLD = "Hold"
+HOLD_SEC = 3600                          # about how long a hold channel's one card is
+
+
+def hold_name(st: dict) -> str | None:
+    """The template a channel without videos shows (channel.json "hold":
+    true, or a template's name); None: it isn't one."""
+    h = st.get("hold") if isinstance(st, dict) else None
+    return h if isinstance(h, str) and h else HOLD if h is True else None
+
+
+def hold_us(song_us: int) -> int:
+    """How long that card is: whole rounds of its song, about an hour, so
+    the song goes round without a jump where the card starts again."""
+    if song_us <= 0:
+        return HOLD_SEC * 1_000_000
+    return song_us * max(1, -(-HOLD_SEC * 1_000_000 // song_us))
+
+
+def sound_at(tpl: dict, t: float, length: float) -> float | None:
+    """Where a card's sound is, *t* seconds into the card (None: over): the
+    same rule as web/player.js cardSound."""
+    if tpl.get("loop") and length > 0:
+        return t % length
+    return t if not length or t < length - 0.05 else None
 BUILTIN_NAMES = [t["name"] for t in BUILTIN]
 DEFAULT_TEMPLATE = "Classic"
 
@@ -135,6 +163,8 @@ def normalize_template(t, positions) -> dict | None:
         out["fit"] = t["fit"]
     snd = t.get("sound")
     out["sound"] = os.path.basename(snd) if isinstance(snd, str) and SOUND_RE.search(snd) else ""
+    # a hold song: round and round for as long as the card shows
+    out["loop"] = bool(t.get("loop", name in (HOLDER, HOLD)))
     texts = t.get("texts") if isinstance(t.get("texts"), list) else []
     out["texts"] = [normalize_text(x, positions) for x in texts[:MAX_TEXTS]]
     return out
