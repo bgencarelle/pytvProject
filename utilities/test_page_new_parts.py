@@ -42,6 +42,7 @@ def main() -> int:
     with open(os.path.join(mov, "chan_02", "channel.json"), "w") as f:
         json.dump({"hold": True, "name": "Attic"}, f)
     kiosks.FILE = os.path.join(top, ".kiosks.json")
+    configure.RUN_FILE = os.path.join(top, ".run")            # not this folder's own
     configure.stored_token = lambda new=False: "t" * 24
     import socket
     with socket.socket() as s:
