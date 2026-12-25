@@ -150,16 +150,6 @@ def cue_at(cues, t: float) -> str | None:
 
 
 # ── fonts ─────────────────────────────────────────────────────────────────
-def font_name(path: str) -> str:
-    """'Family Style' from the font file, else its file name."""
-    try:
-        from PIL import ImageFont
-        fam, style = ImageFont.truetype(path, 12).getname()
-        return f"{fam} {style}".strip() if style and style not in ("Regular", "Book") else fam
-    except Exception:
-        return os.path.splitext(os.path.basename(path))[0]
-
-
 _FACES: dict = {}
 
 
@@ -198,37 +188,17 @@ def font_faces(path: str) -> dict:
             if (fam, k) in styles and os.path.abspath(styles[(fam, k)]) != os.path.abspath(path)}
 
 
-def system_font_dirs() -> list[str]:
-    home = os.path.expanduser("~")
-    if sys.platform == "darwin":
-        return ["/System/Library/Fonts", "/Library/Fonts", f"{home}/Library/Fonts"]
-    return ["/usr/share/fonts", "/usr/local/share/fonts",
-            f"{home}/.local/share/fonts", f"{home}/.fonts"]
-
-
-def scan_fonts(dirs: list[str]) -> list[dict]:
-    """[{path, name}] for every .ttf/.otf under *dirs* (recursive)."""
-    out, seen = [], set()
-    for top in dirs:
-        for d, subs, files in os.walk(top):
-            subs[:] = [s for s in subs if not s.startswith(".")]
-            for n in sorted(files):
-                if FONT_RE.search(n) and not n.startswith("."):
-                    fp = os.path.realpath(os.path.join(d, n))
-                    if fp not in seen:
-                        seen.add(fp)
-                        out.append({"path": fp, "name": font_name(fp)})
-    out.sort(key=lambda f: f["name"].lower())
-    return out
-
-
-# ── the words' default font: Century Schoolbook ───────────────────────────
-# Words on the video (captions, a channel's title and its second line, the
-# words on cards) use it when nothing else is chosen: URW's C059, a free
-# Century Schoolbook (Debian/Ubuntu: fonts-urw-base35).  A copy in
-# movies/fonts wins; without either, DejaVu Sans as before.
-WORDS_FONT = "C059-Roman.otf"
-WORDS_FONT_NAME = "Century Schoolbook"
+# ── the words' font: Century Schoolbook, plain or bold ────────────────────
+# The only fonts there are: every word on the screen is one of the two (the
+# channel number alone has the TV's own, display.get_font).  Settings name
+# them by FONT_KEYS; any other name is read as the one it is nearest to.
+# The file: movies/fonts first (Monotype's, not in the repository: a clone
+# brings them), else URW's C059, a free Century Schoolbook (Debian/Ubuntu:
+# fonts-urw-base35).
+FONT_KEYS = {"regular": "CenturySchoolbookRegular.ttf", "bold": "CenturySchoolbookBold.ttf"}
+FONT_NAMES = {"regular": "Century Schoolbook", "bold": "Century Schoolbook Bold"}
+_FREE = {"regular": "C059-Roman.otf", "bold": "C059-Bold.otf"}
+WORDS_FONT_NAME = FONT_NAMES["regular"]
 WORDS_COLOR = "#fbde15"                 # yellow, 251 222 21
 WORDS_OUTLINE = 6.0                     # black outline, % of the letters' size
 _WORDS_FONT_DIRS = ("/usr/share/fonts/opentype/urw-base35", "/usr/share/fonts/urw-base35",
@@ -236,13 +206,27 @@ _WORDS_FONT_DIRS = ("/usr/share/fonts/opentype/urw-base35", "/usr/share/fonts/ur
                     os.path.expanduser("~/Library/Fonts"), "/Library/Fonts", "/opt/homebrew/share/fonts")
 
 
+def font_key(name) -> str | None:
+    """A setting's font → its FONT_KEYS name (None: none chosen)."""
+    if not isinstance(name, str) or not name:
+        return None
+    return FONT_KEYS["bold" if "bold" in os.path.basename(name).lower() else "regular"]
+
+
+def font_file(movies: str, name=None) -> str | None:
+    """The file of a setting's font; none chosen: the plain one.  (None:
+    neither movies/fonts nor this machine has it.)"""
+    kind = "bold" if font_key(name) == FONT_KEYS["bold"] else "regular"
+    own = os.path.join(movies, FONT_DIR)
+    for d, n in [(own, FONT_KEYS[kind]), (own, _FREE[kind])] + [(d, _FREE[kind]) for d in _WORDS_FONT_DIRS]:
+        if os.path.isfile(os.path.join(d, n)):
+            return os.path.join(d, n)
+    return None
+
+
 def words_font(movies: str) -> str | None:
     """The file of the words' default font (None: not installed)."""
-    for d in (os.path.join(movies, FONT_DIR),) + _WORDS_FONT_DIRS:
-        fp = os.path.join(d, WORDS_FONT)
-        if os.path.isfile(fp):
-            return fp
-    return None
+    return font_file(movies)
 
 
 # ── drawing (local player) ────────────────────────────────────────────────

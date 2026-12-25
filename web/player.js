@@ -1519,7 +1519,7 @@ function showPause(chan, idx, offUs) {
       d.style.cssText = `font-size:calc(var(--h)*${b.size});color:${b.color};text-shadow:${outline(b.outline, b.outline_color)};` +
         `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
         `background:${b.box ? hexA(b.box_color, b.box_alpha) : 'transparent'};` +
-        (fam ? `font-family:"${fam}","DejaVu Sans",Arial,sans-serif;` : '');
+        (fam ? `font-family:"${fam}","Century Schoolbook", C059, serif;` : '');
       d._tpl = texts[i] || '';
       d._pos = b.pos;
       inner.append(d);
@@ -1722,7 +1722,7 @@ function drawTitle(t) {
     `text-shadow:${outline(ti.outline, ti.outline_color)};` +
     `text-align:${ax === 0 ? 'left' : ax === 1 ? 'right' : 'center'};` +
     'background:transparent;padding:0;' +
-    (fam ? `font-family:"${fam}","DejaVu Sans",Arial,sans-serif;` : '');
+    (fam ? `font-family:"${fam}","Century Schoolbook", C059, serif;` : '');
   if (el.dataset.css !== css) { el.style.cssText = css; el.dataset.css = css; }
   if (el.children.length !== 2) el.replaceChildren(document.createElement('div'), document.createElement('div'));
   const [tEl, uEl] = el.children;
@@ -2060,7 +2060,7 @@ function showNotice(n) {
   const a = Math.round(n.box_alpha * 255).toString(16).padStart(2, '0');
   const fam = capFont((chanOf(S.ch) || {}).caption_font);
   el.textContent = n.text;
-  Object.assign(el.style, { color: n.color, background: n.box_color + a, fontSize: `calc(var(--h) * ${n.size})`, fontFamily: fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '' });
+  Object.assign(el.style, { color: n.color, background: n.box_color + a, fontSize: `calc(var(--h) * ${n.size})`, fontFamily: fam ? `"${fam}", "Century Schoolbook", C059, serif` : '' });
   if (left < 86400 * 20) showNotice.t = setTimeout(showNotice, left * 1000, null);
 }
 function drawCaptions() {
@@ -2083,7 +2083,7 @@ function drawCaptions() {
       const cues = SUBS.get(url);
       if (cues) text = cueAt(cues, active.currentTime);
       const fam = capFont(chan.caption_font);
-      const ff = fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '';
+      const ff = fam ? `"${fam}", "Century Schoolbook", C059, serif` : '';
       if (el.dataset.ff !== ff) { el.style.fontFamily = ff; el.dataset.ff = ff; }
       const fs = `calc(var(--h) * ${chan.caption_size || 4.5})`;
       if (el.dataset.fs !== fs) { el.style.fontSize = fs; el.dataset.fs = fs; }
@@ -2204,7 +2204,7 @@ const GUIDE_LOOK = { title: 'Guide', size: 100, spotlight: true, font: null, bg:
 function guideLookVars() {
   const L = { ...GUIDE_LOOK, ...(chanOf(S.ch).look || {}) };
   const ff = capFont(L.font, L.faces);
-  const fam = (ff ? `"${ff}", ` : '') + '"DejaVu Sans", Arial, sans-serif';
+  const fam = (ff ? `"${ff}", ` : '') + '"Century Schoolbook", C059, serif';
   const vars = `--g-bg:${L.bg};--g-fg:${L.fg};--g-accent:${L.accent};--g-bar:${L.bar};--g-now:${L.now_bar};--g-bt:${L.bar_text};font-family:${fam.replace(/"/g, "'")}`;
   if (gEl.dataset.vars !== vars) { gEl.style.cssText = vars; gEl.dataset.vars = vars; }
   return { L, fam };

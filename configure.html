@@ -228,12 +228,8 @@
   <p class="hint" style="margin:.2rem 0 .4rem">What a viewer sees when the browser wants a tap before it will play – an iPhone, or a browser that won't play by itself: big words with a hint under them. Its words, font, size and colours; the background one colour or a gradient from top to bottom. The local player doesn't show it.</p>
   <div id="startset"></div>
   <h2>Captions – every channel</h2>
-  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font and size are set per channel (Channel looks tab); the default font is Century Schoolbook.</p>
+  <p class="hint" style="margin:.2rem 0 .4rem">The colour of the captions and the outline around the letters, in both players. Font (Century Schoolbook or its bold) and size are set per channel (Channel looks tab).</p>
   <div id="capstyle"></div>
-  <h2>Fonts</h2>
-  <p class="hint" style="margin:.2rem 0 .4rem">Fonts in movies/fonts can be used for badges and captions, in both players. Add .ttf or .otf files here (up to 32 MB each).</p>
-  <div id="drop">Drop font files here, or <input type="file" id="fontfile" accept=".ttf,.otf" multiple></div>
-  <div id="fontlist"></div>
   <h2>Remote control</h2>
   <p class="hint" style="margin:.2rem 0 .4rem">Lets a TV remote, an IR remote on a Raspberry Pi (utilities/remote_bridge.py) or any script change channels on one screen of the site. Open that screen with <code>?remote=&lt;name&gt;</code>; the remote sends to that name with this key. Keep the key to yourself – whoever has it can change channels on your screens (only on screens opened with ?remote=). The local player (main.py) needs no key for commands from its own machine.</p>
   <div id="remotekey"></div>
@@ -460,7 +456,7 @@ function loadWordsFont() {
     .then(ff => { document.fonts.add(ff); redrawPreviews(); }).catch(() => {});
 }
 // the font the players use for words when none is picked
-const wordsCss = () => (S.wordsFont && S.wordsFont.found ? `"${WORDS_FAM}",` : '') + '"DejaVu Sans",Arial,sans-serif';
+const wordsCss = () => (S.wordsFont && S.wordsFont.found ? `"${WORDS_FAM}",` : '') + 'C059,serif';
 function redrawPreviews() { drawPreview(); if (S.tab === 'cards') drawCard(); if (S.tab === 'look') { renderCapStyle(); renderStart(); } }
 // an outline of pct % of the font size, as the players draw it
 function outlineCss(pct, color) {
@@ -578,29 +574,15 @@ const settingsOf = k => {
   if (!st.meta) st.meta = { names: {}, markers: {}, videos: {} };
   return st;
 };
-let FONTS = null;                  // { folder: [{file, name}], other: [{path, name}] }
-const fontValue = f => !f ? '' : f.folder ? 'f:' + f.folder : 'p:' + f.path;
-function fontFromValue(v) {
-  if (v.startsWith('f:')) return { folder: v.slice(2) };
-  if (v.startsWith('p:')) return { path: v.slice(2) };
-  return null;
-}
-// words: the default is the words' font (Century Schoolbook) – captions, titles, cards
-function fontSelect(cap, after, words) {
-  const sel = el('select', { title: 'Font', onchange: e => { cap.font = fontFromValue(e.target.value); markDirty(); if (after) after(); } });
-  const W = S.wordsFont || {};
-  sel.append(el('option', { value: '', textContent: words ? `Default font (${W.name || 'Century Schoolbook'}${W.found ? '' : ' – not installed, DejaVu Sans for now'})` : 'Default font (DejaVu Sans / Arial)',
-                            title: words && !W.found ? 'Install the fonts-urw-base35 package (bootstrap.sh does), or put C059-Roman.otf in movies/fonts' : '' }));
-  if (FONTS) {
-    const g1 = el('optgroup', { label: 'movies/fonts' }), g2 = el('optgroup', { label: 'Other fonts (copied into movies/fonts when saved)' });
-    for (const f of FONTS.folder) g1.append(el('option', { value: 'f:' + f.file, textContent: `${f.name} (${f.file})` }));
-    for (const f of FONTS.other) g2.append(el('option', { value: 'p:' + f.path, textContent: f.name, title: f.path }));
-    if (FONTS.folder.length) sel.append(g1);
-    if (FONTS.other.length) sel.append(g2);
-  } else {
-    sel.append(el('option', { value: fontValue(cap.font), textContent: cap.font ? (cap.font.folder || cap.font.path) : '…' }));
-  }
-  sel.value = fontValue(cap.font);
+// The only fonts there are (captions.py FONT_KEYS): Century Schoolbook and
+// its bold – and, for the channel number (*tv*), the TV's own.
+const FONT_KEYS = [['CenturySchoolbookRegular.ttf', 'Century Schoolbook'], ['CenturySchoolbookBold.ttf', 'Century Schoolbook Bold']];
+const isBold = f => !!f && /bold/i.test(f.folder || '');
+function fontSelect(cap, after, tv) {
+  const sel = el('select', { title: 'Font', onchange: e => { cap.font = e.target.value ? { folder: e.target.value } : null; markDirty(); if (after) after(); } });
+  if (tv) sel.append(el('option', { value: '', textContent: 'TV channel font' }));
+  for (const [value, textContent] of FONT_KEYS) sel.append(el('option', { value, textContent }));
+  sel.value = tv && !cap.font ? '' : FONT_KEYS[isBold(cap.font) ? 1 : 0][0];
   return sel;
 }
 
@@ -608,12 +590,11 @@ function fontSelect(cap, after, words) {
 const PREVIEW_FONTS = new Map();
 function previewFont(f) {                 // a FontFace for a chosen font, by its value
   if (!f) return null;
-  const v = fontValue(f);
+  const v = FONT_KEYS[isBold(f) ? 1 : 0][0];
   if (!PREVIEW_FONTS.has(v)) {
     const fam = 'pv-' + PREVIEW_FONTS.size;
     PREVIEW_FONTS.set(v, fam);
-    const q = f.folder ? 'folder=' + encodeURIComponent(f.folder) : 'path=' + encodeURIComponent(f.path);
-    new FontFace(fam, `url("api/fontfile?${q}&t=${encodeURIComponent(TOKEN)}")`).load()
+    new FontFace(fam, `url("api/fontfile?folder=${v}&t=${encodeURIComponent(TOKEN)}")`).load()
       .then(ff => { document.fonts.add(ff); redrawPreviews(); }).catch(() => status('⚠ could not load that font for the preview'));
   }
   return PREVIEW_FONTS.get(v);
@@ -677,7 +658,7 @@ function badgeEditor(st) {
       el('div', {}, presetSel),
       el('label', {}, 'Text ', el('input', { value: b.text, maxLength: 80, style: 'width:16em', placeholder: 'CH {n}', oninput: e => { b.text = e.target.value || 'CH {n}'; ch(); } }),
         el('span', { className: 'muted', textContent: ' {n} = channel number, {name} = its name' })),
-      el('label', {}, 'Font ', fontSelect(b, drawPreview), ' size ', num('size', 1, 30, 0.2, '4.5em'), ' % of screen height'),
+      el('label', {}, 'Font ', fontSelect(b, drawPreview, true), ' size ', num('size', 1, 30, 0.2, '4.5em'), ' % of screen height'),
       el('label', {}, 'Colour ', el('input', { type: 'color', value: b.color, oninput: e => { b.color = e.target.value; ch(); } }), ' place ', pos),
       el('label', {}, el('input', { type: 'checkbox', checked: b.box, onchange: e => { b.box = e.target.checked; ch(); } }), ' box behind it ',
         el('input', { type: 'color', value: b.box_color, oninput: e => { b.box_color = e.target.value; ch(); } }),
@@ -724,7 +705,7 @@ function titleEditor(st) {
     el('div', {}, titlePicker(p => { st.title = withLook(t, p); markDirty(); render(); status(`Title look “${p.name}” applied.`); },
                               () => ({ style: titleLook(t) }), t)),
     el('label', {}, 'Place ', pos, ' for ', num('sec', 1, 30, 0.5, '4em'), ' s (fades in and out)'),
-    el('label', {}, 'Font ', fontSelect(t, drawPreview, true), ' size ', num('size', 1, 30, 0.5, '4.5em'), ' % of screen height'),
+    el('label', {}, 'Font ', fontSelect(t, drawPreview), ' size ', num('size', 1, 30, 0.5, '4.5em'), ' % of screen height'),
     el('label', {}, 'Colour ', el('input', { type: 'color', value: t.color, oninput: e => { t.color = e.target.value; ch(); } }),
       ' outline ', el('input', { type: 'color', value: t.outline_color, oninput: e => { t.outline_color = e.target.value; ch(); } }),
       ' thickness ', el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: t.outline, oninput: e => { t.outline = Number(e.target.value); ch(); } })),
@@ -979,7 +960,7 @@ const GUIDE_COLOURS = [['bg', 'Background'], ['fg', 'Words'], ['accent', 'Number
 // picture of it, with the first channels' words
 function guideLook(sample, G = S.guide) {
   const day = G === S.today, fam = previewFont(G.font);
-  const ff = (fam ? `"${fam}",` : '') + '"DejaVu Sans",Arial,sans-serif';
+  const ff = (fam ? `"${fam}",` : '') + wordsCss();
   const k = G.size / 100;
   const pic = el('div', { style: `width:min(32rem,100%);aspect-ratio:16/9;box-sizing:border-box;padding:.6rem;overflow:hidden;border-radius:.3rem;` +
     `background:${G.bg};color:${G.fg};font-family:${ff};display:flex;flex-direction:column;gap:.35rem` });
@@ -1174,7 +1155,7 @@ function renderStart() {
     const k = s.size / 100;
     pic.style.background = s.bg2 ? `linear-gradient(${s.bg}, ${s.bg2})` : s.bg;
     pic.style.color = s.fg;
-    pic.style.fontFamily = (fam ? `"${fam}",` : '') + 'monospace';
+    pic.style.fontFamily = (fam ? `"${fam}",` : '') + wordsCss();
     title.style.fontSize = `${8 * k}cqh`; title.textContent = s.title;
     hint.style.fontSize = `${2.5 * k}cqh`; hint.style.color = s.hint_color; hint.textContent = s.hint;
   };
@@ -1188,7 +1169,7 @@ function renderStart() {
         oninput: e => { s.title = e.target.value.split('\n').slice(0, 3).join('\n'); ch(); } })),
       el('label', { title: 'Empty: none' }, 'Hint under them ', el('input', { type: 'text', maxLength: 120, value: s.hint, style: 'width:100%',
         oninput: e => { s.hint = e.target.value; ch(); } })),
-      el('label', {}, 'Font ', (sel => { sel.options[0].textContent = 'Default font (monospace)'; return sel; })(fontSelect(s, () => renderStart()))),
+      el('label', {}, 'Font ', fontSelect(s, () => renderStart())),
       el('label', { title: 'The words scale with the screen; this makes them bigger or smaller' }, `Size ${s.size}% `,
         el('input', { type: 'range', min: 50, max: 200, step: 5, value: s.size, onchange: e => { s.size = Number(e.target.value); markDirty(); renderStart(); } })),
       presetPicker({ label: 'Start screen colours', ready: START_LOOKS, hint: 'Ready-made colours', inUse: p => sameAs(s, p.look),
@@ -1325,23 +1306,6 @@ function transitionEditor(L, changed, title) {
 }
 
 // ── the Look & fonts tab ────────────────────────────────────────────────
-function fontUsers(file) {
-  const out = [];
-  for (const k of keys()) {
-    const st = settingsOf(k);
-    if (st.captions.font && st.captions.font.folder === file) out.push(`${label(k)} captions`);
-    if (st.badge.font && st.badge.font.folder === file) out.push(`${label(k)} badge`);
-    if (st.title && st.title.font && st.title.font.folder === file) out.push(`${label(k)} title`);
-  }
-  for (const p of S.presets || []) if (p.style.font && p.style.font.folder === file) out.push(`preset “${p.name}”`);
-  for (const p of S.chPresets || []) for (const part of ['captions', 'badge', 'title'])
-    if (p.settings[part] && p.settings[part].font && p.settings[part].font.folder === file) out.push(`channel preset “${p.name}” ${part}`);
-  for (const p of S.titlePresets || []) if (p.style.font && p.style.font.folder === file) out.push(`title preset “${p.name}”`);
-  if (S.guide.font && S.guide.font.folder === file) out.push('the guide');
-  if (S.today.font && S.today.font.folder === file) out.push('the Today channel');
-  if (S.start.font && S.start.font.folder === file) out.push('the start screen');
-  return out;
-}
 const SHAPES = [['4:3', '4:3 – classic TV'], ['16:9', '16:9 – widescreen'], ['3:2', '3:2'], ['1:1', '1:1 – square'], ['auto', 'the whole window']];
 const shapeCss = () => { const m = /^([\d.]+):([\d.]+)$/.exec(S.screen.aspect); return m ? `${m[1]} / ${m[2]}` : '16 / 9'; };
 function renderScreen() {
@@ -1402,48 +1366,6 @@ function renderLook() {
   renderRemote();
   $('tryplayer').replaceChildren(el('a', { href: playerBase(), target: '_blank', rel: 'noopener', textContent: 'Open the player ↗' }));
   $('sitelook').replaceChildren(transitionEditor(S.siteLook, () => markDirty()));
-  const rows = (FONTS ? FONTS.folder : []).map(f => {
-    const users = fontUsers(f.file), fam = previewFont({ folder: f.file });
-    return el('div', { className: 'fontrow' },
-      el('div', { style: 'width:14rem' }, el('div', { textContent: f.name }), el('div', { className: 'hint', textContent: f.file })),
-      el('div', { className: 'sample', textContent: 'CH 01 · The quick brown fox 0123', style: `font-family:"${fam}",sans-serif` }),
-      el('span', { className: 'hint', textContent: users.length ? 'used: ' + users.join(', ') : 'not used yet' }),
-      el('button', { textContent: '✕', title: 'Delete this font from movies/fonts', onclick: () => removeFont(f.file, users) }));
-  });
-  if (!rows.length) rows.push(el('div', { className: 'muted', textContent: FONTS ? 'No fonts in movies/fonts yet.' : 'Reading fonts…' }));
-  $('fontlist').replaceChildren(...rows);
-}
-async function uploadFonts(files) {
-  for (const f of files) {
-    status(`Adding ${f.name}…`);
-    try {
-      const r = await fetch('api/font?name=' + encodeURIComponent(f.name), { method: 'POST', body: f,
-        headers: { 'X-Token': TOKEN, 'Content-Type': 'application/octet-stream' } });
-      const j = await r.json().catch(() => ({ error: r.status === 413 ? 'too big for the web server – see the README (setup_server.sh)' : r.statusText }));
-      if (!r.ok) throw new Error(j.error || r.statusText);
-      FONTS = j.fonts;
-      status(`Font ${j.file} added – pick it for a badge or captions on the Channel looks tab.`);
-    } catch (e) { status(`⚠ ${f.name}: ${e.message}`); }
-  }
-  renderLook();
-}
-async function removeFont(file, users) {
-  if (!confirm(`Delete ${file} from movies/fonts?` + (users.length ? `\nUsed by: ${users.join(', ')} – they go back to the default font.` : ''))) return;
-  try {
-    FONTS = (await api('api/font_remove', { file })).fonts;
-    for (const k of keys()) {
-      const st = settingsOf(k);
-      if (st.captions.font && st.captions.font.folder === file) st.captions.font = null;
-      if (st.badge.font && st.badge.font.folder === file) st.badge.font = null;
-      if (st.title && st.title.font && st.title.font.folder === file) st.title.font = null;
-    }
-    for (const p of [...(S.presets || []), ...(S.titlePresets || [])]) if (p.style.font && p.style.font.folder === file) p.style.font = null;
-    for (const p of S.chPresets || []) for (const part of ['captions', 'badge', 'title'])
-      if (p.settings[part] && p.settings[part].font && p.settings[part].font.folder === file) p.settings[part].font = null;
-    if (users.length) markDirty();
-    status(`${file} deleted.` + (users.length ? ' Press Save to keep the default font where it was used.' : ''));
-    renderLook();
-  } catch (e) { status('⚠ ' + e.message); }
 }
 function showTab(t) {               // 'ch': channels' videos · 'chlook': their looks · 'look': the site's
   S.tab = t;
@@ -1462,10 +1384,6 @@ $('tabch').onclick = () => showTab('ch');
 $('tabchlook').onclick = () => showTab('chlook');
 $('tablook').onclick = () => showTab('look');
 $('tabwatch').onclick = () => showTab('watch');
-$('fontfile').onchange = e => { uploadFonts([...e.target.files]); e.target.value = ''; };
-$('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
-$('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
-$('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('over'); uploadFonts([...e.dataTransfer.files]); });
 
 // which channels already use a file (to make reuse visible)
 const usedIn = real => keys().filter(k => S.plan[k].some(e => e.real === real));
@@ -1822,7 +1740,7 @@ function renderChLooks() {
       el('label', {}, el('input', { type: 'checkbox', checked: st.captions.on,
                                     onchange: e => { st.captions.on = e.target.checked; markDirty(); } }),
          ` Captions (.srt) – ${S.plan[S.ch].filter(e => e.subs).length} of ${S.plan[S.ch].length} videos have one`),
-      fontSelect(st.captions, null, true),
+      fontSelect(st.captions, null),
       el('span', { className: 'muted', style: 'font-size:.85em', title: 'The list is read when this page loads' },
          'More fonts: add them on the Look & fonts tab.'),
       el('label', {}, 'size ', el('input', { type: 'number', min: 1, max: 20, step: 0.5, value: st.captions.size, style: 'width:4.5em',
@@ -2121,7 +2039,7 @@ function renderCards() {
       ta,
       el('div', { className: 'presets' }, el('span', { className: 'muted', textContent: 'Put in:' }),
         ...words.map(([w, tip]) => el('button', { type: 'button', textContent: `{${w}}`, title: tip, style: 'font-size:.8em;padding:.05rem .4rem;font-family:monospace', onclick: () => put(w) }))),
-      el('div', { className: 'crow' }, 'Place ', pos(x), ' font ', fontSelect(x, () => ch(), true), ' size ', num(x, 'size', 1, 30, 0.5, '4.5em'), ' %'),
+      el('div', { className: 'crow' }, 'Place ', pos(x), ' font ', fontSelect(x, () => ch()), ' size ', num(x, 'size', 1, 30, 0.5, '4.5em'), ' %'),
       el('div', { className: 'crow' }, 'Colour ', el('input', { type: 'color', value: x.color, oninput: e => { x.color = e.target.value; ch(); } }),
         ' outline ', el('input', { type: 'color', value: x.outline_color, oninput: e => { x.outline_color = e.target.value; ch(); } }),
         ' ', el('input', { type: 'range', min: 0, max: 25, step: 0.5, value: x.outline, title: 'Thickness, % of the letters\' size', oninput: e => { x.outline = Number(e.target.value); ch(); } }),
@@ -2694,7 +2612,6 @@ async function xImport(apply) {
     }
     XFILE = null; $('ximport').value = ''; $('xapply').hidden = true;
     loadState(j.state); rerender(); markDirty(false);
-    api('api/fonts').then(f => { FONTS = f; rerender(); }).catch(() => {});   // it may have brought fonts
     const bad = j.channels.filter(c => !c.same).map(c => c.dir);
     status((bad.length ? `Imported – ${bad.join(', ')} not the same timeline.` : 'Imported – every channel on the same timeline.')
            + (j.player && j.player.length ? '\n' + j.player.join('\n') : ''));
@@ -2727,7 +2644,6 @@ addEventListener('beforeunload', e => { if (S.dirty) e.preventDefault(); });
 (async () => {
   try {
     loadState(await api('api/state'));
-    api('api/fonts').then(f => { FONTS = f; if (S.tab === 'look' || S.tab === 'cards') rerender(); else renderChannels(); }).catch(() => {});
     await browse(0, '');
   } catch (e) {
     status('⚠ ' + e.message);

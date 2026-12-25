@@ -80,8 +80,8 @@ def normalize_badge(b) -> dict:
     out = dict(BADGE_DEFAULT)
     if isinstance(b.get("text"), str):
         out["text"] = b["text"].replace("\n", " ")[:80]
-    if isinstance(b.get("font"), str) and b["font"]:
-        out["font"] = os.path.basename(b["font"])
+    if captions.font_key(b.get("font")):
+        out["font"] = captions.font_key(b["font"])
     for k, lo, hi in (("size", 1.0, 30.0), ("box_alpha", 0.0, 1.0)):
         try:
             out[k] = round(min(hi, max(lo, float(b.get(k, out[k])))), 3)
@@ -138,8 +138,8 @@ def normalize_title(t) -> dict:
     if isinstance(t.get("under"), str):
         lines = t["under"].replace("\r", "").split("\n")[:3]
         out["under"] = "\n".join(x[:120] for x in lines).strip()
-    if isinstance(t.get("font"), str) and t["font"]:
-        out["font"] = os.path.basename(t["font"])
+    if captions.font_key(t.get("font")):
+        out["font"] = captions.font_key(t["font"])
     for k, lo, hi in (("size", 1.0, 30.0), ("outline", 0.0, 25.0), ("box_alpha", 0.0, 1.0),
                       ("sec", 1.0, 30.0), ("under_size", 1.0, 30.0)):
         try:
@@ -274,7 +274,7 @@ GUIDE_DEFAULT = {"on": False,
                  "text": "{person}\n{phrase}",
                  # its look
                  "title": "",          # words at the top; "" = its name
-                 "font": None,         # a file in movies/fonts; None = DejaVu Sans
+                 "font": None,         # a file in movies/fonts; None = Century Schoolbook
                  "size": 100,          # its words' size, % of the usual
                  "spotlight": True,    # a "now on" panel in the room the rows leave
                  "bg": "#0b1630", "fg": "#e8eefc", "accent": "#ffd34d",
@@ -308,8 +308,8 @@ def normalize_guide(g, default: dict = GUIDE_DEFAULT) -> dict:
         out["text"] = "\n".join(x[:120] for x in lines).strip()
     if isinstance(g.get("title"), str):
         out["title"] = " ".join(g["title"].split())[:80]
-    if isinstance(g.get("font"), str) and g["font"]:
-        out["font"] = os.path.basename(g["font"])
+    if captions.font_key(g.get("font")):
+        out["font"] = captions.font_key(g["font"])
     try:
         out["size"] = int(min(200, max(50, float(g.get("size", 100)))))
     except (TypeError, ValueError):
@@ -366,7 +366,7 @@ def normalize_caption_style(c) -> dict:
 # under them, on a background of one colour or a top-to-bottom gradient.
 START_DEFAULT = {"title": "PyTV",
                  "hint": "tap, click or press any key to start",
-                 "font": None,         # a file in movies/fonts; None = monospace
+                 "font": None,         # None = Century Schoolbook
                  "size": 100,          # the words' size, % of the usual
                  "bg": "#000000",
                  "bg2": "",            # the gradient's bottom colour; "" = none
@@ -380,8 +380,8 @@ def normalize_start(s) -> dict:
         out["title"] = "\n".join(" ".join(x.split()) for x in s["title"].replace("\r", "").split("\n")[:3]).strip()[:120]
     if isinstance(s.get("hint"), str):
         out["hint"] = " ".join(s["hint"].split())[:120]
-    if isinstance(s.get("font"), str) and s["font"]:
-        out["font"] = os.path.basename(s["font"])
+    if captions.font_key(s.get("font")):
+        out["font"] = captions.font_key(s["font"])
     try:
         out["size"] = int(min(200, max(50, float(s.get("size", 100)))))
     except (TypeError, ValueError):
@@ -919,6 +919,18 @@ class ChannelManager:
             self._gone[fp] = (now + 5, got)
         return got
 
+    def font_files(self) -> dict:
+        """What /fonts/ hands out: name → file, both fonts, their italics,
+        and the two by their settings' names (the page's own style sheet)."""
+        out = {}
+        for key in captions.FONT_KEYS.values():
+            fp = captions.font_file(self.root_dir, key)
+            if fp:
+                for x in (fp, *captions.font_faces(fp).values()):
+                    out[os.path.basename(x)] = x
+                out[key] = fp
+        return out
+
     def holder(self, chan: Channel, i: int) -> tuple[dict, list]:
         """The card in place of video *i* of *chan*, which isn't here: its
         template, and its words filled in ("next": that video)."""
@@ -960,21 +972,12 @@ class ChannelManager:
             chan.caption_size = min(20.0, max(1.0, float(cap.get("size", 4.5))))
         except (TypeError, ValueError):
             pass
-        font = cap.get("font")
-        if isinstance(font, str) and font:
-            fp = os.path.join(self.root_dir, "fonts", os.path.basename(font))
-            if os.path.isfile(fp):
-                chan.caption_font = fp
-        chan.caption_font = chan.caption_font or self.words_font
+        chan.caption_font = captions.font_file(self.root_dir, cap.get("font"))
         chan.badge = normalize_badge(st.get("badge"))
-        if chan.badge["font"]:
-            fp = os.path.join(self.root_dir, "fonts", chan.badge["font"])
-            chan.badge_font = fp if os.path.isfile(fp) else None
+        if chan.badge["font"]:                      # (none: the TV's own)
+            chan.badge_font = captions.font_file(self.root_dir, chan.badge["font"])
         chan.title = normalize_title(st.get("title"))
-        if chan.title["font"]:
-            fp = os.path.join(self.root_dir, "fonts", chan.title["font"])
-            chan.title_font = fp if os.path.isfile(fp) else None
-        chan.title_font = chan.title_font or self.words_font
+        chan.title_font = captions.font_file(self.root_dir, chan.title["font"])
         if isinstance(st.get("name"), str) and st["name"].strip():
             chan.name = st["name"].strip()[:40]
         if isinstance(st.get("transition"), dict):

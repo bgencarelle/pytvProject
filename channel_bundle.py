@@ -140,6 +140,17 @@ def _size(fp: str) -> int | None:
         return None
 
 
+def _century(root: str) -> list[str]:
+    """The words' fonts in movies/fonts (captions.FONT_KEYS), and their italics."""
+    import captions
+    d, out = os.path.join(root, FONT_DIR), []
+    for key in captions.FONT_KEYS.values():
+        fp = os.path.join(d, key)
+        if os.path.isfile(fp):
+            out += [key, *(os.path.basename(x) for x in captions.font_faces(fp).values())]
+    return out
+
+
 def _named_files(obj, key: str) -> set[str]:
     """Every string value of *key* anywhere in a settings tree (fonts, sounds)."""
     out: set[str] = set()
@@ -217,7 +228,9 @@ def export_bundle(root: str, channels: list[str] | None = None, quality: str | N
         # the fonts and sounds the settings name (card templates, captions,
         # badges, titles, guides, start screen)
         for sub, key in ((FONT_DIR, "font"), (SOUND_DIR, "sound")):
-            for name in sorted(_named_files(settings_all, key)):
+            # (the fonts: Century Schoolbook and its styles, always)
+            names = _named_files(settings_all, key) | (set(_century(root)) if key == "font" else set())
+            for name in sorted(names):
                 fp = os.path.join(root, sub, name)
                 if os.path.isfile(fp):
                     z.write(fp, f"{sub}/{name}")

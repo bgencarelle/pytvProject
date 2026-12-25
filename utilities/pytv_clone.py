@@ -369,6 +369,7 @@ def install(a, remote: Remote, found: str | None) -> str:
     if a.server:
         movies = a.remote_movies if a.what == "push" and a.remote_movies else None
         args = ["--movies", movies] if movies else []
+        args.append("--setup-always")     # the setup page too, as on the machine it comes from
         args += sum((["--domain", d] for d in a.domain), [])
         if a.domain:
             args.append("--certbot")      # its certificate too (its DNS must point there)

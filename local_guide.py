@@ -24,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import guide_model as gm
 
+import captions
+
 # the browser's defaults (web/player.js GUIDE_LOOK)
 GUIDE_LOOK = {"title": "Guide", "size": 100, "spotlight": True, "font": None, "bg": "#0b1630",
               "fg": "#e8eefc", "accent": "#ffd34d", "bar": "#1d3a78", "now_bar": "#2f5fc4",
@@ -64,7 +66,6 @@ class Fonts:
         pair = next((p for p in _DEJAVU if os.path.isfile(p[0])), (None, None))
         self.italic = self.bold_italic = None
         if fp and os.path.isfile(fp):
-            import captions
             faces = captions.font_faces(fp)
             self.reg, self.bold = fp, faces.get("bold", fp)
             self.fake_bold = "bold" not in faces
@@ -339,7 +340,7 @@ class LocalGuide:
         for k in ("bg", "fg", "accent", "bar", "now_bar", "bar_text"):
             if g.get(k):
                 L[k] = g[k]
-        fp = os.path.join(root, "fonts", L["font"]) if L["font"] else None
+        fp = captions.font_file(root, L["font"])
         fonts = self.fonts.get(fp)
         if fonts is None:
             fonts = self.fonts[fp] = Fonts(fp)

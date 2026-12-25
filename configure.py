@@ -120,12 +120,9 @@ TOKEN_FILE = os.path.join(HERE, ".setup-token")      # --stay: the link stays th
 # while this runs: its sign-in, so the player lets signed-in browsers try
 # out the picture versions (web_player.py is_tester; gone when this stops)
 RUN_FILE = os.path.join(HERE, ".setup-run")
-MAX_FONT = 32 << 20
 MAX_SOUND = 16 << 20
 # a channel another follows: "7" (numbered) or "~haru" (hidden)
 _FOLLOW_RE = re.compile(r"^(\d{1,3}|~[A-Za-z0-9][A-Za-z0-9_-]{0,39})$")
-# what a font file starts with: TrueType, OpenType (CFF), Apple TrueType
-FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
 MAX_CHANNEL = 999
 
 
@@ -136,12 +133,10 @@ SYSTEM_DIRS = {"/proc", "/sys", "/dev", "/run"}
 
 
 class Library:
-    def __init__(self, movies: str, extra: list[str], font_dirs: list[str] = (),
+    def __init__(self, movies: str, extra: list[str],
                  browse_all: bool = True, stay: bool = False):
         self.movies = os.path.realpath(movies)
         self.stay = stay                  # always on (--stay): no "Finish & close"
-        self.font_dirs = [os.path.realpath(p) for p in font_dirs]
-        self._other_fonts = None
         labels = {self.movies: "movies"}
         for p in extra:
             labels.setdefault(os.path.realpath(p), os.path.basename(
@@ -202,73 +197,6 @@ class Library:
     @property
     def fonts_dir(self) -> str:
         return os.path.join(self.movies, captions.FONT_DIR)
-
-    def fonts(self) -> dict:
-        """Fonts in movies/fonts, and others (--fonts folders, the system)
-        that are copied in when chosen."""
-        here = captions.scan_fonts([self.fonts_dir]) if os.path.isdir(self.fonts_dir) else []
-        if self._other_fonts is None:
-            dirs = [d for d in self.font_dirs + captions.system_font_dirs()
-                    if os.path.isdir(d)]
-            self._other_fonts = captions.scan_fonts(dirs)
-        return {"folder": [{"file": os.path.basename(f["path"]), "name": f["name"]}
-                           for f in here],
-                "other": self._other_fonts}
-
-    def font_file(self, folder: str, path: str) -> str:
-        """A listed font's file, by its movies/fonts name or its path."""
-        if folder:
-            fp = os.path.join(self.fonts_dir, os.path.basename(folder))
-            if captions.FONT_RE.search(fp) and os.path.isfile(fp):
-                return fp
-        elif path and os.path.realpath(path) in {f["path"] for f in self.fonts()["other"]}:
-            return os.path.realpath(path)
-        raise ValueError("no such font")
-
-    def import_font(self, path: str) -> str:
-        """Copy a listed font into movies/fonts; return its file name there."""
-        real = os.path.realpath(path)
-        if real not in {f["path"] for f in self.fonts()["other"]}:
-            raise ValueError("that font is not in the list")
-        os.makedirs(self.fonts_dir, exist_ok=True)
-        base, ext = os.path.splitext(os.path.basename(real))
-        name, n = base + ext, 2
-        while True:
-            dest = os.path.join(self.fonts_dir, name)
-            if not os.path.exists(dest):
-                shutil.copyfile(real, dest)
-                return name
-            if os.path.getsize(dest) == os.path.getsize(real):
-                return name                        # already copied
-            name, n = f"{base}-{n}{ext}", n + 1
-
-    def add_font(self, name: str, data: bytes) -> str:
-        """A font uploaded in the page → movies/fonts; its file name there."""
-        base, ext = os.path.splitext(os.path.basename(name or ""))
-        base = re.sub(r"[^A-Za-z0-9 ._()+-]+", "_", base).strip(" ._") or "font"
-        if not captions.FONT_RE.search(ext) or len(data) < 12 or data[:4] not in FONT_MAGIC:
-            raise ValueError("not a .ttf or .otf font file")
-        os.makedirs(self.fonts_dir, exist_ok=True)
-        ext, n, fname = ext.lower(), 2, base[:80] + ext.lower()
-        while True:
-            dest = os.path.join(self.fonts_dir, fname)
-            if not os.path.exists(dest):
-                tmp = dest + ".part"
-                with open(tmp, "wb") as f:
-                    f.write(data)
-                os.replace(tmp, dest)
-                return fname
-            with open(dest, "rb") as f:
-                if f.read() == data:
-                    return fname                   # the same font again
-            fname, n = f"{base[:80]}-{n}{ext}", n + 1
-
-    def remove_font(self, fname: str) -> None:
-        """Delete a font from movies/fonts (whatever used it gets the default)."""
-        fp = os.path.join(self.fonts_dir, os.path.basename(fname or ""))
-        if not (captions.FONT_RE.search(fp) and os.path.isfile(fp)):
-            raise ValueError("no such font in movies/fonts")
-        os.remove(fp)
 
     @property
     def sounds_dir(self) -> str:
@@ -531,10 +459,6 @@ def _site(lib: Library) -> dict:
     tp = st.get("card_templates")
     st["card_templates"] = [t for t in (cards.normalize_template(x, TITLE_POS) for x in
                                         (tp if isinstance(tp, list) else [])[:cards.MAX_TEMPLATES]) if t]
-    for t in st["card_templates"]:                  # font gone from movies/fonts: default
-        for x in t["texts"]:
-            if x["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, x["font"])):
-                x["font"] = None
     rk = st.get("remote_key")                 # lets TV / IR remotes steer a screen
     st["remote_key"] = rk if isinstance(rk, str) and _REMOTE_KEY.match(rk) else ""
     presets = st.get("badge_presets")
@@ -553,10 +477,6 @@ def _site(lib: Library) -> dict:
         {"name": str(p["name"])[:40], "style": _title_look(normalize_title(p.get("style")))}
         for p in (presets if isinstance(presets, list) else [])
         if isinstance(p, dict) and isinstance(p.get("name"), str)]
-    for p in st["badge_presets"] + st["title_presets"]:   # font gone from movies/fonts: default
-        f = p["style"]["font"]
-        if f and not os.path.isfile(os.path.join(lib.fonts_dir, f)):
-            p["style"]["font"] = None
     presets = st.get("channel_presets")
     st["channel_presets"] = [
         {"name": str(p["name"])[:40], "settings": _stored_preset(lib, p.get("settings"))}
@@ -570,24 +490,20 @@ def _stored_preset(lib: Library, s) -> dict:
     its videos and its name.  Fonts or a card image that are gone fall
     back to the default."""
     s = s if isinstance(s, dict) else {}
-    font = lambda f: f if isinstance(f, str) and os.path.isfile(  # noqa: E731
-        os.path.join(lib.fonts_dir, os.path.basename(f))) else None
     cap = s.get("captions") if isinstance(s.get("captions"), dict) else {}
     try:
         size = round(min(20.0, max(1.0, float(cap.get("size", captions.DEFAULT_SIZE)))), 2)
     except (TypeError, ValueError):
         size = captions.DEFAULT_SIZE
     badge = normalize_badge(s.get("badge"))
-    badge["font"] = font(badge["font"])
     title = normalize_title(s.get("title"))
-    title["font"] = font(title["font"])
     card = s.get("card")
     card = card if isinstance(card, str) and CARD_RE.search(card) and os.path.isfile(card) else None
     rules = s.get("cards") if isinstance(s.get("cards"), dict) else \
         cards.channel_rules({"up_next": s.get("up_next", True)}, True)
     return {"cards": cards.normalize_rules(rules), "card": card,
             "captions": {"on": bool(cap.get("on", True)), "size": size,
-                         "font": font(cap.get("font"))},
+                         "font": captions.font_key(cap.get("font"))},
             "badge": badge, "title": title,
             "meta": normalize_file_text(s.get("meta")),  # its names, phrases
             "transition": normalize_transition(s["transition"])
@@ -719,20 +635,13 @@ def _settings(lib: Library, d: str, site: dict | None = None,
             card = {"name": os.path.basename(name), "real": real,
                     "src": lib.locate(real)}
     cap = st.get("captions") if isinstance(st.get("captions"), dict) else {}
-    font = cap.get("font")
-    if not (isinstance(font, str) and os.path.isfile(
-            os.path.join(lib.fonts_dir, os.path.basename(font)))):
-        font = None
+    font = captions.font_key(cap.get("font"))
     try:
         size = min(20.0, max(1.0, float(cap.get("size", captions.DEFAULT_SIZE))))
     except (TypeError, ValueError):
         size = captions.DEFAULT_SIZE
     badge = normalize_badge(st.get("badge"))
-    if badge["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, badge["font"])):
-        badge["font"] = None
     title = normalize_title(st.get("title"))
-    if title["font"] and not os.path.isfile(os.path.join(lib.fonts_dir, title["font"])):
-        title["font"] = None
     name = st.get("name").strip()[:40] if isinstance(st.get("name"), str) else ""
     trans = normalize_transition(st["transition"]) if isinstance(st.get("transition"), dict) else None
     site = site or _site(lib)
@@ -747,16 +656,9 @@ def _settings(lib: Library, d: str, site: dict | None = None,
 
 
 def _font_choice(lib: Library, font) -> str | None:
-    """A font picked in the page → its file name in movies/fonts (a system
-    or --fonts font is copied in first)."""
-    if isinstance(font, dict) and font.get("folder"):
-        name = os.path.basename(str(font["folder"]))
-        if not os.path.isfile(os.path.join(lib.fonts_dir, name)):
-            raise ValueError(f"font {name} is not in {lib.fonts_dir}")
-        return name
-    if isinstance(font, dict) and font.get("path"):
-        return lib.import_font(str(font["path"]))
-    return None
+    """A font picked in the page → its name in the settings (None: the
+    default – the channel number's: the TV's own)."""
+    return captions.font_key(font.get("folder") if isinstance(font, dict) else font)
 
 
 def _badge_settings(lib: Library, b) -> dict:
@@ -1011,7 +913,7 @@ def mark_copies(lib: Library, out: dict) -> dict:
                 out["copies_at"] = {"path": cdir}
         # movies/ folders that are no videos: nothing to add from them
         out["dplain"] = {n: what for n, what in (
-            (os.path.basename(lib.fonts_dir), "fonts for captions, badges and titles (Look & fonts tab)"),
+            (os.path.basename(lib.fonts_dir), "Century Schoolbook, for every word on the screen"),
             (HIDDEN_DIR, "the hidden channels' folders (they are on the right)"))
             if n in out["dirs"]}
     return out
@@ -1616,12 +1518,11 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     order = sorted(sz, key=lambda k: (k != "source", -int(k) if k.isdigit() else 0))
                     return self._send(200, {"sizes": [{"name": k, "files": sz[k][0], "bytes": sz[k][1]}
                                                       for k in order]})
-                if u.path == "/api/fonts":
-                    return self._send(200, lib.fonts())
                 if u.path == "/api/fontfile":       # for the badge preview
                     q = urllib.parse.parse_qs(u.query)
-                    fp = lib.font_file(q.get("folder", [""])[0],
-                                       q.get("path", [""])[0])
+                    fp = captions.font_file(lib.movies, q.get("folder", [""])[0])
+                    if not fp:
+                        raise ValueError("Century Schoolbook is not installed")
                     with open(fp, "rb") as f:
                         return self._send(200, body=f.read(),
                                           ctype="font/" + fp.rsplit(".", 1)[-1].lower())
@@ -1686,19 +1587,6 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                 return
             u = urllib.parse.urlparse(self.path)
             path = u.path
-            if path == "/api/font":                  # upload: the file itself
-                try:
-                    n = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < n <= MAX_FONT:
-                        raise ValueError(f"fonts up to {MAX_FONT >> 20} MB")
-                    data = self.rfile.read(n)
-                    name = urllib.parse.parse_qs(u.query).get("name", [""])[0]
-                    with lock:
-                        fname = lib.add_font(name, data)
-                    return self._send(200, {"file": fname, "fonts": lib.fonts()})
-                except (ValueError, OSError) as e:
-                    self.close_connection = True
-                    return self._send(400, {"error": str(e)})
             if path == "/api/sound":                 # upload: the file itself
                 try:
                     n = int(self.headers.get("Content-Length", "0"))
@@ -1719,15 +1607,6 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     with lock:
                         lib.remove_sound(str(body.get("file", "")))
                     return self._send(200, {"sounds": cards.sounds(lib.movies)})
-                except (ValueError, OSError) as e:
-                    return self._send(400, {"error": str(e)})
-            if path == "/api/font_remove":
-                try:
-                    n = int(self.headers.get("Content-Length", "0"))
-                    body = json.loads(self.rfile.read(min(n, 1 << 16)) or b"{}")
-                    with lock:
-                        lib.remove_font(str(body.get("file", "")))
-                    return self._send(200, {"fonts": lib.fonts()})
                 except (ValueError, OSError) as e:
                     return self._send(400, {"error": str(e)})
             if path == "/api/import":                # an export of another machine (zip)
@@ -1864,10 +1743,6 @@ def main() -> int:
     ap.add_argument("--library-only", action="store_true",
                     help="offer only movies/ and --library folders, not "
                          "your home folder and the whole computer")
-    ap.add_argument("--fonts", action="append", default=[],
-                    help="a folder of .ttf/.otf fonts to choose caption fonts "
-                         "from (repeatable; movies/fonts and the system's "
-                         "fonts are always offered)")
     ap.add_argument("--host", default="127.0.0.1",
                     help="address to listen on (default 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8190)
@@ -1892,10 +1767,7 @@ def main() -> int:
     for p in a.library:
         if not os.path.isdir(p):
             sys.exit(f"Library folder not found: {p}")
-    for p in a.fonts:
-        if not os.path.isdir(p):
-            sys.exit(f"Fonts folder not found: {p}")
-    serve(Library(movies, a.library, a.fonts, not a.library_only, a.stay),
+    serve(Library(movies, a.library, not a.library_only, a.stay),
           a.host, a.port, a.idle_minutes, a.new_link)
     return 0
 

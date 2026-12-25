@@ -97,7 +97,7 @@ SERVICE="pytv-web"
 SITE_AVAILABLE="/etc/nginx/sites-available/pytv"
 SITE_ENABLED="/etc/nginx/sites-enabled/pytv"
 PORT=8180
-MOVIES="movies"
+MOVIES=""           # --movies; else what the service here plays already, else movies
 DOMAINS=()          # --domain / --replace-domain: the whole set
 ADD_DOMAINS=()      # --add-domain: kept names plus these
 RUN_CERTBOT=false
@@ -143,6 +143,13 @@ while [ "$#" -gt 0 ]; do
         *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
     esac
 done
+
+# a re-run without --movies keeps the folder the installed service plays
+OLD_UNIT="/etc/systemd/system/$SERVICE.service"
+if [ -z "$MOVIES" ] && [ -f "$OLD_UNIT" ]; then
+    MOVIES="$(sed -n 's/^ExecStart=.* --movies //p' "$OLD_UNIT" | sed 's/ --build$//' | tail -1)"
+fi
+MOVIES="${MOVIES:-movies}"
 
 log_step()    { echo ""; echo ">>> $*"; }
 log_info()    { echo "ℹ️  $*"; }

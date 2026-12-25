@@ -1,3 +1,6 @@
+/* the words' font, and its bold (web_player.py: movies/fonts, else C059) */
+@font-face { font-family: "Century Schoolbook"; src: url("/fonts/CenturySchoolbookRegular.ttf"); font-display: swap; }
+@font-face { font-family: "Century Schoolbook"; font-weight: bold; src: url("/fonts/CenturySchoolbookBold.ttf"); font-display: swap; }
 html, body {
   margin: 0; height: 100%; background: #000; overflow: hidden;
   touch-action: none; overscroll-behavior: none;   /* swipes change channel */
@@ -48,7 +51,7 @@ video.on { visibility: visible; }
   --g-bg: #0b1630; --g-fg: #e8eefc; --g-accent: #ffd34d; --g-bar: #1d3a78; --g-now: #2f5fc4; --g-bt: #e8eefc;
   position: absolute; inset: 0; display: none; flex-direction: column; overflow: hidden;
   background: var(--g-bg); color: var(--g-fg);
-  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+  font-family: "Century Schoolbook", C059, serif;
   padding: calc(var(--h) * 2.5) calc(var(--h) * 2.5) 0;
 }
 #guide.on { display: flex; }
@@ -128,7 +131,7 @@ video.on { visibility: visible; }
 #caption {
   position: absolute; left: 5%; right: 5%; bottom: calc(var(--h) * 6); display: none;
   text-align: center; white-space: pre-wrap; color: #fff; line-height: 1.15;
-  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+  font-family: "Century Schoolbook", C059, serif;
   text-shadow: 0 0 .08em #000, .06em .06em 0 #000, -.06em .06em 0 #000,
                .06em -.06em 0 #000, -.06em -.06em 0 #000;
 }
@@ -146,7 +149,7 @@ video.on { visibility: visible; }
 #pause .ctext {
   position: absolute; left: 0; top: 0; white-space: pre-wrap; line-height: 1.15; padding: 0.1em 0.3em;
   width: max-content; box-sizing: border-box;       /* as wide as its words wherever it stands */
-  max-width: 90%; overflow: hidden; font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+  max-width: 90%; overflow: hidden; font-family: "Century Schoolbook", C059, serif;
 }
 
 #badge {
@@ -157,7 +160,7 @@ video.on { visibility: visible; }
 /* the channel's title on tuning in (player.js places it and fades it) */
 #title {
   position: absolute; display: none; white-space: pre; line-height: 1.15;
-  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif; padding: 0.1em 0.3em;
+  font-family: "Century Schoolbook", C059, serif; padding: 0.1em 0.3em;
   max-width: 90%; overflow: hidden;
 }
 #title.on { display: block; }
@@ -195,7 +198,7 @@ video.on { visibility: visible; }
 body.mouse { cursor: pointer; }
 .edge {
   position: absolute; top: 50%; transform: translateY(-50%); pointer-events: none; opacity: 0;
-  font: bold calc(var(--h) * 14) / 1 "DejaVu Sans", Arial, sans-serif; color: #fff;
+  font: bold calc(var(--h) * 14) / 1 "Century Schoolbook", C059, serif; color: #fff;
   text-shadow: 0 0 .1em #000, 0 0 .2em #000; transition: opacity .25s;
 }
 #edgeL { left: calc(var(--h) * 2); }
@@ -209,7 +212,7 @@ body.overL #edgeL, body.overR #edgeR { opacity: .55; }
   position: absolute; z-index: 5; left: 50%; top: 50%; transform: translate(-50%, -50%); display: none;
   width: max-content; max-width: 86%; box-sizing: border-box; padding: .5em .8em; border-radius: .25em;
   white-space: pre-line; overflow-wrap: anywhere; text-align: center; line-height: 1.2; pointer-events: none;
-  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+  font-family: "Century Schoolbook", C059, serif;
 }
 #notice.on { display: block; }
 /* the start screen: its words, font, size and colours from the setup page

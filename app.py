@@ -109,8 +109,7 @@ def _solid(color: str, w: int, h: int):
 
 
 def _text_font(ch_mgr: ChannelManager, name: str | None) -> str | None:
-    fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, name) if name else None
-    return fp if fp and os.path.isfile(fp) else ch_mgr.words_font
+    return captions.font_file(ch_mgr.root_dir, name)
 
 
 def _draw_pause_card(display: Display,

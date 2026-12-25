@@ -32,6 +32,8 @@ import json
 import os
 import re
 
+import captions
+
 CARD_SOUND_DIR = "sounds"                # movies/sounds: the cards' sounds
 SOUND_RE = re.compile(r"\.(mp3|m4a|aac|ogg|oga|opus|wav|flac)$", re.IGNORECASE)
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -102,8 +104,7 @@ def normalize_text(t, positions) -> dict:
     if isinstance(t.get("text"), str):
         lines = t["text"].replace("\r", "").split("\n")[:8]
         out["text"] = "\n".join(x[:160] for x in lines)
-    if isinstance(t.get("font"), str) and t["font"]:
-        out["font"] = os.path.basename(t["font"])
+    out["font"] = captions.font_key(t.get("font"))
     for k, (lo, hi) in _TEXT_RANGES.items():
         out[k] = _num(t.get(k, out[k]), lo, hi, out[k])
     for k in ("color", "outline_color", "box_color"):

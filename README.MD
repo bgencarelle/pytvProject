@@ -110,7 +110,6 @@ GStreamer's bindings.  Your shell stays as it was.
 .venv/bin/python configure.py                          # browse anywhere
 .venv/bin/python configure.py --library ~/Videos       # a shortcut button
 .venv/bin/python configure.py --library-only           # only movies/ (+ --library)
-.venv/bin/python configure.py --fonts ~/my-fonts       # more caption fonts
 .venv/bin/python configure.py --stay                   # always on (see below)
 ```
 

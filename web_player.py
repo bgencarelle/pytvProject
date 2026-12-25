@@ -374,8 +374,7 @@ def _missing_now(ch_mgr: ChannelManager) -> set:
 def _start_json(ch_mgr: ChannelManager) -> dict:
     """The start screen's look, its font as a URL (None: gone, or none)."""
     s = ch_mgr.start_screen
-    fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, s["font"]) if s["font"] else None
-    return {**s, "font": _font_url(fp) if fp and os.path.isfile(fp) else None}
+    return {**s, "font": _font_url(captions.font_file(ch_mgr.root_dir, s["font"]))}
 
 
 def _font_url(fp: str | None) -> str | None:
@@ -385,14 +384,11 @@ def _font_url(fp: str | None) -> str | None:
 def templates_json(ch_mgr: ChannelManager) -> dict:
     """The card templates, with their fonts and sounds as URLs."""
     out = {}
-    fonts = os.path.join(ch_mgr.root_dir, captions.FONT_DIR)
     sounds = os.path.join(ch_mgr.root_dir, cards.CARD_SOUND_DIR)
     for name, t in ch_mgr.card_templates.items():
         snd = t["sound"] if t["sound"] and os.path.isfile(os.path.join(sounds, t["sound"])) else ""
         out[name] = {**t, "sound": f"/sounds/{urllib.parse.quote(snd)}" if snd else None,
-                     "texts": [{**x, "font": _font_url(os.path.join(fonts, x["font"])
-                                                        if x["font"] and os.path.isfile(os.path.join(fonts, x["font"]))
-                                                        else ch_mgr.words_font)}
+                     "texts": [{**x, "font": _font_url(captions.font_file(ch_mgr.root_dir, x["font"]))}
                                for x in t["texts"]]}
     return out
 
@@ -403,8 +399,7 @@ def _guide_json(ch_mgr: ChannelManager, g: dict | None = None) -> dict:
     (the coming-up one, or ch_mgr.today – "day": the whole day's)."""
     day = g is not None
     g = g if day else ch_mgr.guide
-    gf = os.path.join(ch_mgr.root_dir, "fonts", g["font"]) if g["font"] else None
-    gf = gf if gf and os.path.isfile(gf) else None
+    gf = captions.font_file(ch_mgr.root_dir, g["font"])
     first = ch_mgr.channels.get(ch_mgr.min_ch) if ch_mgr.channels else None
     hour = 3600 * TICK_HZ
     return {
@@ -717,12 +712,10 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
             h.end_headers()
             return True
         return _events(h, ch_mgr)
-    if path.startswith("/fonts/"):                # caption fonts: movies/fonts
+    if path.startswith("/fonts/"):                # Century Schoolbook and its styles, nothing else
         name = os.path.basename(urllib.parse.unquote(path[7:]))
-        fp = os.path.join(ch_mgr.root_dir, captions.FONT_DIR, name)
-        if not os.path.isfile(fp) and ch_mgr.words_font and name == os.path.basename(ch_mgr.words_font):
-            fp = ch_mgr.words_font                # the words' default (Century Schoolbook)
-        if captions.FONT_RE.search(name) and os.path.isfile(fp):
+        fp = ch_mgr.font_files().get(name)
+        if fp:
             return _file(h, fp, head, cache=True)
         h.send_error(404, "Not found")
         return True
