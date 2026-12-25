@@ -63,6 +63,7 @@ import time
 import urllib.parse
 
 import captions
+import kiosks
 import hls
 import cards
 import notice
@@ -671,7 +672,32 @@ def status_json(h, ch_mgr: ChannelManager) -> dict:
                         "open_s": round(now - s["since"]), "on_s": round(now - s["ch_since"])})
     players.sort(key=lambda p: (not p["ch"].isdigit(), int(p["ch"]) if p["ch"].isdigit() else 0, p["ch"], -p["open_s"]))
     tally = getattr(h.server, "tally", None)
-    return {"players": players, "connections": tally.open if tally else None, "most": tally.cap if tally else None}
+    return {"players": players, "connections": tally.open if tally else None, "most": tally.cap if tally else None,
+            "kiosks": dict(kiosks.SEEN)}
+
+
+def _kiosk(h, ch_mgr: ChannelManager, rest: str, head: bool) -> bool:
+    """The channels for a kiosk with a password (kiosks.py); anyone else: 401."""
+    name = kiosks.who(h.headers.get("Authorization"))
+    if not name:
+        h.send_response(401)
+        h.send_header("WWW-Authenticate", 'Basic realm="PyTV kiosks"')
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+        return True
+    kiosks.SEEN[name] = time.time()
+    q, _, rel = rest.partition("/")
+    if rest == "list":
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("q", ["all"])[0]
+    if q in kiosks.QUALITIES:
+        sent, table = kiosks.listing(ch_mgr.root_dir, q)
+        if rest == "list":
+            return _json(h, sent, head)
+        fp = table.get(urllib.parse.unquote(rel))       # only what is on the list
+        if fp:
+            return _file(h, fp, head)
+    h.send_error(404, "Not found")
+    return True
 
 
 # ── request handling (shared by web_remote and the standalone server) ─────
@@ -748,6 +774,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
     elif path.startswith("/hls/"):                # /hls/<ch>/<file>?q=: a playlist
         path = "/media/" + path[len("/hls/"):]
         hls_list = True
+    if path.startswith(kiosks.PREFIX) and not subs and not hls_list:
+        return _kiosk(h, ch_mgr, path[len(kiosks.PREFIX):], head)
     if path.startswith("/media/"):
         parts = path.split("/", 3)                # '', media, ch, name
         chan = None

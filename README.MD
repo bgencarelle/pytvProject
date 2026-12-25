@@ -366,19 +366,14 @@ to change channels.  It closes itself after 30 idle minutes too.
 * **Captions:** a video's `.srt` (same name, next to it or in a `subs`
   folder beside it; case, punctuation and words like `H264` may differ) is
   shown as captions in both players, from the same parsed cues.  Per
-  channel: on/off, size (% of the screen height) and the font – from
-  `movies/fonts/`, a `--fonts` folder, or the system's fonts.  A chosen
-  font is copied into `movies/fonts/` – to add your own, upload `.ttf`/`.otf`
-  files on the **Look & fonts** tab (or put them there and reload the page)
-  – so every machine and browser uses the same file (check the font's
-  licence before serving it publicly).
-  The words on the video – captions, titles and cards – are **Century
-  Schoolbook** by default (C059, from the `fonts-urw-base35` package that
-  `bootstrap.sh` installs, or `C059-Roman.otf` put in `movies/fonts/`;
-  without it, DejaVu Sans), yellow (`#fbde15`) with a black outline of 6 %.
-  The badge and the guide keep DejaVu.  A site that saved its caption
-  colour before keeps it: **default (yellow, black outline)** on the
-  *Look & fonts* tab puts the new one in.
+  channel: on/off, size (% of the screen height) and the font.
+  The words on the video – captions, titles, cards, the guides, the start
+  screen, messages – are **Century Schoolbook or its bold**, nothing else
+  (see *Fonts*); captions, titles and cards are yellow (`#fbde15`) with a
+  black outline of 6 % by default.  Only the channel number (the badge) has
+  the TV's own font, unless you give it one of the two.  A site that saved
+  its caption colour before keeps it: **default (yellow, black outline)** on
+  the *Look & fonts* tab puts the new one in.
   The captions' **colour, outline colour and outline thickness** (0–25 %
   of the letters' size; 0 = none) are set once for every channel on the
   **Look & fonts** tab, with a preview, and kept in `movies/pytv.json`.
@@ -440,11 +435,6 @@ to change channels.  It closes itself after 30 idle minutes too.
     (also as presets).  The local loop is rendered at the same lines and
     frame rate (`make_static.py --standard pal|ntsc|none` to try one
     without the setup page).
-  * **Fonts** – add fonts (drop them on the page; `.ttf`/`.otf`, up to
-    32 MB, into `movies/fonts/`), see each in a sample line and where it is
-    used, delete one (what used it gets the default font).  On a server set
-    up before this, fonts over 4 MB need `sudo ./setup_server.sh` run once
-    more.
 * Videos marked **slow start** keep their index at the end of the file;
   Safari then loads them slowly.  Fix them losslessly (no re-encode):
 
@@ -1067,6 +1057,39 @@ lengths.  Taking a video out on the setup page (or its link out of the
 folder) takes its time out too, as ever.  The setup page marks the ones that
 aren't there; `channels_sync.py missing` lists them.
 
+#### A channel without videos, and hold songs
+
+An empty channel can be there on purpose: open it on the setup page (*Channels*)
+and tick **no videos on purpose – show the card**.  It then shows that card
+(“Hold”, or another template) all the time.  Give the card a sound on the
+*Cards* tab and tick **repeat**: a **hold song**, round and round.  Its place
+comes from the schedule, so every screen, local or web, plays the same moment
+of it.  The card “Missing video” can have one too.  In `channel.json`:
+`"hold": true`, or a template's name; in a template: `"loop": true`.
+
+#### Kiosks: the latest channels from the website
+
+A kiosk runs the local player.  It needs the internet for its clock (chrony)
+and to fetch changed channels, which takes a password:
+
+1. On the website's setup page, *Watching* tab, **Kiosks**: type a name,
+   **Add a kiosk**.  The password is shown once.  Each kiosk has its own;
+   ✕ withdraws it at once.
+2. On the kiosk: `.venv/bin/python utilities/kiosk_update.py --setup`
+   (`--site` more than once: each run takes the address with the newest
+   channels, the quickest if they are the same).
+3. Whenever something changed: `.venv/bin/python utilities/kiosk_update.py`
+   (`--check`: only say).
+
+Only what the kiosk lacks comes over, in the size it plays (`LOCAL_QUALITY`,
+or `--quality`), and a broken download goes on where it was.  The channels
+change in one step at the end; the player picks them up by itself.  Hidden
+channels are not sent.  A channel taken off the website stays on the kiosk
+until you remove it there.  Passwords are kept as SHA-256 in `.kiosks.json`
+(never in a clone); without one the server answers 401.  This guards the
+channel lists, originals and whole sets of copies – the videos the public
+player shows can be fetched by anyone who can watch them, as on any website.
+
 #### The same channels on both (copy channels)
 
 In step also means the *same channels*: the same videos, in the same order,
@@ -1156,8 +1179,9 @@ this repository there (a git bundle at this commit, its `origin` as
 here, so its `bootstrap.sh` can `git pull`) and runs its `bootstrap.sh`,
 whose `sudo` asks for its password there.  On the receiving machine, with or without `--install`:
 
-- `--server` runs `setup_server.sh`: the web player as a service,
-  behind nginx (`--domain NAME`, else reached by its address).
+- `--server` runs `setup_server.sh --setup-always`: the web player and the
+  setup page as services, behind nginx (`--domain NAME`, else reached by its
+  address).
 - `--autostart` runs `setup_autostart.sh`: the local player starts with
   the desktop, at the local preset's `--quality` (`--login`: the desktop
   logs in by itself, on a Raspberry Pi).
@@ -1444,8 +1468,8 @@ shows its file name).
   its row outlined) – its name and question in full, on now (with the
   minutes left) and next.  With few channels it gets the room the rows
   don't need.
-- **Its look**: the words at the top (empty: its name), a font from
-  *Fonts*, a size (every word scales with the screen) and six colours,
+- **Its look**: the words at the top (empty: its name), Century
+  Schoolbook or its bold, a size (every word scales with the screen) and six colours,
   with ready-made ones (Night blue, Yellow on black, …), shown in a small
   picture as you change them.  Bold and italic words use the font's own Bold and Italic files (see
   *Fonts* below).
@@ -1514,23 +1538,20 @@ time it shows.  Captions and titles are off on it.
 
 ### Fonts
 
-The guide's font is the one chosen on the setup page, from `movies/fonts`
-(DejaVu Sans when none is).  Its bold and italic words use the font's own
-**Bold**, **Italic** and **Bold Italic** files when the folder has them:
-they are found by the family name written inside the files, not by their
-file names, so
+Every word is Century Schoolbook, plain or bold; those two are all the setup
+page offers.  A setting that names another font is read as the nearer of the
+two.  The files, looked for in this order:
 
 ```
-movies/fonts/CenturySchoolbookRegular.ttf     ← chosen
-movies/fonts/CenturySchoolbookBold.ttf        ← its bold
-movies/fonts/CenturySchoolbookItalic.ttf      ← its italics
-movies/fonts/CenturySchoolbookBoldItalic.ttf  ← both
+movies/fonts/CenturySchoolbookRegular.ttf     movies/fonts/CenturySchoolbookBold.ttf
+movies/fonts/CenturySchoolbookItalic.ttf      movies/fonts/CenturySchoolbookBoldItalic.ttf   (the guides' italics)
+C059-Roman.otf, C059-Bold.otf                 in movies/fonts, else the system's (fonts-urw-base35, bootstrap.sh installs it)
 ```
 
-all count as "Century Schoolbook".  A style the folder hasn't is made up,
-as browsers do it (thicker strokes, a slant), in both players.  A letter
-the font has no shape for (the ◂ ▸ marks, in some fonts) comes from
-DejaVu Sans, as in the browser.
+The first four are Monotype's: they are not in this repository, a clone or a
+kiosk's update brings them along (check their licence before serving them
+publicly).  C059 is a free Century Schoolbook.  A letter the font has no shape
+for (the ◂ ▸ marks) comes from DejaVu Sans, as in the browser.
 
 Words are measured the way Chrome measures them (whole-pixel, hinted
 letter widths – Pillow's *basic* layout), so a name fits, wraps or ends

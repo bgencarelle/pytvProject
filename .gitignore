@@ -8,6 +8,7 @@ bench_results.jsonl
 /test_audio_hd/
 /.setup-token
 /.setup-run
+/.kiosks.json*
 /pytv-backups/
 /*.log
 /*.log.1
