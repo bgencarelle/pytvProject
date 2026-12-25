@@ -1080,6 +1080,10 @@ server can fetch them the same way.
    (`--site` more than once: each run takes the address with the newest
    channels, the quickest if they are the same).  A web server: add
    `--quality web`.
+   A backup web server, all in one: name the machine `backup` in step 1, then
+   there `bash get_updates.sh tv.example.org` (the main site's address) – it
+   asks for the password, updates PyTV and fetches the channels.  From then on
+   `bash get_updates.sh` does steps 2 and 3.
 3. Whenever something changed: `.venv/bin/python utilities/kiosk_update.py`
    (`--check`: only say).
 4. By itself every night, if you want it – **off** unless you turn it on, on
