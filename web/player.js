@@ -1450,6 +1450,20 @@ function showChInUrl() {
   p.set('ch', c.hidden ? c.label : String(S.ch));
   const q = String(p).replace(/=(?=&|$)/g, '');     // ?autostart stays as written
   history.replaceState(history.state, '', location.pathname + '?' + q + location.hash);
+  tellCh();
+}
+
+// the server's count of who is watching which channel (/status, for the
+// setup page's user): told when it changes, a moment after – surfing past
+// channels says nothing.  The id is this page's own, new on every load
+const PAGE_ID = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+const chLabel = () => { const c = chanOf(S.ch); return c && c.hidden ? c.label : String(S.ch); };
+let tellT = 0;
+function tellCh() {
+  clearTimeout(tellT);
+  tellT = setTimeout(() => {
+    fetch(`/api/on?id=${PAGE_ID}&ch=${encodeURIComponent(chLabel())}`, { cache: 'no-store' }).catch(() => {});
+  }, 1000);
 }
 
 // ── the cards between videos, badge, info ───────────────────────────────
@@ -2756,7 +2770,7 @@ async function newSettings(v) {
     if (S.qAuto || (S.q !== 'source' && !list.includes(S.q)) || (S.q === 'source' && !maxIsSource())) {
       S.qAuto = true; S.q = autoQuality();           // the copies on offer may differ
     }
-    if (!chanOf(S.ch)) S.ch = chanList()[0];         // its channel is gone
+    if (!chanOf(S.ch)) { S.ch = chanList()[0]; tellCh(); }   // its channel is gone
     if (JSON.stringify(chanOf(S.ch) || null) !== before || S.q !== qBefore) {
       vids.forEach((x) => {                          // load the new clip now
         stop(x);
@@ -2905,7 +2919,9 @@ async function main() {
     // ?remote=<name>: this screen also takes commands sent to that name
     // (/action?cmd=…&to=<name>&key=… – the setup page's remote key)
     const dev = (qs.get('remote') || '').trim().slice(0, 40);
-    const es = new EventSource('/api/events' + (dev ? '?device=' + encodeURIComponent(dev) : ''));
+    const es = new EventSource(`/api/events?id=${PAGE_ID}&ch=${encodeURIComponent(chLabel())}` + (dev ? '&device=' + encodeURIComponent(dev) : ''));
+    let opens = 0;
+    es.onopen = () => { if (opens++) tellCh(); };      // connected again: its link still names the first channel
     es.onmessage = (m) => { try { act(JSON.parse(m.data)); } catch (_) {} };
   } catch (_) { /* no remote */ }
 

@@ -817,6 +817,11 @@ On a slow line (a phone) it keeps the screen alive and catches up:
 - **`?debug` logs the server's side too**: each video request of that
   player, when it came in and when it was sent (`S` lines in
   `client-debug.log`) – none there: it never reached the server.
+- **Who is watching what**: `https://<your site>/status`, in the browser
+  that is signed in to the setup page (open its link once) – the players
+  open now, the channel each is on and for how long, and the connections in
+  use.  No addresses.  Anyone else gets *404 Not found*, as for a page that
+  doesn't exist.
 - **Who is connecting** (`traffic.py`): the web player writes one line a
   minute to `traffic.log`, none while nobody is there – connections open
   (and the most at once, of how many), connections **refused** because it

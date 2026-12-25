@@ -16,6 +16,9 @@ Routes
   /api/time               {"t": server epoch seconds}  (?sync: + chrony status)
   /api/events             Server-Sent Events: remote-control actions
                           (?device=<name>: also the ones sent to that screen)
+  /api/on?id=&ch=         a player says which channel it is on now (/status)
+  /status, /api/status    who is watching what – only for a browser signed in
+                          to the setup page; anyone else: 404
   /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
   /hls/<ch>/<name>?q=     the same copy as an HLS playlist (iPhones; hls.py)
@@ -555,17 +558,31 @@ def versions(ch_mgr: ChannelManager) -> dict:
 # ── remote-control broadcast (Server-Sent Events) ──────────────────────────
 class Broadcaster:
     """Actions to connected browsers: to all, or to the screens of one name
-    (a browser opened with ?remote=<name>)."""
+    (a browser opened with ?remote=<name>).  Every open player holds one
+    connection here, so this is also who is watching now, and – as each says
+    so (its own random id) – which channel (/status)."""
 
     def __init__(self):
-        self._subs: dict[queue.Queue, str] = {}
+        self._subs: dict[queue.Queue, dict] = {}
         self._lock = threading.Lock()
 
-    def subscribe(self, device: str = "") -> queue.Queue:
+    def subscribe(self, device: str = "", pid: str = "", ch: str = "") -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=100)
+        now = time.time()
         with self._lock:
-            self._subs[q] = device.strip().lower()
+            self._subs[q] = {"device": device.strip().lower(), "id": pid, "ch": ch, "since": now, "ch_since": now}
         return q
+
+    def on(self, pid: str, ch: str) -> None:
+        """The player *pid* is on channel *ch* now."""
+        with self._lock:
+            for s in self._subs.values():
+                if pid and s["id"] == pid and s["ch"] != ch:
+                    s["ch"], s["ch_since"] = ch, time.time()
+
+    def players(self) -> list[dict]:
+        with self._lock:
+            return [dict(s) for s in self._subs.values()]
 
     def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
@@ -576,8 +593,8 @@ class Broadcaster:
         to = to.strip().lower() if to else None
         n = 0
         with self._lock:
-            for q, dev in self._subs.items():
-                if to is not None and dev != to:
+            for q, sub in self._subs.items():
+                if to is not None and sub["device"] != to:
                     continue
                 try:
                     q.put_nowait(action)
@@ -590,6 +607,38 @@ class Broadcaster:
 BROADCAST = Broadcaster()
 
 
+def _channel_name(ch_mgr: ChannelManager, ch: str) -> str:
+    """The name of the channel a player says it is on (its link's ?ch=: a
+    number, or a hidden channel's name); "" when there is none like it."""
+    if ch.isdigit():
+        n = int(ch)
+        if n in ch_mgr.channels:
+            return ch_mgr.channels[n].name or f"Channel {n}"
+        if n == guide_number(ch_mgr):
+            return ch_mgr.guide["name"]
+        if n == today_number(ch_mgr):
+            return ch_mgr.today["name"]
+        return next((p["name"] for p in ch_mgr.page_slots().values() if p["number"] == n), "")
+    found = ch_mgr.find_hidden(ch)
+    if found:
+        return f"{found[1].name or found[0]} (hidden)"
+    page = ch_mgr.find_hidden_page(ch)
+    return f"{page['name']} (hidden)" if page else ""
+
+
+def status_json(h, ch_mgr: ChannelManager) -> dict:
+    """Who is watching what, for /status: no addresses, and nothing a
+    player made up is repeated – an unknown channel is "?"."""
+    now, players = time.time(), []
+    for s in BROADCAST.players():
+        name = _channel_name(ch_mgr, s["ch"])
+        players.append({"ch": s["ch"] if name else "?", "name": name, "screen": s["device"],
+                        "open_s": round(now - s["since"]), "on_s": round(now - s["ch_since"])})
+    players.sort(key=lambda p: (not p["ch"].isdigit(), int(p["ch"]) if p["ch"].isdigit() else 0, p["ch"], -p["open_s"]))
+    tally = getattr(h.server, "tally", None)
+    return {"players": players, "connections": tally.open if tally else None, "most": tally.cap if tally else None}
+
+
 # ── request handling (shared by web_remote and the standalone server) ─────
 def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
            path: str, head: bool = False) -> bool:
@@ -598,7 +647,22 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _web_file(h, os.path.join(WEB_DIR, "player.html"), head)
     if path.startswith("/web/"):
         name = os.path.basename(path[5:])
+        if name == "status.html":                 # by /status only
+            h.send_error(404, "Not found")
+            return True
         return _web_file(h, os.path.join(WEB_DIR, name), head)
+    if path in ("/status", "/api/status") and is_tester(h):    # (anyone else: the usual 404)
+        if path == "/api/status":
+            return _json(h, status_json(h, ch_mgr), head)
+        return _file(h, os.path.join(WEB_DIR, "status.html"), head)
+    if path == "/api/on":
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+        if not head:
+            BROADCAST.on(q.get("id", [""])[0][:40], q.get("ch", [""])[0][:80])
+        h.send_response(204)
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+        return True
     if path == "/api/schedule":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         raw, gz = schedule_bytes(ch_mgr, q.get("hidden", [""])[0], is_tester(h))
@@ -968,12 +1032,13 @@ def _not_modified(h, etag: str, mtime: float) -> bool:
 
 
 def _events(h, ch_mgr: ChannelManager) -> bool:
-    dev = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query).get("device", [""])[0]
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+    dev, pid, ch = (qs.get(k, [""])[0] for k in ("device", "id", "ch"))
     h.send_response(200)
     h.send_header("Content-Type", "text/event-stream")
     h.send_header("Cache-Control", "no-store")
     h.end_headers()
-    q = BROADCAST.subscribe(dev[:40])
+    q = BROADCAST.subscribe(dev[:40], pid[:40], ch[:80])
     try:
         # what is on offer now: a player that is behind (a Save, or a
         # restart, while it was away) catches up
