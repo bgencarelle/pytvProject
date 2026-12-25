@@ -8,6 +8,7 @@ lacks, on from where it was cut off, in step afterwards.
 """
 import base64
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -131,11 +132,48 @@ def main() -> int:
     rc, out = quiet(ku.update, c, there, False)
     check("again: up to date, one question", rc == 0 and "up to date" in out and len(asked) == 1, (out, asked))
 
+    print("every night by itself")
+    # (a crontab of the test's own: this machine's is never touched)
+    bin_, tab = os.path.join(top, "bin"), os.path.join(top, "tab")
+    os.makedirs(bin_)
+    with open(os.path.join(bin_, "crontab"), "w") as f:
+        f.write(f'#!/bin/sh\n[ -e {top}/broken ] && {{ echo "cannot read" >&2; exit 1; }}\n'
+                f'if [ "$1" = -l ]; then [ -e {tab} ] && cat {tab} || {{ echo "no crontab for you" >&2; exit 1; }}; else cat > {tab}; fi\n')
+    os.chmod(os.path.join(bin_, "crontab"), 0o755)
+    path = os.environ["PATH"]
+    os.environ["PATH"] = bin_ + os.pathsep + path
+    read = lambda: open(tab).read() if os.path.exists(tab) else ""      # noqa: E731
+    check("off to begin with, and setting up didn't turn it on", "off" in quiet(ku.nightly, "", there)[1] and not read())
+    with open(tab, "w") as f:
+        f.write("5 5 * * * backup\n")
+    out = quiet(ku.nightly, "4:00", there)[1]
+    check("on: one line, an hour before, the others kept", "04:00" in out and read().startswith("5 5 * * * backup\n0 3 * * * ")
+          and "--at 04:00" in read() and read().count("\n") == 2, (out, read()))
+    quiet(ku.nightly, "00:30", there)
+    check("another time: still one line, the evening before", read().count("\n") == 2 and "\n30 23 * * * " in read(), read())
+    check("not a time: refused, nothing changed", isinstance(quiet(ku.nightly, "25:00", there)[0], ku.Stop) and "--at 00:30" in read())
+    open(os.path.join(top, "broken"), "w").close()
+    was = read()
+    check("a crontab that can't be read is not written over", isinstance(quiet(ku.nightly, "off", there)[0], ku.Stop) and read() == was)
+    os.remove(os.path.join(top, "broken"))
+    check("off: only ours goes", "off" in quiet(ku.nightly, "off", there)[1] and read() == "5 5 * * * backup\n", read())
+    os.environ["PATH"] = path
+    day = lambda h, m: datetime.datetime(2026, 12, 25, h, m)            # noqa: E731
+    check("fetched early: it waits; late: at once", (ku.until("04:00", day(3, 10)), ku.until("00:30", day(23, 40)), ku.until("04:00", day(4, 20)))
+          == (3000.0, 3000.0, 0.0))
+
     link("c.mp4")
     quiet(build_all_playlists, mov)
     asked.clear()
     c2 = {**c, "sites": ["http://127.0.0.1:9", site]}        # the first address is dead
-    rc, out = quiet(ku.update, c2, there, False)
+    waited = []
+    ku.until = lambda at: 1234.0
+    ku.time = types.SimpleNamespace(sleep=lambda s: waited.append((s, len(ChannelManager(there).channels[1].files))),
+                                    time=time.time, monotonic=time.monotonic)
+    before = len(ChannelManager(there).channels[1].files)
+    rc, out = quiet(ku.update, c2, there, False, "04:00")
+    ku.time = time
+    check("the nightly run fetches, waits, and only then changes the channels", waited == [(1234.0, before)], waited)
     got = [u for u, _ in asked if u.endswith(".mp4")]
     check("a video more: only that one comes, from the address that answers", rc == 0 and len(got) == 1 and got[0].endswith("c.mp4"), (rc, out, got))
     check("in step again", timeline_id(ChannelManager(there).channels[1]) == timeline_id(ChannelManager(mov).channels[1]))

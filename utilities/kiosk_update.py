@@ -5,25 +5,37 @@ kiosk_update.py – the latest channels for this kiosk, from the website.
     .venv/bin/python utilities/kiosk_update.py --setup    # once: where from, name, password
     .venv/bin/python utilities/kiosk_update.py            # fetch what is new, then play it
     .venv/bin/python utilities/kiosk_update.py --check    # only say (exit 0 up to date, 10 something new)
+    .venv/bin/python utilities/kiosk_update.py --nightly 04:00    # by itself every night (off: --nightly off)
 
 The name and password come from the website's setup page (Watching tab,
 Kiosks).  Several addresses may be given: each run asks them all and takes the
 one with the newest channels, the quickest if they are the same.  Only what
 isn't here comes over; a run that was cut off goes on where it was.  The
 channels change in one step at the end, when every file is here, and the
-player picks them up by itself.  Kept in ~/.config/pytv/update.json (only you
+player picks them up by itself.
+
+By itself: off, until --nightly HH:MM turns it on for this kiosk (a line in
+your crontab; --nightly off takes it out, --nightly alone says how it is).  It
+starts fetching an hour before and changes the channels at that time, so
+kiosks set to the same time change together, however long each one's download
+takes (one that isn't done by then: as soon as it is).  The last run's words
+are in pytv-update.log.  Kept in ~/.config/pytv/update.json (only you
 can read it).  A password goes over https only, or inside your own network.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import fcntl
 import getpass
 import ipaddress
 import json
 import os
+import re
+import shlex
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -39,6 +51,10 @@ from kiosks import PREFIX, QUALITIES  # noqa: E402
 CONF = os.path.expanduser("~/.config/pytv/update.json")
 STATE = ".pytv-update.json"              # in movies: what was fetched last
 STAGE = os.path.join(".pytv-clone", "update")
+
+
+MARK = "# pytv kiosk_update"              # our one line in the crontab
+EARLY = 60                               # minutes: fetching starts this long before
 
 
 class Stop(Exception):
@@ -141,7 +157,7 @@ def fetch(c: dict, site: str, rel: str, size: int, mtime_ns: int, dst: str) -> N
     raise Stop(f"{rel}: came over incomplete – run it again")
 
 
-def update(c: dict, movies: str, check: bool) -> int:
+def update(c: dict, movies: str, check: bool, at: str | None = None) -> int:
     movies = os.path.realpath(movies)
     os.makedirs(movies, exist_ok=True)
     st_fp, stage = os.path.join(movies, STATE), os.path.join(movies, STAGE)
@@ -178,6 +194,11 @@ def update(c: dict, movies: str, check: bool) -> int:
         if time.monotonic() - said > 10:
             said = time.monotonic()
             print(f"  {done / 1e9:.2f} of {total / 1e9:.2f} GB", flush=True)
+    if at:
+        wait = until(at)
+        if wait:
+            print(f"fetched; the channels change at {at}", flush=True)
+            time.sleep(wait)
     plan = cb.import_folder(movies, stage, apply=True, quality=None if c["quality"] == "all" else c["quality"], move=True)
     print(cb.report(plan))
     shutil.rmtree(stage, ignore_errors=True)
@@ -190,6 +211,53 @@ def update(c: dict, movies: str, check: bool) -> int:
     os.replace(st_fp + ".tmp", st_fp)
     print("ready: plays the same as the website")
     return 0
+
+
+def until(at: str, now: datetime.datetime | None = None) -> float:
+    """Seconds until *at* today or tomorrow, if that is what this run was
+    started ahead of; 0: it is past already."""
+    now = now or datetime.datetime.now()
+    h, m = map(int, at.split(":"))
+    t = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if t < now:
+        t += datetime.timedelta(days=1)
+    left = (t - now).total_seconds()
+    return left if left <= EARLY * 60 + 5 else 0.0
+
+
+def _crontab(new: str | None = None) -> str:
+    """This user's crontab; *new*: written instead."""
+    try:
+        r = subprocess.run(["crontab", "-l"] if new is None else ["crontab", "-"], input=new, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise Stop("this machine has no cron: sudo apt install cron") from None
+    if r.returncode and not (new is None and "no crontab" in r.stderr):    # (never written over unread)
+        raise Stop(f"crontab: {r.stderr.strip() or r.returncode} – nothing changed")
+    return r.stdout if new is None and not r.returncode else ""
+
+
+def nightly(at: str, movies: str) -> None:
+    """*at* "HH:MM": on; "off"; "": only say."""
+    old = _crontab()
+    mine = [x for x in old.splitlines() if x.endswith(MARK)]
+    if at:
+        rest = [x for x in old.splitlines() if not x.endswith(MARK)]
+        if at != "off":
+            if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
+                raise Stop("a time as 04:00, or off")
+            if not cb._read_json(CONF):
+                raise Stop("not set up yet: utilities/kiosk_update.py --setup")
+            h, m = map(int, at.split(":"))
+            start = (h * 60 + m - EARLY) % 1440
+            cmd = " ".join(map(shlex.quote, [os.path.join(ROOT, ".venv", "bin", "python"), os.path.join(ROOT, "utilities", "kiosk_update.py"),
+                                             "--at", f"{h:02d}:{m:02d}", "--movies", os.path.abspath(movies)]))
+            cmd += f" > {shlex.quote(os.path.join(ROOT, 'pytv-update.log'))} 2>&1"
+            rest.append(f"{start % 60} {start // 60} * * * {cmd.replace('%', chr(92) + '%')} {MARK}")
+        if at != "off" or mine:
+            _crontab("".join(x + "\n" for x in rest))
+        mine = [x for x in rest if x.endswith(MARK)]
+    got = re.search(r"--at (\d\d:\d\d)", mine[0]) if mine else None
+    print(f"every night: on, the channels change at {got[1]}" if got else "every night: off")
 
 
 def setup(a) -> dict:
@@ -207,7 +275,8 @@ def setup(a) -> dict:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(c, f, indent=1)
     os.replace(CONF + ".tmp", CONF)
-    print(f"works – kept in {CONF}.  Now: .venv/bin/python utilities/kiosk_update.py")
+    print(f"works – kept in {CONF}.  Now: .venv/bin/python utilities/kiosk_update.py\n"
+          "(by itself every night: off; turn it on with --nightly 04:00)")
     return c
 
 
@@ -218,11 +287,17 @@ def main() -> int:
     ap.add_argument("--name", help="with --setup: this kiosk's name")
     ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY)")
     ap.add_argument("--check", action="store_true", help="only say whether there is something new")
+    ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|off", help="every night by itself, changing the channels at "
+                    "that time; off: not any more; nothing: say how it is (default: off)")
+    ap.add_argument("--at", help=argparse.SUPPRESS)        # the nightly run: fetch now, change then
     ap.add_argument("--movies", default=config.MOVIES_PATH)
     a = ap.parse_args()
     try:
         if a.setup:
             setup(a)
+            return 0
+        if a.nightly is not None:
+            nightly(a.nightly, a.movies)
             return 0
         c = cb._read_json(CONF)
         if not c:
@@ -233,7 +308,7 @@ def main() -> int:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise Stop("another update is running") from None
-            return update(c, a.movies, a.check)
+            return update(c, a.movies, a.check, a.at)
     except (Stop, ValueError) as e:
         print(f"⚠ {e}", file=sys.stderr)
         return 2

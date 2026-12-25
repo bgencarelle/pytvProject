@@ -1080,6 +1080,11 @@ and to fetch changed channels, which takes a password:
    channels, the quickest if they are the same).
 3. Whenever something changed: `.venv/bin/python utilities/kiosk_update.py`
    (`--check`: only say).
+4. By itself every night, if you want it – **off** unless you turn it on, on
+   each kiosk: `.venv/bin/python utilities/kiosk_update.py --nightly 04:00`
+   (`--nightly off`; `--nightly` alone says how it is).  It fetches from an
+   hour before and changes the channels at that time, so kiosks set to the
+   same time change together.  Its last run: `pytv-update.log`.
 
 Only what the kiosk lacks comes over, in the size it plays (`LOCAL_QUALITY`,
 or `--quality`), and a broken download goes on where it was.  The channels
