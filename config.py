@@ -4,7 +4,6 @@ Configuration settings for the TV emulator.
 """
 import datetime
 import os
-import time
 # The main loop's rate: twice the videos' (as videoInterleaving's FPS 60 for
 # IPS 30).  GStreamer releases each frame when due; the loop draws it at its
 # next pass, so a frame waits up to one pass – at 30 a pass every 33 ms beat
@@ -13,7 +12,6 @@ import time
 FPS   = 50
 VIDEO_FPS = 25               # the videos' rate (PAL): the timecode's frames
 
-EPOCH = time.time()          # single constant
 SINGLE_VID_PAUSE = True
 RUN_PLAYLIST_BUILDER = True
 
@@ -86,9 +84,6 @@ LOCAL_QUALITY = os.environ.get("PYTV_LOCAL_QUALITY", "source")
 # such memory: name hidden channels here to list them too, e.g. ["EMC"].
 GUIDE_HIDDEN: list[str] = []
 
-# Minimum real-time gap (s) between accepted channel-change key presses
-CHANNEL_CHANGE_DEBOUNCE = 0.35
-
 # Display settings
 FULLSCREEN = True
 DIAG_REFRESH_INTERVAL = 1.0   # once per second by default
@@ -143,7 +138,6 @@ CAPTIONS_DEFAULT      = True
 # channel.json "cards", set on the setup page, wins; so does movies/pytv.json
 # "pause_cards" from older versions).  Off: videos play back to back.
 PAUSE_CARDS           = False
-INFO_OVERLAY_DURATION = 8.0   # seconds to show overlay on “i”
 
 # ── Static‐transition defaults (blocky CRT snow + filtered hiss) ───────────
 
@@ -165,7 +159,6 @@ STATIC_SCANLINE_INTENSITY = 0.95
 STATIC_TEAR_BAND_PCT      = 0.10
 STATIC_TEAR_MAX_SHIFT     = 50
 STATIC_FLICKER_RANGE      = (0.99, 1.1)
-STATIC_GAUSS_SIGMA        = 10.0
 
 # Extra CRT-look knobs (optional)
 STATIC_BLUR_TAPS          = 2     # vertical blur kernel (odd, 3–9 recommended)
@@ -183,9 +176,3 @@ STATIC_GEN_DURATION       = 120.0      # Length of the generated loop, in second
 STATIC_GEN_FPS            = 30         # Frame rate for the generated loop (will be capped at 30)
 STATIC_GEN_AUDIO_BITRATE  = "320k"     # Audio bitrate (fixed high‐quality)
 STATIC_GEN_OUTPUT_FOLDER  = MOVIES_PATH   # uses your MOVIES_PATH from above
-
-# ── Internal/Private Generation Knobs ──────────────────────────────────────
-
-_CHUNK_DURATION = .50    # seconds of static per transition
-_FADE_OUT_SEC   = 0.01    # fade out static audio over last 0.5 s
-

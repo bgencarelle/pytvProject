@@ -18,7 +18,6 @@ part, playwright with Chromium.  Exit code 0 = all pass.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 

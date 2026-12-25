@@ -20,7 +20,6 @@ Endpoints
 
 from __future__ import annotations
 import http.server
-import socketserver
 import threading
 import urllib.parse
 import hmac

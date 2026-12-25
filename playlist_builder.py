@@ -26,7 +26,6 @@ from ordering import channel_videos, copy_info, stand_in
 CHAN_RE        = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 VIDEO_RE       = re.compile(r"\.(mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
 PAUSE_SENTINEL = "__PAUSE__"
-PAUSE_US       = 3_000_000              # 3-second nominal gap (the Classic card)
 SETTINGS_FILE  = "channel.json"
 
 

@@ -62,7 +62,6 @@ CNR_STATION_DB = 42.0     # a good local station, tuned
 H_LOCK_DB = 12.0          # line PLL locks above
 V_LOCK_DB = 18.0          # field sync pulls in above
 BURST_DB = 25.0           # colour killer releases above
-FM_THRESHOLD_DB = 10.0    # (where Taub & Schilling's click term takes over)
 AGC_TAU = 0.08            # s
 AGC_RANGE = (0.8, 1.3)    # the gain it can give (of the right level)
 V_PULL_TAU = 0.07         # s: the roll settling once pulled in
@@ -178,9 +177,6 @@ class TuneIn:
         """The station's share of the sound for a picture carrier at *cnr* dB."""
         s = 10 ** (fm_snr_db(cnr - self.sound_db, self.std["beta"]) / 20)
         return s / (1.0 + s)
-
-    def _sound_of(self, off: float) -> float:
-        return self._sound_of_cnr(self._cnr(off))
 
     @staticmethod
     def _solve(f, lo: float, hi: float, n: int = 40) -> float:

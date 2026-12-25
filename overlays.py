@@ -16,7 +16,6 @@ import captions
 
 # ── colours ────────────────────────────────────────────────────────────────
 WHITE = (255, 255, 255)
-GREEN = (0, 255, 0)
 RED   = (255,  50, 50)
 YEL   = (200, 200, 50)
 BG    = (0, 0, 0, 180)
@@ -32,7 +31,7 @@ if not hasattr(config, "STATIC_BURST_SEC"):
 # Monospace Pillow fonts, cached by size (display.get_font).  Text is drawn
 # into small images that the display keeps as textures, keyed by content, so
 # unchanged text is not re-rendered.
-from display import get_font, line_height, text_image   # noqa: E402
+from display import get_font, text_image   # noqa: E402
 
 
 def _boxed(display, text: str, font, pt: int, color, x, y, anchor="tl"):

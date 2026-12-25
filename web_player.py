@@ -86,7 +86,6 @@ for _ext, _type in ((".m4a", "audio/mp4"), (".aac", "audio/aac"), (".ogg", "audi
 
 
 # ── schedule export ───────────────────────────────────────────────────────
-HIDDEN_KEY = "-1"     # schedule key of a hidden channel without a number (never in up/down)
 HIDDEN_ASK_MAX = 100  # hidden channels one viewer may have opened
 
 

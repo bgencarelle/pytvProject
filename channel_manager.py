@@ -16,7 +16,7 @@ from typing import Dict, List, Optional
 import captions
 import cards
 import config
-from ordering import channel_videos, copy_info, stand_in
+from ordering import channel_videos
 
 # ── timing ────────────────────────────────────────────────────────────────
 TICK_HZ = 1_000_000                    # µ-seconds / second
@@ -25,7 +25,6 @@ TICK_HZ = 1_000_000                    # µ-seconds / second
 PAUSE_SENTINEL = "__PAUSE__"
 
 # ── regex helpers ────────────────────────────────────────────────────────
-_VIDEO_RE = re.compile(r"\.(?:mkv|mp4|mov|avi|webm|flv)$", re.IGNORECASE)
 _CHAN_RE  = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 # hidden channels: movies/hidden/<name>/ – reachable only by name (a direct
 # link in the browser player), never by channel up/down

@@ -81,7 +81,6 @@ DEFAULT_TEMPLATE = "Classic"
 
 RULES_DEFAULT = {"every": DEFAULT_TEMPLATE, "folder": None, "person": None,
                  "phrase": None, "nth": 0, "nth_card": None}
-RULE_ORDER = ("folder", "person", "phrase", "nth", "every")
 
 
 def _num(v, lo, hi, default):
