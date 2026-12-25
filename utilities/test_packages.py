@@ -13,7 +13,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # program → its package; None: part of every system, or only looked for
-OF = {"ffmpeg": "ffmpeg", "ffprobe": "ffmpeg", "rsync": "rsync", "ssh": "openssh-client", "git": "git", "crontab": "cron", "chronyc": "chrony",
+OF = {"ffmpeg": "ffmpeg", "ffprobe": "ffmpeg", "rsync": "rsync", "parec": "pulseaudio-utils", "ssh": "openssh-client", "git": "git", "crontab": "cron", "chronyc": "chrony",
       "fc-match": "fontconfig", "openssl": "openssl", "nginx": "nginx", "certbot": "python3-certbot-nginx", "fail2ban-client": "fail2ban", "ufw": "ufw",
       **dict.fromkeys(("bash", "sh", "nice", "systemctl", "sudo", "apt-get", "dpkg", "dpkg-query", "nft", "ss", "deactivate", "conda", "brew",
                        "python3", "python", "open", "xdg-open", "raspi-config", "launchctl", "caffeinate", "tar"))}

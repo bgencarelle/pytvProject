@@ -12,6 +12,8 @@ PYTV_PACKAGES=(
     python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
     gstreamer1.0-libav gstreamer1.0-alsa gstreamer1.0-pulseaudio
+    # the sound's check (machine_check.sh): parec
+    pulseaudio-utils
     # its picture, the TV's font and Century Schoolbook (C059)
     libgl1 libegl1 libgles2 fontconfig fonts-dejavu-core fonts-urw-base35
     # the clock, in step everywhere

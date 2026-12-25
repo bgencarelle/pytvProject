@@ -532,6 +532,22 @@ The number must be the picture size chosen in step 3, or it looks for videos
 that aren't there.  `--login` logs a Raspberry Pi in to its desktop without a
 password; on another Linux, turn automatic login on in the desktop's settings.
 
+**The picture breaks up, or the sound stutters?**  Quit PyTV (`q`), then on the
+kiosk's own screen:
+
+```bash
+bash machine_check.sh
+```
+
+It tries out what suits the machine: whether the graphics chip decodes videos
+without damaging them, the largest picture size with power to spare, and the
+tightest sound timing without skips (a test picture and a low tone come up, a
+few minutes in all).  Then it shows what it found and asks before it saves
+anything.  The settings are this machine's own (`~/.config/pytv/machine.json`);
+environment variables (`PYTV_LOCAL_QUALITY`, `PYTV_VIDEO_DECODER`,
+`PYTV_AUDIO_TOLERANCE_MS`, `PYTV_AUDIO_SLAVE`) win over them.  Tearing by the
+desktop can't be measured, so it asks how the test picture looked.
+
 After the reboot the TV comes up by itself.  `i` shows what is playing:
 `(480p copy)`.  To get new channels later: `bash get_updates.sh`, and Enter.
 More: [autostart](#5-start-by-itself-an-installation-a-kiosk-a-pi),

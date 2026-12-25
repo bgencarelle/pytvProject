@@ -3,6 +3,7 @@
 Configuration settings for the TV emulator.
 """
 import datetime
+import json
 import os
 # The main loop's rate: twice the videos' (as videoInterleaving's FPS 60 for
 # IPS 30).  GStreamer releases each frame when due; the loop draws it at its
@@ -14,6 +15,33 @@ VIDEO_FPS = 25               # the videos' rate (PAL): the timecode's frames
 
 SINGLE_VID_PAUSE = True
 RUN_PLAYLIST_BUILDER = True
+
+# ── This machine ────────────────────────────────────────────────────────────
+
+# What machine_check.sh found best for this machine (its own file, in no
+# clone, export or update); an environment variable wins over it.
+MACHINE_FILE = os.environ.get("PYTV_MACHINE_FILE") or os.path.expanduser("~/.config/pytv/machine.json")
+
+
+def _machine_settings(fp: str) -> dict:
+    """The file's settings, those that make sense; none there: {}."""
+    try:
+        with open(fp, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    ok = {"quality": lambda v: v == "source" or (isinstance(v, str) and v.isdigit()),
+          "decoder": lambda v: v in ("auto", "cpu"),
+          "audio_slave": lambda v: v in ("skew", "none", "resample"),
+          "audio_tolerance_ms": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and 0.1 <= v <= 100}
+    return {k: v for k, v in d.items() if k in ok and ok[k](v)} if isinstance(d, dict) else {}
+
+
+_MACHINE = _machine_settings(MACHINE_FILE)
+
+
+def _machine(key: str, default, env: str):
+    return os.environ.get(env) or _MACHINE.get(key, default)
 
 # ── Basic Application Settings ──────────────────────────────────────────────
 
@@ -31,7 +59,7 @@ HEADLESS = os.environ.get("PYTV_HEADLESS", "") not in ("", "0")
 # Largest audio timing error (ms) the local player tolerates before
 # re-aligning its sound to the wall clock.  GStreamer's default is 40 ms,
 # which lets two TVs sit an audible echo apart.
-AUDIO_SYNC_TOLERANCE_MS = 2.0
+AUDIO_SYNC_TOLERANCE_MS = float(_machine("audio_tolerance_ms", 2.0, "PYTV_AUDIO_TOLERANCE_MS"))
 # How the audio sink follows the clock when the sound device drifts from it
 # (every device does, tens of ppm): "skew" – a jump of a few samples when
 # off by more than AUDIO_SYNC_TOLERANCE_MS (at 50 ppm one ~2 ms jump every
@@ -42,7 +70,7 @@ AUDIO_SYNC_TOLERANCE_MS = 2.0
 # its first 3 s (1-5 ms each – an audible stutter at every clip/channel
 # change); switched on just after the start: none (measured, 4 runs each).
 # env PYTV_AUDIO_SLAVE overrides; utilities/audio_drift_sim.py measures it.
-AUDIO_SLAVE_METHOD = os.environ.get("PYTV_AUDIO_SLAVE", "skew")
+AUDIO_SLAVE_METHOD = str(_machine("audio_slave", "skew", "PYTV_AUDIO_SLAVE"))
 AUDIO_SETTLE_S = 1.0
 
 # GStreamer audio output element ("autoaudiosink", "alsasink", "pulsesink"…)
@@ -77,7 +105,12 @@ START_CHANNEL = 0x00
 # lightest it has, else its original.  The copies keep every video's
 # timing, so the schedule (and the timeline id) are the same.  Per machine,
 # so here and not in movies/pytv.json; env PYTV_LOCAL_QUALITY overrides it.
-LOCAL_QUALITY = os.environ.get("PYTV_LOCAL_QUALITY", "source")
+LOCAL_QUALITY = str(_machine("quality", "source", "PYTV_LOCAL_QUALITY"))
+
+# Who decodes the videos: "auto" – the graphics chip where GStreamer finds
+# one that can; "cpu" – never the chip (some old ones damage the picture;
+# machine_check.sh finds out).  env PYTV_VIDEO_DECODER overrides.
+VIDEO_DECODER = str(_machine("decoder", "auto", "PYTV_VIDEO_DECODER"))
 
 # The guide channels (setup page → Guide, Today) list every numbered channel.
 # The browser adds the hidden ones its viewer has opened; this player has no

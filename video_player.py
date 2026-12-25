@@ -54,9 +54,23 @@ def _set_if_exists(elem, prop: str, value) -> None:
         elem.set_property(prop, value)
 
 
+def no_hardware_decoders() -> list[str]:
+    """Leave the graphics chip out of decoding, in this process (config.
+    VIDEO_DECODER "cpu"); the names of what was turned off."""
+    off = []
+    for f in Gst.ElementFactory.list_get_elements(
+            Gst.ELEMENT_FACTORY_TYPE_DECODER | Gst.ELEMENT_FACTORY_TYPE_MEDIA_VIDEO, Gst.Rank.NONE):
+        if "Hardware" in (f.get_metadata("klass") or "") or f.get_name().startswith("vaapi"):
+            f.set_rank(Gst.Rank.NONE)
+            off.append(f.get_name())
+    return off
+
+
 class VideoPlayer:
     def __init__(self, fmt: str | None = None):
         Gst.init(None)
+        if getattr(config, "VIDEO_DECODER", "auto") == "cpu":
+            no_hardware_decoders()
         self.player = Gst.ElementFactory.make("playbin", "player")
 
         flags = _FLAG_VIDEO | _FLAG_AUDIO | _FLAG_SOFT_VOLUME | _FLAG_NATIVE_VIDEO
