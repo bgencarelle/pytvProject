@@ -114,7 +114,7 @@ def browser(port: int) -> None:
         page.wait_for_selector("#kpass code")
         pw = page.inner_text("#kpass code >> nth=0")
         check("a password, and what to run there", kiosks.who("Basic " + __import__("base64").b64encode(f"foyer:{pw}".encode()).decode()) == "foyer"
-              and "--setup --site http" in page.inner_text("#kpass") and pw not in page.inner_text("#kpass code >> nth=1"), page.inner_text("#kpass"))
+              and "bash get_updates.sh" in page.inner_text("#kpass") and pw not in page.inner_text("#kpass code >> nth=1"), page.inner_text("#kpass"))
         if shots:
             page.screenshot(path=os.path.join(shots, "kiosks.png"), full_page=True)
         got = page.evaluate("api('api/kiosks')")

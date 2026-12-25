@@ -2482,8 +2482,8 @@ async function kioskCall(body) {
     if (r.password) {
       $('kname').value = '';
       $('kpass').replaceChildren(el('div', {}, `Password for ${body.add}: `, el('code', { textContent: r.password, style: 'user-select:all' })),
-        el('div', { className: 'hint' }, 'Shown only now. On that machine, in the PyTV folder, run this and paste the password when it asks (another web server: add --quality web):'),
-        el('code', { style: 'user-select:all;display:block;white-space:pre-wrap', textContent: `.venv/bin/python utilities/kiosk_update.py --setup --site ${location.origin} --name ${body.add}` }));
+        el('div', { className: 'hint' }, `Shown only now. On that machine, in the PyTV folder, run this and answer its questions (this site: ${location.host}, name: ${body.add}):`),
+        el('code', { style: 'user-select:all;display:block;white-space:pre-wrap', textContent: 'git pull; bash get_updates.sh' }));
     }
   } catch (e) { status('⚠ ' + e.message); }
 }

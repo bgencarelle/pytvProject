@@ -1076,19 +1076,19 @@ server can fetch them the same way.
 1. On the main website's setup page, *Watching* tab, **Kiosks and other web
    servers**: type a name, **Add a machine**.  The password is shown once.
    Each machine has its own; ✕ withdraws it at once.
-2. On that machine: `.venv/bin/python utilities/kiosk_update.py --setup`
-   (`--site` more than once: each run takes the address with the newest
-   channels, the quickest if they are the same).  A web server: add
-   `--quality web`.
-   A backup web server, all in one: name the machine `backup` in step 1, then
-   there `bash get_updates.sh tv.example.org` (the main site's address) – it
-   asks for the password, updates PyTV and fetches the channels.  From then on
-   `bash get_updates.sh` does steps 2 and 3.
-3. Whenever something changed: `.venv/bin/python utilities/kiosk_update.py`
-   (`--check`: only say).
-4. By itself every night, if you want it – **off** unless you turn it on, on
-   each machine: `… kiosk_update.py --nightly 04:00` (`--nightly off`;
-   `--nightly` alone says how it is).  Its last run: `pytv-update.log`.
+2. On that machine: `bash get_updates.sh`.  It asks everything it needs: a
+   web server or a kiosk (and its picture size), the main site's address, the
+   name and password, and whether to get the latest every night at 04:00
+   (**off** unless you say yes).  It installs what is missing (PyTV itself,
+   the web server, the setup page) if you say so, then fetches the channels.
+3. Whenever something changed: `bash get_updates.sh` again, and Enter
+   (`--now`: no question).
+
+Without questions, for scripts: `.venv/bin/python utilities/kiosk_update.py`
+(`--setup --site … --name … --quality 480|…|web|all`, `--check`,
+`--nightly 04:00|off`).  Several `--site`: each run takes the address with the
+newest channels, the quickest if they are the same.  The last nightly run:
+`pytv-update.log`.
 
 **The schedule comes first**: a small file, so the machine is in step again
 within seconds.  Then the videos it lacks, the smallest first, three at a
