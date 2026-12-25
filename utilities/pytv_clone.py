@@ -499,7 +499,7 @@ def ready(a, bad: list, target: dict, where: str) -> None:
     """The last word: plays in step as soon as it is done, or what isn't so."""
     if not a.apply:
         return
-    why = ([f"{len(bad)} channel(s) not on the same timeline (above)"] if bad else [])
+    why = ([f"{len(bad)} channel(s) not on the same timeline, or with videos missing (above)"] if bad else [])
     if not target.get("synced"):
         why.append(f"the clock {where} isn't synced (chrony): the same timeline, but not the same moment")
     print("\nready: plays in step" if not why else "\nnot ready: " + "; ".join(why))
@@ -664,7 +664,7 @@ def pull(a, remote: Remote, here: dict, there: dict) -> int:
     if videos != "none":
         with open(st_fp, "w", encoding="utf-8") as f:
             f.write(state_after(st, a.originals_to or os.path.join(movies, "library")))
-    bad = [c for c in plan["channels"] if not c.get("same")]
+    bad = [c for c in plan["channels"] if not c.get("same") or c["missing"]]
     ready(a, bad, here, "here")
     return 1 if bad else 0
 

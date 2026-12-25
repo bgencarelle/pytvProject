@@ -145,6 +145,7 @@ video.on { visibility: visible; }
 #pause .cimg { position: absolute; inset: 0; background-position: center; background-repeat: no-repeat; }
 #pause .ctext {
   position: absolute; left: 0; top: 0; white-space: pre-wrap; line-height: 1.15; padding: 0.1em 0.3em;
+  width: max-content; box-sizing: border-box;       /* as wide as its words wherever it stands */
   max-width: 90%; overflow: hidden; font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
 }
 

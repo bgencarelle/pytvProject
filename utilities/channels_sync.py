@@ -188,7 +188,7 @@ def main() -> int:
                   " (--originals-to DIR or --originals-in-place to choose)")
         print("\n(a dry run – nothing changed; --apply to import)")
         return 0
-    return 0 if all(c.get("same") for c in plan["channels"]) else 1
+    return 0 if all(c.get("same") and not c["missing"] for c in plan["channels"]) else 1
 
 
 def compare(a) -> int:

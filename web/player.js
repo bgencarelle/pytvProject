@@ -1541,6 +1541,7 @@ function showPause(chan, idx, offUs) {
       d.style.display = text ? '' : 'none';
     }
   }
+  el.classList.add('on');               // on before it is measured: hidden, its words have no size
   // placed as the title is: its anchor on the spot, kept inside the screen
   // (measured only when the words or the screen change: each read of a
   // size is a layout, every frame on a slow phone shows)
@@ -1558,7 +1559,6 @@ function showPause(chan, idx, offUs) {
   const a = cardAlpha(t, len, tpl).toFixed(3);
   if (el.firstChild && el.firstChild.style.opacity !== a) el.firstChild.style.opacity = a;
   cardSound(tpl, t, false);
-  el.classList.add('on');
 }
 // the card's sound, at the card's place in the schedule (re-cued when off)
 function cardSound(tpl, t, fresh) {
