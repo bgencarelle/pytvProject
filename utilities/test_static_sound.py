@@ -177,6 +177,14 @@ def main() -> int:
 
     rec = Recorder()
     try:
+        # the video at half volume first: the sound server remembers that for
+        # this program, and the static must not be turned down by it again
+        v = rec.Gst.parse_launch(f"audiotestsrc wave=silence is-live=true ! pulsesink name=v device={rec.sink}")
+        v.set_state(rec.Gst.State.PLAYING)
+        time.sleep(0.5)
+        v.get_by_name("v").set_property("volume", 0.5)
+        time.sleep(0.5)
+        v.set_state(rec.Gst.State.NULL)
         snd = static_sound.StaticSound("pulsesink")
         time.sleep(static_sound.WARM_S + 0.1)       # as in the player: warmed up before the first burst
         snd.tick(time.time())

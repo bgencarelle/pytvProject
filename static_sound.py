@@ -58,6 +58,7 @@ class StaticSound:
         self._master = 1.0
         self._playing = False
         self._warm_until = 0.0
+        self._dev = None                   # the device's sink, if it has a volume of its own
         try:
             self._build(sink_name or getattr(config, "AUDIO_SINK", "autoaudiosink") or "autoaudiosink")
             self.ok = True
@@ -79,6 +80,9 @@ class StaticSound:
             if el.find_property("buffer-time") is not None:
                 el.set_property("buffer-time", 60_000)      # µs
                 el.set_property("latency-time", 20_000)
+            if el.find_property("volume") is not None:
+                self._dev = el
+                el.set_property("volume", 1.0)          # see _resume()
         if sink is not None:
             short(sink)
             if isinstance(sink, Gst.Bin):               # autoaudiosink (macOS): the device's own sink inside it
@@ -167,7 +171,12 @@ class StaticSound:
 
     def _resume(self) -> None:
         """Playing again after a burst's end (READY: the device's buffer
-        let go of, nothing of the last burst left in it to play first)."""
+        let go of, nothing of the last burst left in it to play first).
+        At full volume, said each time: PulseAudio / PipeWire opens a stream
+        at the last volume this program had – the video's, so a viewer's 50 %
+        turned the hiss down twice."""
+        if self._dev is not None:
+            self._dev.set_property("volume", 1.0)
         self._pipe.set_state(Gst.State.PLAYING)
         self._playing = True
 
