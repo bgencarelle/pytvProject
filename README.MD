@@ -983,6 +983,14 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
   videoInterleaving does); `--no-ufw` leaves the firewall alone.
   `--no-nginx` sets up only the service, listening on all interfaces at
   `http://<server>:8180/`; `--dry-run` shows everything first.
+* one address gets at most 100 connections at once (nginx; an office or a
+  school behind one address: about 50 viewers), and the player's server
+  takes 1000 in all.  An address that asks for 5 things the site never had
+  (`/wp-login.php`, `/.env` …) within 10 min is blocked for a day, on ports
+  80 and 443 (fail2ban's jail `pytv-nonsense`; unban with
+  `sudo fail2ban-client set pytv-nonsense unbanip <IP>`).  On a site
+  already set up: `sudo bash setup_server.sh --limits-only` adds just these
+  (`--dry-run` shows them first);
 * fail2ban guards SSH (5 failed logins in 10 min → 1 h ban; unban with
   `sudo fail2ban-client set sshd unbanip <IP>`), and unattended-upgrades
   installs security updates.  Existing settings for either are kept;

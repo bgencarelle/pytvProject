@@ -37,7 +37,7 @@ def main() -> int:
     made = []
     real = traffic.Tally
     traffic.Tally = lambda cap: made.append(real(cap, os.path.join(t, "traffic.log"))) or made[-1]
-    web_player.CappedThreads.max_connections = 8
+    web_player._Server.max_connections = 8
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]

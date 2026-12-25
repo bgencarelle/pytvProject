@@ -2,7 +2,7 @@
 traffic.py – who is connecting: one line a minute in traffic.log (none
 while nobody is there), so a flood of connections, or a full server, shows.
 
-    2026-12-24 17:05  open 34 (peak 51 of 200)  refused 0  visitors 17  pages 4  requests 420 (video 96, errors 3)  812 MB
+    2026-12-24 17:05  open 34 (peak 51 of 1000)  refused 0  visitors 17  pages 4  requests 420 (video 96, errors 3)  812 MB
     2026-12-24 17:05  ! 203.0.113.x: 64 connections at once, 1200 requests
 
 "!" lines: one visitor (address) with HEAVY_CONNS connections at once or

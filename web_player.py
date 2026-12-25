@@ -1148,6 +1148,7 @@ class CappedThreads(socketserver.ThreadingMixIn):
 
 class _Server(CappedThreads, http.server.HTTPServer):
     allow_reuse_address = True
+    max_connections = 1000             # a viewer holds about 2; one address gets at most 100 (nginx: setup_server.sh)
 
     def handle_error(self, request, client_address):
         import sys
@@ -1269,7 +1270,7 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
           host: str = "") -> None:
     live = _Live(ch_mgr)
     threading.Thread(target=live.run, daemon=True).start()
-    tally = traffic.Tally(CappedThreads.max_connections)
+    tally = traffic.Tally(_Server.max_connections)
     # (a server on another movies folder – a test, a trial – writes none)
     if os.path.realpath(ch_mgr.root_dir) == os.path.realpath(config.MOVIES_PATH):
         threading.Thread(target=tally.run, daemon=True).start()

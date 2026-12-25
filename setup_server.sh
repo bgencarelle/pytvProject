@@ -27,6 +27,8 @@
 #   bash setup_server.sh --no-auto-copies                  # no lighter copies after Save
 #   bash setup_server.sh --no-nginx                        # service only
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
+#   bash setup_server.sh --limits-only                     # only the web limits below (nginx, fail2ban):
+#                                                          # the site file, certificates and services stay
 #   bash setup_server.sh --no-ufw-enable                   # add ufw rules, leave it off
 #   bash setup_server.sh --dry-run                         # show, change nothing
 #
@@ -46,6 +48,12 @@
 #     --no-ufw leaves the firewall alone;
 #   * fail2ban watches SSH (5 failed logins in 10 min → 1 h ban; a config
 #     you already have is left alone);
+#   * one address gets at most 100 connections at once (nginx; the player's
+#     server takes 1000 in all);
+#   * fail2ban also reads nginx's log: an address that asks for 5 things this
+#     site never had (/wp-login.php, /.env …) within 10 min is blocked for a
+#     day, on ports 80 and 443 only.  Not when nginx serves other sites too:
+#     the log doesn't say which site was asked;
 #   * unattended-upgrades installs security updates automatically (an
 #     existing setting is left alone).
 #   Not done, because a mistake there can lock you out: SSH password /
@@ -103,6 +111,7 @@ UFW_ENABLE=true
 DRY_RUN=false
 SETUP_ALWAYS=false
 AUTO_COPIES=true
+LIMITS_ONLY=false
 SETUP_SERVICE="pytv-setup"
 RUN_USER="${SUDO_USER:-}"
 
@@ -129,6 +138,7 @@ while [ "$#" -gt 0 ]; do
         --dry-run)   DRY_RUN=true; shift ;;
         --setup-always) SETUP_ALWAYS=true; shift ;;
         --no-auto-copies) AUTO_COPIES=false; shift ;;
+        --limits-only) LIMITS_ONLY=true; shift ;;
         -h|--help)   usage 0 ;;
         *) echo "❌ Unknown option: $1" >&2; usage 2 ;;
     esac
@@ -155,8 +165,128 @@ run() {
     if [ "$DRY_RUN" = true ]; then echo "[DRY-RUN] would run: $*"; else "$@"; fi
 }
 
+# --------------------------------------------------------------------------
+# The web limits: connections per address (nginx), nonsense URLs (fail2ban)
+# --------------------------------------------------------------------------
+LIMITS_CONF="/etc/nginx/conf.d/pytv-limits.conf"
+WEB_FILTER="/etc/fail2ban/filter.d/pytv-nonsense.conf"
+WEB_JAIL="/etc/fail2ban/jail.d/pytv-web.local"
+
+write_limit_zone() {
+    put_file "$LIMITS_CONF" <<'EOF'
+# Written by pytvProject/setup_server.sh: counts the connections of each
+# address; the limit itself is in the PyTV site (limit_conn pytv_addr).
+limit_conn_zone $binary_remote_addr zone=pytv_addr:10m;
+EOF
+}
+
+# the limit into a site file that hasn't got it (after each server_tokens line)
+add_limit() {
+    grep -q 'limit_conn pytv_addr' "$1" && return 0
+    if [ "$DRY_RUN" = true ]; then
+        echo "[DRY-RUN] would add to each server block of $1:"
+        echo "[DRY-RUN]       limit_conn pytv_addr 100;"
+        echo "[DRY-RUN]       limit_conn_status 429;"
+        return 0
+    fi
+    sed -i -E 's/^([[:space:]]*)server_tokens off;/&\n\1limit_conn pytv_addr 100;      # one address: at most this many at once\n\1limit_conn_status 429;/' "$1"
+}
+
+nginx_reload() { systemctl reload nginx 2>/dev/null || nginx -s reload; }
+
+# everything this site, a browser by itself or a search engine asks for is let
+# be; anything else, 5 times in 10 minutes, is a bot trying addresses
+setup_web_jail() {
+    local others
+    others="$(find -L /etc/nginx/sites-enabled -maxdepth 1 -type f ! -name "$(basename "$SITE_ENABLED")" 2>/dev/null | wc -l)"
+    if [ "$others" -gt 0 ]; then
+        log_info "nginx serves other sites too – no jail for nonsense URLs (their visitors would be judged by PyTV's addresses)"
+        return 0
+    fi
+    if ! command -v fail2ban-client >/dev/null 2>&1; then
+        log_info "fail2ban is not installed – no jail for nonsense URLs"
+        return 0
+    fi
+    local action=nftables-multiport
+    { command -v nft >/dev/null 2>&1 && [ -f /etc/fail2ban/action.d/nftables-multiport.conf ]; } || action=iptables-multiport
+    put_file "$WEB_FILTER" <<'EOF'
+# Written by pytvProject/setup_server.sh: a request for something this site
+# never had.  Let be: the player's and the setup page's own addresses, and
+# what browsers and search engines ask any site for.  Try it on a log:
+#   sudo fail2ban-regex /var/log/nginx/access.log /etc/fail2ban/filter.d/pytv-nonsense.conf --print-all-matched
+[Definition]
+_api   = api/(?:schedule|time|speed|log|events|on|status|guide|subs/[^ ]*)
+_files = (?:media|hls|fonts|sounds)/[^ ]*|web/[\w.~-]*|setup(?:/[^ ]*)?
+_pages = index\.html|player|status|action
+_usual = favicon[\w.-]*|apple-touch-icon[\w.-]*|robots\.txt|sitemap\.xml|(?:app-)?ads\.txt|humans\.txt|security\.txt|manifest\.json|site\.webmanifest|browserconfig\.xml|\.well-known/[^ ]*
+failregex = ^<HOST> - \S+ \[\] "[A-Z]+ (?!/(?:%(_api)s|%(_files)s|%(_pages)s|%(_usual)s)?/?(?:\?[^ ]*)?[ "])[^"]*" \d{3}
+            ^<HOST> - \S+ \[\] "[A-Z]+ [^ "?]*/(?:\.|%%2[eE]){2}(?:/|%%2[fF])[^"]*" \d{3}
+ignoreregex =
+datepattern = %%d/%%b/%%Y:%%H:%%M:%%S %%z
+EOF
+    put_file "$WEB_JAIL" <<EOF
+# Written by pytvProject/setup_server.sh – re-run it to change.
+# Unban an address:  sudo fail2ban-client set pytv-nonsense unbanip <IP>
+# (100.64.0.0/10: Tailscale)
+[pytv-nonsense]
+enabled   = true
+filter    = pytv-nonsense
+logpath   = /var/log/nginx/access.log
+backend   = auto
+maxretry  = 5
+findtime  = 10m
+bantime   = 1d
+port      = 80,443
+protocol  = tcp
+banaction = $action
+ignoreip  = 127.0.0.1/8 ::1 100.64.0.0/10
+EOF
+    [ "$DRY_RUN" = true ] && { echo "[DRY-RUN] would reload fail2ban"; return 0; }
+    if ! fail2ban-client -t >/dev/null 2>&1; then
+        rm -f "$WEB_FILTER" "$WEB_JAIL"
+        log_warning "fail2ban would not take the jail for nonsense URLs – left out"
+        return 0
+    fi
+    if fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban; then
+        log_success "fail2ban: 5 nonsense URLs in 10 min → blocked for a day (ports 80, 443)"
+    else
+        log_warning "fail2ban did not reload – see: journalctl -u fail2ban"
+    fi
+}
+
 log_step "📺 PyTV server setup"
 [ "$DRY_RUN" = true ] && log_warning "DRY RUN – nothing will be changed"
+
+if [ "$LIMITS_ONLY" = true ]; then
+    log_step "🚦 Limits only"
+    if [ ! -f "$SITE_AVAILABLE" ]; then
+        log_error "No PyTV site at $SITE_AVAILABLE – run this script without --limits-only first"; exit 1
+    fi
+    BEFORE=""
+    if [ "$DRY_RUN" = false ]; then
+        mkdir -p /etc/nginx/pytv-backups
+        BEFORE="/etc/nginx/pytv-backups/pytv.conf.$(date +%Y%m%d_%H%M%S)"
+        cp "$SITE_AVAILABLE" "$BEFORE"
+    fi
+    write_limit_zone
+    add_limit "$SITE_AVAILABLE"
+    if [ "$DRY_RUN" = false ]; then
+        if nginx_test="$(nginx -t 2>&1)"; then
+            nginx_reload
+            log_success "nginx: at most 100 connections at once from one address"
+        else
+            printf '%s\n' "$nginx_test" | sed 's/^/   /'
+            cp "$BEFORE" "$SITE_AVAILABLE"
+            rm -f "$LIMITS_CONF"
+            log_error "nginx would not take the limit; its files are as they were"
+            exit 1
+        fi
+    fi
+    setup_web_jail
+    echo ""
+    if [ "$DRY_RUN" = true ]; then log_success "Dry run complete – nothing was changed"; else log_success "Limits are on"; fi
+    exit 0
+fi
 
 # --------------------------------------------------------------------------
 # 0. Checks
@@ -636,6 +766,8 @@ EOF
             sed -i -E '/listen[^;]*443[^;]*ssl/{/http2/!s/ ssl/ ssl http2/}' "$f"
         fi
     }
+    write_limit_zone
+    add_limit "$SITE_AVAILABLE"
     add_http2 "$SITE_AVAILABLE"
 
     run ln -sf "$SITE_AVAILABLE" "$SITE_ENABLED"
@@ -831,6 +963,7 @@ EOF
             fi
             log_success "fail2ban: SSH jail on (5 tries / 10 min → 1 h ban)"
         fi
+        if [ "$USE_NGINX" = true ]; then setup_web_jail; fi
 
         # unattended-upgrades: turn on the periodic run unless already set
         AUTO=/etc/apt/apt.conf.d/20auto-upgrades
