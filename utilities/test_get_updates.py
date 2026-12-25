@@ -47,7 +47,9 @@ def main() -> int:
     os.symlink(os.path.join(ROOT, ".venv"), os.path.join(repo, ".venv"))
     tab = os.path.join(top, "tab")
     for n, text in (("crontab", f'if [ "$1" = -l ]; then cat {tab} 2>/dev/null || {{ echo "no crontab" >&2; exit 1; }}; else cat > {tab}; fi'),
-                    ("sudo", f'echo "$@" >> {top}/sudo'), ("git", "true")):
+                    ("sudo", f'echo "$@" >> {top}/sudo'), ("git", "true"),
+                    # every package is there but the ones named in the file "lacks"
+                    ("dpkg-query", f'for p; do :; done; grep -qxF "$p" {top}/lacks 2>/dev/null || echo "install ok installed"')):
         with open(os.path.join(bin_, n), "w") as f:
             f.write("#!/bin/sh\n" + text + "\n")
         os.chmod(os.path.join(bin_, n), 0o755)
@@ -87,6 +89,17 @@ def main() -> int:
     check("--now: no question", rc == 0 and "up to date" in out and "What would" not in out, out)
     rc, out = run("srv", "night", "no")
     check("every night: off again", rc == 0 and "every night: off" in out and "kiosk_update" not in open(tab).read(), out)
+
+    print("programs missing here")
+    os.remove(os.path.join(top, "sudo"))
+    with open(os.path.join(top, "lacks"), "w") as f:
+        f.write("cron\nrsync\n")
+    rc, out = run("srv", args=("--now",))
+    check("--now: said, not installed", rc == 0 and "not installed: rsync cron" in out and not os.path.exists(os.path.join(top, "sudo")), out)
+    rc, out = run("srv", "yes", "")
+    check("asked: only those installed, then on as ever", rc == 0 and "up to date" in out
+          and "apt-get install -y rsync cron\n" in open(os.path.join(top, "sudo")).read(), out)
+    os.remove(os.path.join(top, "lacks"))
 
     print("a kiosk")
     os.remove(os.path.join(top, "sudo"))

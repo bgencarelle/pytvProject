@@ -147,8 +147,8 @@ case "$(uname -s)" in
      echo "Installing chrony (keeps the clock in sync across devices)..."
      brew install chrony
 
-     echo "Installing ffmpeg (makes test videos: utilities/make_test_media.py)..."
-     brew install ffmpeg
+     echo "Installing ffmpeg (lighter copies, test videos) and rsync (clones)..."
+     brew install ffmpeg rsync
 
      # pygobject3 (the 'gi' module) is built for Homebrew's own Python, so
      # the venv must use it, not conda's or python.org's python3.
@@ -166,20 +166,9 @@ case "$(uname -s)" in
      echo "Updating APT package list..."
      sudo apt-get update || echo "WARNING: apt-get update failed (no network?) – installing from what it has"
 
-     echo "Installing GStreamer dependencies..."
-     sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-
-     echo "Installing display (OpenGL) libraries, a monospace font and Century Schoolbook (C059)..."
-     sudo apt-get install -y libgl1 libegl1 libgles2 fonts-dejavu-core fonts-urw-base35
-
-     echo "Installing Python venv and pip..."
-     sudo apt-get install -y python3-venv python3-pip
-
-     echo "Installing chrony (keeps the clock in sync across devices)..."
-     sudo apt-get install -y chrony
-
-     echo "Installing ffmpeg (makes test videos: utilities/make_test_media.py)..."
-     sudo apt-get install -y ffmpeg
+     echo "Installing everything PyTV uses (utilities/packages.sh)..."
+     . utilities/packages.sh
+     packages_install "${PYTV_PACKAGES[@]}" || echo "WARNING: going on without those"
 
      # python3-gi (the 'gi' module) is installed for the system Python, so
      # the venv must use it, not conda's or another python3 on PATH.

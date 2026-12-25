@@ -57,9 +57,9 @@ def main() -> int:
         sh(f"git clone -q --bare {ROOT} {up}", t)
         pusher = os.path.join(t, "pusher")
         sh(f"git clone -q {up} {pusher}", t)
-        for f in ("bootstrap.sh", "utilities/leave_envs.sh", "setup_autostart.sh", "setup_server.sh"):
+        for f in ("bootstrap.sh", "utilities/leave_envs.sh", "utilities/packages.sh", "setup_autostart.sh", "setup_server.sh"):
             shutil.copy(os.path.join(ROOT, f), os.path.join(pusher, f))
-        sh(f"{G} commit -qam 'the working scripts' --allow-empty && git push -q", pusher)
+        sh(f"git add -A && {G} commit -qam 'the working scripts' --allow-empty && git push -q", pusher)
 
         def upstream(path, line, msg):
             with open(os.path.join(pusher, path), "a") as f:

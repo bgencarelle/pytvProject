@@ -68,11 +68,12 @@ brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-lib
 **Linux (Debian/Ubuntu)**
 
 ```bash
-sudo apt install python3-gi python3-gi-cairo gir1.2-gst-plugins-base-1.0 \
-  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
-  gstreamer1.0-libav
-sudo apt install libgl1 libegl1 libgles2 fonts-dejavu-core fonts-urw-base35
+. utilities/packages.sh && packages_install "${PYTV_PACKAGES[@]}"
 ```
+
+(Every package, in one list: `utilities/packages.sh`.  `bootstrap.sh`, below,
+does this by itself; `setup_server.sh` and `get_updates.sh` add what an older
+installation still lacks.)
 
 ### 2. Bootstrap
 

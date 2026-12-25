@@ -15,6 +15,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 stopped() { printf '\nstopped – nothing more done\n'; exit 2; }
 trap stopped INT
 . utilities/menu.sh
+[ -f utilities/packages.sh ] && . utilities/packages.sh
 
 PY=.venv/bin/python TOOL=utilities/kiosk_update.py CONF="$HOME/.config/pytv/update.json"
 UNITS="${PYTV_UNITS:-/etc/systemd/system}"        # (another folder: the tests)
@@ -72,6 +73,19 @@ password() {
     exit 1
 }
 
+lacking() {                      # programs this version uses that aren't installed here
+    local list
+    . utilities/packages.sh      # (as just updated)
+    list="$(packages_missing | tr '\n' ' ')"; list="${list% }"
+    [ -n "$list" ] || return 0
+    if [ "$1" = --now ]; then echo "⚠ not installed: $list – bash get_updates.sh installs them"; return 0; fi
+    menu go "Some programs PyTV uses are missing here: $list. Install them now? (asks for sudo)" yes yes "yes" no "not now"
+    [ "$go" = yes ] || return 0
+    sudo apt-get update -qq
+    # shellcheck disable=SC2086
+    packages_install $list || echo "⚠ going on without those"
+}
+
 server() {                       # what a web server still lacks here
     [ -d "$UNITS" ] || return 0
     if [ ! -f "$UNITS/pytv-web.service" ]; then
@@ -92,6 +106,7 @@ main() {
         [ "$go" = yes ] || stopped
         bash bootstrap.sh --no-pull && [ -x "$PY" ] || { echo "⚠ the installation didn't finish"; exit 1; }
     fi
+    lacking "${1:-}"
     find_movies
     go=now
     if [ ! -f "$CONF" ]; then go=change

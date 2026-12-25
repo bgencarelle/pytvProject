@@ -358,6 +358,16 @@ HAVE_SYSTEMD=false
 log_success "Project: $PROJECT_DIR"
 log_success "Runs as: $RUN_USER   port: $LISTEN_HOST:$PORT   movies: $MOVIES_DIR"
 
+# what this version of PyTV uses and an older installation hasn't got
+. "$PROJECT_DIR/utilities/packages.sh"
+MISSING="$(packages_missing | tr '\n' ' ')"
+if [ -n "$MISSING" ] && command -v apt-get >/dev/null 2>&1; then
+    log_step "📦 Missing packages: $MISSING"
+    run apt-get update -qq || true
+    # shellcheck disable=SC2086
+    run packages_install $MISSING || log_warning "going on without those"
+fi
+
 # --------------------------------------------------------------------------
 # 1. systemd service
 # --------------------------------------------------------------------------
