@@ -75,7 +75,13 @@ BUILTIN = [
                {"text": "{countdown}", "size": 3.5, "pos": "br", "outline": 0.0,
                 "color": "#ffffff"}]},
     {"name": "Black", "sec": 1.0, "fade_in": 0.3, "fade_out": 0.3, "image": False, "texts": []},
+    # for as long as a video of the schedule that isn't on this machine would
+    # play ("next": that video), so the channel stays in step with the others
+    {"name": "Missing video", "sec": 10.0, "image": True,
+     "texts": [{"text": "Please stand by", "size": 9.0, "pos": "c"},
+               {"text": "{next_person}\n{next_phrase}", "size": 4.5, "pos": "b3"}]},
 ]
+HOLDER = "Missing video"
 BUILTIN_NAMES = [t["name"] for t in BUILTIN]
 DEFAULT_TEMPLATE = "Classic"
 

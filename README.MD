@@ -830,7 +830,7 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   `client-debug.log`) – none there: it never reached the server.
 - **Who is watching what**: the setup page's **Watching** tab – the players
   open now, the channel each is on and for how long, and the connections in
-  use.  No addresses.  (`/api/status` behind it answers only the browser
+  use, and each player's address (shown, kept nowhere).  (`/api/status` behind it answers only the browser
   signed in to the setup page; anyone else gets *404 Not found*.)  A **Save
   that moves the schedule** – videos added, taken out, another order – asks
   first when somebody is watching a channel it changes: what is on is worked
@@ -840,7 +840,7 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   22:00” – for a time or until you take it down.  Its size and colours are
   yours; no Save needed.  A local player shows the ones written on its own
   machine's setup page; for the website's too, set `PYTV_NOTICE_URL`
-  (`config.NOTICE_URL`) to `https://<your site>/api/notice` – asked every
+  (`config.NOTICE_URL`) to `https://<your site>` – asked every
   30 s, nothing else depends on it.
 - **Who is connecting** (`traffic.py`): the web player writes one line a
   minute to `traffic.log`, none while nobody is there – connections open
@@ -1052,6 +1052,21 @@ to try for tighter sync are in [docs/SYNC.md](docs/SYNC.md).
 * **Installations run local players** (`runPytv.sh`), not browsers: a
   browser hides its audio output latency (Chromium on Linux: ~19 ms), so it
   is that much late against a local player.
+
+#### A video that isn't there
+
+A video of the schedule that this machine doesn't have – left out of a
+clone, on a disk that isn't plugged in – **keeps its place and its length**:
+for that time both players show the card “Missing video” (“Please stand by”,
+with the person and the question; change it on the setup page's *Cards* tab,
+where “next” means the missing video), and everything after it plays when it
+plays everywhere else.  The channel's timeline id stays the same.  Once the
+file is there it plays again by itself (the local player within seconds, the
+website within a minute).  It holds what the last playlist knew: an import
+links the videos it can't find to where they were, with the other machine's
+lengths.  Taking a video out on the setup page (or its link out of the
+folder) takes its time out too, as ever.  The setup page marks the ones that
+aren't there; `channels_sync.py missing` lists them.
 
 #### The same channels on both (copy channels)
 

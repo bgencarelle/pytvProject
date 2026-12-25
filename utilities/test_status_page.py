@@ -75,7 +75,7 @@ def main() -> int:
         check("two players, channels 1 and 2", *wait(["1", "2"]))
         p = status()["players"]
         check("their names, and the screen's", p[0]["name"] == (mgr.channels[1].name or "Channel 1") and p[1]["screen"] == "hall", str(p))
-        check("no addresses, no ids", set(p[0]) == {"ch", "name", "screen", "open_s", "on_s"})
+        check("their addresses, no ids", set(p[0]) == {"ch", "name", "screen", "ip", "open_s", "on_s"} and p[0]["ip"] == "127.0.0.1")
         one.wait_for_timeout(1500)
         one.keyboard.press("ArrowRight")
         one.wait_for_timeout(2500)
@@ -88,7 +88,7 @@ def main() -> int:
         b.close()
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     c.request("GET", "/api/events?id=z&ch=%3Cscript%3E")
-    c.getresponse()
+    held = c.getresponse()                          # noqa: F841 – let go of, it would close
     time.sleep(0.3)
     check("a made-up channel is not repeated", any(x["ch"] == "?" and not x["name"] for x in status()["players"])
           and "script" not in json.dumps(status()))

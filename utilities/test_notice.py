@@ -43,7 +43,7 @@ def main() -> int:
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            b = json.dumps(site).encode()
+            b = json.dumps(site if self.path == "/api/schedule?notice" else {}).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
@@ -56,7 +56,7 @@ def main() -> int:
     site["notice"] = {"text": "From the site", "until": time.time() + 13}
 
     os.environ.update(PYTV_HEADLESS="1", PYTV_MOVIES_PATH=mov, SDL_AUDIODRIVER="dummy",
-                      PYTV_NOTICE_URL=f"http://127.0.0.1:{srv.server_port}/api/notice")
+                      PYTV_NOTICE_URL=f"http://127.0.0.1:{srv.server_port}")
     import config
     config.MOVIES_PATH, config.HEADLESS, config.HEADLESS_GL, config.AUDIO_SINK = mov, True, True, "fakesink"
     config.FULLSCREEN, config.WINDOWED_SIZE, config.START_CHANNEL = False, (640, 480), 1
@@ -67,13 +67,12 @@ def main() -> int:
     draw = app_mod.draw_notice
 
     def spy(display, n, font):
+        put, at = display.draw_image, []
+        display.draw_image = lambda key, make, x, y, *a: (at.append((x, y, *display.measure(key, make))), put(key, make, x, y, *a))[1]
         draw(display, n, font)
-        import numpy as np
-        raw, (w, h) = display.read_pixels()
-        a = np.frombuffer(raw, np.uint8).reshape(h, w, -1)[:, :, :3].astype(int)
-        yellow = (abs(a - np.array([251, 222, 21])).sum(2) < 30)
-        ys, xs = np.nonzero(yellow)
-        seen.append((time.time(), n["text"], (xs.min() + xs.max()) / 2 if len(xs) else -1, (ys.min() + ys.max()) / 2 if len(ys) else -1, w, h))
+        del display.draw_image
+        x, y, w, h = at[0]
+        seen.append((time.time(), n["text"], x + w / 2, y + h / 2, *display.size, w))
     app_mod.draw_notice = spy
 
     def go():
@@ -96,8 +95,8 @@ def main() -> int:
     check("the website's message comes on", bool(web) and web[0][0] - t0 < 4, str([s[:2] for s in web[:1]]))
     check("this machine's own goes first, within 3 s", bool(own) and own[0][0] - t0 < 8.5, str([s[0] - t0 for s in own[:1]]))
     if own:
-        _, _, x, y, w, h = own[-1]
-        check("drawn in the middle", abs(x - w / 2) < 12 and abs(y - h / 2) < 12, str(own[-1][2:]))
+        _, _, x, y, w, h, wide = own[-1]
+        check("drawn in the middle, its long line wrapped", abs(x - w / 2) < 2 and abs(y - h / 2) < 2 and wide < w * 0.9, str(own[-1][2:]))
         check("off when its time is up", max(s[0] for s in own) - own[0][0] < 5.2)
     check("nothing after both are over", max(s[0] for s in seen) - t0 < 14.5 if seen else False)
     mid = sorted(drift)[len(drift) // 2] if drift else 9

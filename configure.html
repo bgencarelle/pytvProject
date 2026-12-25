@@ -131,7 +131,7 @@
       <p class="hint" id="wc"></p>
       <table><thead><tr><th>Channel</th><th>Name</th><th>Watching</th></tr></thead><tbody id="wchs"></tbody></table>
       <h2>Players</h2>
-      <table><thead><tr><th>Channel</th><th>Name</th><th>On it for</th><th>Open for</th><th>Screen</th></tr></thead><tbody id="wpls"></tbody></table>
+      <table><thead><tr><th>Channel</th><th>Name</th><th>On it for</th><th>Open for</th><th>Address</th><th>Screen</th></tr></thead><tbody id="wpls"></tbody></table>
     </div>
     <div id="wmsg">
       <h2>Message on all screens</h2>
@@ -2539,7 +2539,7 @@ async function drawWatch() {
     $('wn').textContent = `${s.players.length} watching now`;
     $('wc').textContent = s.connections === null ? '' : `${s.connections} of ${s.most} connections in use`;
     fill($('wchs'), ...perChannel(s.players).map(c => row([c.ch, c.name, c.n])));
-    fill($('wpls'), ...s.players.map(p => row([p.ch, p.name, ago(p.on_s), ago(p.open_s), p.screen])));
+    fill($('wpls'), ...s.players.map(p => row([p.ch, p.name, ago(p.on_s), ago(p.open_s), p.ip, p.screen])));
   }
   clearTimeout(watchT);
   watchT = setTimeout(drawWatch, 3000);

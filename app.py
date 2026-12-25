@@ -58,7 +58,12 @@ def _card_now(ch_mgr: ChannelManager, ch: int, ref_time: float, when: float | No
         return None
     idx, off_us = ch_mgr.locate(ch, time.time() if when is None else when, ref_time)   # the one rule
     if chan.files[idx] != PAUSE_SENTINEL:
-        return None
+        if not ch_mgr.missing(chan.files[idx]):
+            return None
+        tpl, words = ch_mgr.holder(chan, idx)          # a video that isn't here: its time is held
+        if len(chan.card_texts) == len(chan.files):
+            chan.card_texts[idx] = words
+        return chan, idx, off_us / 1_000_000, {**tpl, "sec": chan.durations_us[idx] / 1_000_000}
     tpl = ch_mgr.card_templates.get(chan.cards[idx] if idx < len(chan.cards) else "") \
         or ch_mgr.card_templates[cards.DEFAULT_TEMPLATE]
     return chan, idx, off_us / 1_000_000, tpl
@@ -336,6 +341,9 @@ class TVEmulator:
         if self._lf and self._lf[0] == key:
             fp, self.playing = self._lf[1]
         else:
+            if self.ch_mgr.missing(chan.path):      # not here: a card, as long as it lasts
+                self.playing = "missing"
+                return PAUSE_SENTINEL, off
             fp, self.playing = local_file(chan.path, config.LOCAL_QUALITY, self.ch_mgr.root_dir)
             self._lf = (key, (fp, self.playing))
         if fp != chan.path:                  # a copy: its captions are its original's

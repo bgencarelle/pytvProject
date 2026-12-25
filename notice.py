@@ -80,6 +80,7 @@ class Watch:
             threading.Thread(target=self._ask, args=(url,), daemon=True).start()
 
     def _ask(self, url: str) -> None:
+        url = url.rstrip("/") + "/api/schedule?notice"
         while True:
             try:
                 with urllib.request.urlopen(url, timeout=10) as r:

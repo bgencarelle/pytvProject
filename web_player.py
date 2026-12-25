@@ -19,7 +19,7 @@ Routes
   /api/on?id=&ch=         a player says which channel it is on now (/api/status)
   /api/status             who is watching what, for the setup page's tab –
                           only for a browser signed in there; anyone else: 404
-  /api/notice             the message on all screens now (notice.py), for
+  /api/schedule?notice    the message on all screens now (notice.py), for
                           local players elsewhere (config.NOTICE_URL)
   /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
@@ -352,6 +352,25 @@ def _chan_json(chan, media_prefix: str, memo: dict | None = None) -> dict:
     }
 
 
+def _hold(ch_mgr: ChannelManager, chan, out: dict) -> dict:
+    """*out* (_chan_json) with a card in place of each video that isn't here
+    (cards.HOLDER), as long as the video: the browser shows it as any card."""
+    gone = [i for i, fp in enumerate(chan.files) if ch_mgr.missing(fp)]
+    if gone:
+        n = len(chan.files)
+        for k in ("files", "names", "subs", "cards", "card_texts"):
+            out[k] = list(out[k]) if out[k] else [None] * n
+        for i in gone:
+            tpl, words = ch_mgr.holder(chan, i)
+            out["files"][i] = out["names"][i] = out["subs"][i] = None
+            out["cards"][i], out["card_texts"][i] = tpl["name"], words
+    return out
+
+
+def _missing_now(ch_mgr: ChannelManager) -> set:
+    return {fp for c in [*ch_mgr.channels.values(), *ch_mgr.hidden.values()] for fp in c.files if ch_mgr.missing(fp)}
+
+
 def _start_json(ch_mgr: ChannelManager) -> dict:
     """The start screen's look, its font as a URL (None: gone, or none)."""
     s = ch_mgr.start_screen
@@ -428,7 +447,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
     chans = {}
     memo = {} if memo is None else memo
     for ch, chan in sorted(ch_mgr.channels.items()):
-        chans[str(ch)] = _chan_json(chan, f"/media/{ch}", memo)
+        chans[str(ch)] = _hold(ch_mgr, chan, _chan_json(chan, f"/media/{ch}", memo))
     gn = guide_number(ch_mgr)
     if gn is not None:
         chans[str(gn)] = _guide_json(ch_mgr)
@@ -439,7 +458,7 @@ def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = 
         chans[str(n)] = _page_json(ch_mgr, page)
     for key, name, kind in hidden_keys(ch_mgr, hidden):
         chans[key] = _hidden_json(_hidden_page_json(ch_mgr, name) if kind == "page" else
-                                  _chan_json(ch_mgr.hidden[name], f"/media/~{name}", memo), name, key)
+                                  _hold(ch_mgr, ch_mgr.hidden[name], _chan_json(ch_mgr.hidden[name], f"/media/~{name}", memo)), name, key)
     return {
         "ref": config.REFERENCE_START_TIME,       # resolved epoch seconds
         "reference_tz": getattr(config, "REFERENCE_TZ", None),
@@ -515,7 +534,7 @@ def _sched_cache(ch_mgr: ChannelManager) -> dict:
             or (_SC["key"] != key and age > _COPIES_SETTLE)):
         memo: dict = {}
         base = schedule_json(ch_mgr, memo=memo)
-        hidden = {k: _chan_json(c, f"/media/~{k}", memo) for k, c in sorted(ch_mgr.hidden.items())}
+        hidden = {k: _hold(ch_mgr, c, _chan_json(c, f"/media/~{k}", memo)) for k, c in sorted(ch_mgr.hidden.items())}
         v = hashlib.sha1(json.dumps({**base, "hidden": hidden, "pages": ch_mgr.pages,   # their numbers too: a Save
                                      "hidden_numbers": {str(k): n for k, n in ch_mgr.hidden_numbers().items()}},
                                     sort_keys=True,
@@ -572,11 +591,11 @@ class Broadcaster:
         self._subs: dict[queue.Queue, dict] = {}
         self._lock = threading.Lock()
 
-    def subscribe(self, device: str = "", pid: str = "", ch: str = "") -> queue.Queue:
+    def subscribe(self, device: str = "", pid: str = "", ch: str = "", ip: str = "") -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=100)
         now = time.time()
         with self._lock:
-            self._subs[q] = {"device": device.strip().lower(), "id": pid, "ch": ch, "since": now, "ch_since": now}
+            self._subs[q] = {"device": device.strip().lower(), "id": pid, "ch": ch, "ip": ip, "since": now, "ch_since": now}
         return q
 
     def on(self, pid: str, ch: str) -> None:
@@ -633,12 +652,12 @@ def _channel_name(ch_mgr: ChannelManager, ch: str) -> str:
 
 
 def status_json(h, ch_mgr: ChannelManager) -> dict:
-    """Who is watching what, for the setup page: no addresses, and nothing a
-    player made up is repeated – an unknown channel is "?"."""
+    """Who is watching what, and from which address, for the setup page
+    (kept nowhere: only while the player is open); nothing a player made up is repeated – an unknown channel is "?"."""
     now, players = time.time(), []
     for s in BROADCAST.players():
         name = _channel_name(ch_mgr, s["ch"])
-        players.append({"ch": s["ch"] if name else "?", "name": name, "screen": s["device"],
+        players.append({"ch": s["ch"] if name else "?", "name": name, "screen": s["device"], "ip": s["ip"],
                         "open_s": round(now - s["since"]), "on_s": round(now - s["ch_since"])})
     players.sort(key=lambda p: (not p["ch"].isdigit(), int(p["ch"]) if p["ch"].isdigit() else 0, p["ch"], -p["open_s"]))
     tally = getattr(h.server, "tally", None)
@@ -655,8 +674,6 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         return _web_file(h, os.path.join(WEB_DIR, os.path.basename(path[5:])), head)
     if path == "/api/status" and is_tester(h):    # (anyone else: the usual 404)
         return _json(h, status_json(h, ch_mgr), head)
-    if path == "/api/notice":
-        return _json(h, {"notice": notice.on_now(notice.load(ch_mgr.root_dir))}, head)
     if path == "/api/on":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         if not head:
@@ -665,6 +682,8 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         h.send_header("Content-Length", "0")
         h.end_headers()
         return True
+    if path == "/api/schedule" and urllib.parse.urlparse(h.path).query == "notice":
+        return _json(h, {"notice": notice.on_now(notice.load(ch_mgr.root_dir))}, head)
     if path == "/api/schedule":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         raw, gz = schedule_bytes(ch_mgr, q.get("hidden", [""])[0], is_tester(h))
@@ -1040,7 +1059,7 @@ def _events(h, ch_mgr: ChannelManager) -> bool:
     h.send_header("Content-Type", "text/event-stream")
     h.send_header("Cache-Control", "no-store")
     h.end_headers()
-    q = BROADCAST.subscribe(dev[:40], pid[:40], ch[:80])
+    q = BROADCAST.subscribe(dev[:40], pid[:40], ch[:80], traffic.visitor(h))
     try:
         # what is on offer now: a player that is behind (a Save, or a
         # restart, while it was away) catches up
@@ -1226,7 +1245,7 @@ class _Live:
 
     def run(self) -> None:
         watch = notice.Watch(self.mgr.root_dir)
-        shown = watch.now()
+        shown, gone, look = watch.now(), _missing_now(self.mgr), time.monotonic() + 30
         while True:
             time.sleep(2)
             try:
@@ -1235,6 +1254,15 @@ class _Live:
                     shown = n
                     BROADCAST.post(notice_action(n))
                 self.check()
+                if time.monotonic() >= look:  # videos gone or back (a disk): cards, or the videos again
+                    look, now = time.monotonic() + 30, _missing_now(self.mgr)
+                    if now != gone:
+                        print(f"{len(now)} video(s) of the channels are not here", flush=True)
+                        gone = now
+                        with self._lock:
+                            self.mgr = ChannelManager(self.mgr.root_dir)
+                            self._told = versions(self.mgr)
+                        BROADCAST.post(self._told)
             except Exception as e:          # noqa: BLE001 – keep watching
                 print(f"Reload check failed: {e}", flush=True)
 

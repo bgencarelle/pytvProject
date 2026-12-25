@@ -20,7 +20,7 @@ from typing import List, Tuple
 import av                               # PyAV
 import cards
 import config
-from ordering import channel_videos, copy_info, stand_in
+from ordering import channel_videos, copy_info, natural_key, stand_in
 
 # ── constants ──────────────────────────────────────────────────────────────
 CHAN_RE        = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
@@ -98,18 +98,47 @@ def _read_json(fp: str) -> dict:
         return {}
 
 
+def _held(dir_path: str, was: dict, rels: list) -> list[str]:
+    """Videos of the last playlist whose link is still in the folder but leads
+    nowhere – a clone that lacks some, a disk not there: they keep their place
+    and length (a card holds it: cards.HOLDER), or everything after them would
+    play at another time than everywhere else.  A link taken out is taken out."""
+    out, there = [], set(rels)
+    for rel in was:
+        if rel in there or rel == PAUSE_SENTINEL:
+            continue
+        at = dir_path
+        for part in rel.split("/"):
+            at = os.path.join(at, part)
+            if not os.path.exists(at):
+                if os.path.islink(at):
+                    out.append(rel)
+                break
+    return out
+
+
 def _build_channel(dir_path: str, rules: dict | None = None,
                    known: dict | None = None, stats: dict | None = None,
-                   tpls: dict | None = None, names: dict | None = None
-                   ) -> Tuple[List[str], List[int], dict, List[str]]:
+                   tpls: dict | None = None, names: dict | None = None,
+                   was: dict | None = None) -> Tuple[List[str], List[int], dict, List[str]]:
     """Return (files, durations_us) including cards, each video's
     {rel: [size, mtime_ns, duration_us]} and each entry's card template
     ("" for a video).  A video whose file is unchanged since *known* (the
-    last playlist's) keeps its length without being opened again."""
+    last playlist's) keeps its length without being opened again.  *was*: the
+    last playlist's lengths, for the ones not here now (_held)."""
     files, durs, probe = [], [], {}
     known = known if isinstance(known, dict) else {}
     # videos, and folders of videos (sub-folders too), in natural order
-    for rel in channel_videos(dir_path):
+    rels = channel_videos(dir_path)
+    held = set(_held(dir_path, was or {}, rels))
+    if held:
+        rels = sorted([*rels, *held], key=lambda r: [natural_key(p) for p in r.split("/")])
+        print(f"  └─ {len(held)} video(s) not here: a “{cards.HOLDER}” card holds their time")
+    for rel in rels:
+        if rel in held:
+            files.append(rel)
+            durs.append(int(was[rel]))
+            continue
         fp = os.path.join(dir_path, rel)
         sig = _signature(fp)
         old = known.get(rel)
@@ -216,7 +245,11 @@ def _channel(path: str, root: str, stats, fresh, tpls, pauses, site_names):
     known = None if fresh else old.get("probe")
     rules = cards.channel_rules(st, pauses, tpls)
     names = {**site_names, **normalize_meta(st.get("meta"))["names"]}
-    return st, old, _build_channel(path, rules, known, stats, tpls, names)
+    try:
+        was = {f: int(d) for f, d in zip(old["files"], old["durations_us"]) if int(d) > 0}
+    except (KeyError, TypeError, ValueError):
+        was = {}
+    return st, old, _build_channel(path, rules, known, stats, tpls, names, was)
 
 
 def channel_playlist(path: str, root: str, **kw) -> dict | None:

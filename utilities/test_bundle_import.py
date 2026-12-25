@@ -70,8 +70,9 @@ def import_with_missing(chan: str, n: int, missing: int) -> None:
                 os.remove(os.path.join(lib, f))
             plan = cb.apply_import(b, data, [lib])
         c = next(c for c in plan["channels"] if c["dir"] == chan)
-        want = missing == 0
+        want = missing < n               # (the time of the ones not here is held: cards.HOLDER)
         check(f"{chan}: {missing} of {n} missing → same={want}", c["same"] is want)
+        check(f"{chan}: … and said to be missing", len(c["missing"]) == missing)
         if missing == n:
             check(f"{chan}: all missing → no playlist left from the export",
                   not os.path.exists(os.path.join(b, *chan.split("/"), cb.PLAYLIST)))

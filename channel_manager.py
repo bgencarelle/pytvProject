@@ -10,13 +10,14 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 import captions
 import cards
 import config
-from ordering import channel_videos
+from ordering import channel_videos, local_file
 
 # ── timing ────────────────────────────────────────────────────────────────
 TICK_HZ = 1_000_000                    # µ-seconds / second
@@ -765,6 +766,7 @@ class ChannelManager:
         self.pages = normalize_pages(self.settings.get("pages"))   # browser player only
         # the cards between videos: their looks, for the whole site
         self.card_templates = cards.templates(self.settings, TITLE_POS)
+        self._gone: dict = {}               # missing(): path → (look again at, it is)
         self.pause_cards = bool(self.settings.get("pause_cards", getattr(config, "PAUSE_CARDS", True)))
         # words with no font of their own: Century Schoolbook, if it is there
         self.words_font = captions.words_font(self.root_dir)
@@ -907,6 +909,29 @@ class ChannelManager:
                     "next_phrase": b["phrase"], "prev_line": a["line"], "next_line": b["line"],
                     "n": label, "name": chan.name or label}
             chan.card_texts[i] = [cards.fill(t["text"], vals) for t in tpl["texts"]]
+
+    def missing(self, fp: str) -> bool:
+        """Neither *fp* nor a copy of it is on this machine (looked at again after 5 s)."""
+        t, got = self._gone.get(fp, (0.0, False))
+        now = time.monotonic()
+        if now >= t:
+            got = fp != PAUSE_SENTINEL and local_file(fp, "source", self.root_dir)[1] == "missing"
+            self._gone[fp] = (now + 5, got)
+        return got
+
+    def holder(self, chan: Channel, i: int) -> tuple[dict, list]:
+        """The card in place of video *i* of *chan*, which isn't here: its
+        template, and its words filled in ("next": that video)."""
+        tpl = self.card_templates.get(cards.HOLDER) or self.card_templates[cards.DEFAULT_TEMPLATE]
+        table = meta_table(self.file_text, chan.meta)
+        w = file_words(chan.files[i], table["names"])
+        me = {"": os.path.basename(os.path.realpath(chan.files[i])),
+              "_person": table["names"].get(w["who"].lower(), w["who"]),
+              "_phrase": table["markers"].get(w["marker"], ""),
+              "_line": chan.under[i] if i < len(chan.under) else ""}
+        vals = {**{side + k: v for side in ("prev", "next") for k, v in me.items()},
+                "n": str(chan.number or ""), "name": chan.name or ""}
+        return tpl, [cards.fill(t["text"], vals) for t in tpl["texts"]]
 
     def find_hidden(self, name: str) -> tuple[str, Channel] | None:
         """Hidden channel by name, ignoring case."""

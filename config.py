@@ -146,7 +146,7 @@ PAUSE_CARDS           = False
 # channel's own look.  Off (PYTV_GPU_STATIC=0), or where the shaders don't
 # compile: static_video.mp4 is played instead.
 # The website whose message on all screens (setup page; notice.py) this local
-# player shows too, asked every 30 s: "https://tv.example.com/api/notice".
+# player shows too, asked every 30 s: "https://tv.example.com".
 # Empty: only messages written on this machine's own setup page.
 NOTICE_URL = os.environ.get("PYTV_NOTICE_URL", "")
 

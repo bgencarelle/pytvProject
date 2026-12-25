@@ -717,6 +717,9 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
         linked = 0                          # entries put in place (found or copy only)
         for e in c["entries"]:
             p = found[c["dir"]].get(e["name"])
+            if not p and e["name"] not in kept and e["name"] not in only[c["dir"]] and e.get("real"):
+                # not here: a link to where it was, so the builder holds its time
+                os.symlink(os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"], os.path.join(d, e["name"]))
             if not p and e["name"] in only[c["dir"]]:
                 if e["name"] not in kept:          # where it was: inside this movies folder, or its old path
                     os.symlink(os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"],
@@ -780,7 +783,7 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
     ids = timeline_ids(root)
     for c in plan["channels"]:
         c["tl_here"] = ids.get(c["dir"])
-        c["same"] = bool(c["tl"]) and c["tl"] == c["tl_here"] and not c["missing"]
+        c["same"] = bool(c["tl"]) and c["tl"] == c["tl_here"]
     with open(os.path.join(root, CHANGED_STAMP), "w") as fh:   # running players reload
         fh.write(f"{time.time()}\n")
     plan["notes"] = notes
@@ -794,7 +797,7 @@ def report(plan: dict) -> str:
         n, m, o = len(c["found"]), len(c["missing"]), len(c.get("copy_only", []))
         state = ""
         if "same" in c:
-            state = ("  ✓ same timeline" if c["same"] else
+            state = ("  ✓ same timeline" + (f", {m} missing: a card (“Missing video”) holds their time" if m else "") if c["same"] else
                      f"  ✗ not the same timeline: {m} missing" if m else
                      f"  ✗ timeline differs ({c.get('tl_here')} here, {c['tl']} there)")
         what = (f"follows {c['follow']}" if c.get("follow") else
@@ -1139,7 +1142,7 @@ def plays_report(rows: list[dict]) -> str:
     """plays() as text: chan_01: 595 × 480p copy here (original there)."""
     lines = []
     for r in rows:
-        same = "✓ same timeline" if r["tl"] and r["tl"] == r["tl_here"] and not r["missing"] else (
+        same = "✓ same timeline" if r["tl"] and r["tl"] == r["tl_here"] else (
             f"✗ timeline differs ({r['tl_here'] or 'none'} here, {r['tl'] or 'none'} there)")
         what = ", ".join(f"{n} × {h} here ({t} there)" if h != t else f"{n} × {h} both"
                          for (h, t), n in r["pairs"]) or "no videos"
