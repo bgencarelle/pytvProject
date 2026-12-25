@@ -12,3 +12,4 @@ bench_results.jsonl
 /*.log
 /deletable.txt
 /web/colortest*
+/.idea/
