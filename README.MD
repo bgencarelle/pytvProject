@@ -817,6 +817,14 @@ On a slow line (a phone) it keeps the screen alive and catches up:
 - **`?debug` logs the server's side too**: each video request of that
   player, when it came in and when it was sent (`S` lines in
   `client-debug.log`) – none there: it never reached the server.
+- **Who is connecting** (`traffic.py`): the web player writes one line a
+  minute to `traffic.log`, none while nobody is there – connections open
+  (and the most at once, of how many), connections **refused** because it
+  was full, visitors, pages opened, requests, errors, MB of video.  A line
+  with `!` is one address with 30 connections at once or 600 requests in
+  that minute (a school or an office can look like that too); it is written
+  shortened, nginx's own log has it in full.  `tail -f traffic.log`
+  follows it.  At most 5 MB, plus one older file.
 - **It steps down to a lighter copy by itself** (when the version is
   chosen automatically): when the picture on screen is still loading
   after 3 s (8 s for the first load of a visit, when the server or its

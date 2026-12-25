@@ -60,6 +60,7 @@ import urllib.parse
 import captions
 import hls
 import cards
+import traffic
 import chrony_status
 import config
 from channel_manager import (timeline_id, guide_number, today_number, CHANGED_STAMP, LOADED_STAMP, PAUSE_SENTINEL, TICK_HZ, HIDDEN_RE as HIDDEN_NAME,
@@ -946,6 +947,8 @@ def _file(h, fp: str, head: bool, cache: bool = False, extra: dict | None = None
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             h.cut_off = True                      # (_request_log)
             h.close_connection = True              # browser cancelled/seeked, or gone
+        finally:
+            h.sent_bytes = max(0, f.tell() - start)   # (traffic.py)
     return True
 
 
@@ -1049,17 +1052,24 @@ class CappedThreads(socketserver.ThreadingMixIn):
     (a flood of them can't use up the memory; browsers just try again)."""
     daemon_threads = True
     max_connections = 200
+    tally = None                                    # traffic.Tally: counts them
 
     def process_request(self, request, client_address):
         if not hasattr(self, "_slots"):
             self._slots = threading.BoundedSemaphore(self.max_connections)
         if not self._slots.acquire(blocking=False):
+            if self.tally:
+                self.tally.full()
             self.shutdown_request(request)          # full: closed, no thread
             return
+        if self.tally:
+            self.tally.connected()
         try:
             super().process_request(request, client_address)
         except BaseException:
             self._slots.release()                   # the thread never started
+            if self.tally:
+                self.tally.closed()
             raise
 
     def process_request_thread(self, request, client_address):
@@ -1067,6 +1077,8 @@ class CappedThreads(socketserver.ThreadingMixIn):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+            if self.tally:
+                self.tally.closed()
 
 
 class _Server(CappedThreads, http.server.HTTPServer):
@@ -1192,6 +1204,10 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
           host: str = "") -> None:
     live = _Live(ch_mgr)
     threading.Thread(target=live.run, daemon=True).start()
+    tally = traffic.Tally(CappedThreads.max_connections)
+    # (a server on another movies folder – a test, a trial – writes none)
+    if os.path.realpath(ch_mgr.root_dir) == os.path.realpath(config.MOVIES_PATH):
+        threading.Thread(target=tally.run, daemon=True).start()
 
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1204,7 +1220,21 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
         def log_message(self, *a):
             return
 
+        def send_response(self, code, message=None):
+            self.status = code
+            super().send_response(code, message)
+
         def _route(self, head: bool):
+            ip, self.status, self.sent_bytes = traffic.visitor(self), 0, 0
+            path = urllib.parse.urlparse(self.path).path
+            path = "/player" if path in ("/", "/index.html") else path
+            tally.begin(ip, path)
+            try:
+                self._answer(head)
+            finally:
+                tally.end(ip, path, self.status, self.sent_bytes)
+
+        def _answer(self, head: bool):
             u = urllib.parse.urlparse(self.path)
             path = "/player" if u.path in ("/", "/index.html") else u.path
             if handle(self, live.get(), path, head):
@@ -1227,6 +1257,7 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
             self._route(True)
 
     with _Server((host, port), Handler) as httpd:
+        httpd.tally = tally
         print(f"Browser player on http://{host or 'localhost'}:{port}/  "
               f"({len(ch_mgr.channels)} channels, remote "
               f"{'ON' if remote else 'off'})")

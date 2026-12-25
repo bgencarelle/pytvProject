@@ -10,6 +10,7 @@ bench_results.jsonl
 /.setup-run
 /pytv-backups/
 /*.log
+/*.log.1
 /deletable.txt
 /utilities/testpages/colortest*
 /.idea/
