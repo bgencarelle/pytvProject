@@ -1,32 +1,38 @@
 #!/usr/bin/env python3
 """
-kiosk_update.py – the latest channels for this kiosk, from the website.
+kiosk_update.py – the latest channels for this kiosk, or this web server,
+from the main website.
 
     .venv/bin/python utilities/kiosk_update.py --setup    # once: where from, name, password
-    .venv/bin/python utilities/kiosk_update.py            # fetch what is new, then play it
+    .venv/bin/python utilities/kiosk_update.py            # fetch what is new
     .venv/bin/python utilities/kiosk_update.py --check    # only say (exit 0 up to date, 10 something new)
     .venv/bin/python utilities/kiosk_update.py --nightly 04:00    # by itself every night (off: --nightly off)
 
 The name and password come from the website's setup page (Watching tab,
 Kiosks).  Several addresses may be given: each run asks them all and takes the
-one with the newest channels, the quickest if they are the same.  Only what
-isn't here comes over; a run that was cut off goes on where it was.  The
-channels change in one step at the end, when every file is here, and the
-player picks them up by itself.
+one with the newest channels, the quickest if they are the same.
 
-By itself: off, until --nightly HH:MM turns it on for this kiosk (a line in
-your crontab; --nightly off takes it out, --nightly alone says how it is).  It
-starts fetching an hour before and changes the channels at that time, so
-kiosks set to the same time change together, however long each one's download
-takes (one that isn't done by then: as soon as it is).  The last run's words
-are in pytv-update.log.  Kept in ~/.config/pytv/update.json (only you
-can read it).  A password goes over https only, or inside your own network.
+First the schedule: small, so this machine is in step within seconds.  Then
+the videos it lacks, the smallest first; each plays as soon as it is here, the
+card “Missing video” holds the time of the others.  A run that was cut off
+goes on where it was.  Players pick everything up by themselves.
+
+Another web server: --setup --quality web (every size its viewers may get,
+hidden channels too).  Its channels and site settings become the main site's
+at each update that brings something new; changes made there are lost.
+
+By itself: off, until --nightly HH:MM turns it on for this machine (a line in
+your crontab; --nightly off takes it out, --nightly alone says how it is).
+Kiosks set to the same time change together: the schedule comes first.  The
+last run's words are in pytv-update.log.  Settings are in
+~/.config/pytv/update.json (only you can read it).  A password goes over
+https only, or inside your own network.
 """
 from __future__ import annotations
 
 import argparse
 import base64
-import datetime
+import concurrent.futures
 import fcntl
 import getpass
 import ipaddress
@@ -54,11 +60,18 @@ STAGE = os.path.join(".pytv-clone", "update")
 
 
 MARK = "# pytv kiosk_update"              # our one line in the crontab
-EARLY = 60                               # minutes: fetching starts this long before
+AT_ONCE = 3                              # downloads side by side
+SPARE = 500 << 20                        # room always left on the disk
+TELL = 30                                # s between two lists of what has arrived (each is read by the players)
+PART = ".fetch"                          # a download going on, beside where it goes
 
 
 class Stop(Exception):
     pass
+
+
+class Gone(Stop):
+    """A file of the list isn't there any more: the channels changed."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -131,7 +144,7 @@ def _same(fp: str | None, size: int, mtime_ns: int) -> bool:
 
 def fetch(c: dict, site: str, rel: str, size: int, mtime_ns: int, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    part, url = dst + ".part", f"{site}{PREFIX}{c['quality']}/{urllib.parse.quote(rel)}"
+    part, url = dst + PART, f"{site}{PREFIX}{c['quality']}/{urllib.parse.quote(rel)}"
     for attempt in range(5):
         have = os.path.getsize(part) if os.path.isfile(part) else 0
         if have > size:
@@ -144,7 +157,7 @@ def fetch(c: dict, site: str, rel: str, size: int, mtime_ns: int, dst: str) -> N
                 with get(c, url, h) as r, open(part, "ab" if r.status == 206 else "wb") as f:
                     shutil.copyfileobj(r, f, 1 << 20)
             except urllib.error.HTTPError as e:
-                raise Stop(f"{rel}: {site} answers {e.code} – the channels may just have changed there; run it again") from e
+                raise (Gone if e.code == 404 else Stop)(f"{rel}: {site} answers {e.code}") from e
             except OSError as e:
                 if attempt == 4:
                     raise Stop(f"{rel}: the connection broke ({e}) – run it again, it goes on from here") from e
@@ -157,72 +170,105 @@ def fetch(c: dict, site: str, rel: str, size: int, mtime_ns: int, dst: str) -> N
     raise Stop(f"{rel}: came over incomplete – run it again")
 
 
-def update(c: dict, movies: str, check: bool, at: str | None = None) -> int:
+def _tidy(movies: str) -> None:
+    """Downloads begun for files no longer wanted."""
+    for top in (os.path.join(movies, cb.WEB_DIR), os.path.join(movies, "library")):
+        for d, _, files in os.walk(top):
+            for n in files:
+                if n.endswith(PART):
+                    os.remove(os.path.join(d, n))
+
+
+def update(c: dict, movies: str, check: bool) -> int:
+    """0: all here; 1: something isn't; 3: it changed there meanwhile."""
     movies = os.path.realpath(movies)
     os.makedirs(movies, exist_ok=True)
     st_fp, stage = os.path.join(movies, STATE), os.path.join(movies, STAGE)
     site, ls = ask(c)
     old = cb._read_json(st_fp) or {}
-    if old.get("version") == ls["version"] and old.get("quality") == c["quality"]:
-        print(f"up to date ({site})")
-        return 0
-    todo, want = [], set()
+    new = (old.get("version"), old.get("quality")) != (ls["version"], c["quality"])
+    papers, lack = [], []
     for rel, size, mtime_ns in ls["files"]:
-        dst = cb._in(stage, rel)
+        f = (rel, int(size), int(mtime_ns))
+        if rel in (cb.BUNDLE_ZIP, cb.COPIES_JSON):
+            papers.append((*f, os.path.join(stage, rel)))
+            continue
+        dst = here(movies, rel)
         if not dst:
             raise Stop(f"{site} names a file outside its folder: {rel!r}")
-        want.add(dst)
-        if rel in (cb.BUNDLE_ZIP, cb.COPIES_JSON) or not _same(here(movies, rel), size, mtime_ns):
-            todo.append((rel, int(size), int(mtime_ns), dst))
-    left = [t for t in todo if not _same(t[3], t[1], t[2])]
-    total = sum(t[1] for t in left)
-    print(f"new channels at {site}: {len(left)} file(s) to fetch, {total / 1e9:.2f} GB")
+        if not _same(dst, f[1], f[2]):
+            lack.append((*f, dst))
+    if not new and not lack:
+        print(f"up to date ({site})")
+        return 0
+    total = sum(f[1] for f in lack)
+    print(f"{site}: {'a new schedule, ' if new else ''}{len(lack)} file(s) to fetch, {total / 1e9:.2f} GB", flush=True)
     if check:
         return 10
-    free = shutil.disk_usage(movies).free
-    if total > free - (500 << 20):
-        raise Stop(f"not enough room: {total / 1e9:.1f} GB to come, {free / 1e9:.1f} GB free – nothing changed")
-    for d, _, files in os.walk(stage):               # an earlier run's, not wanted any more
-        for n in files:
-            fp = os.path.join(d, n)
-            if fp not in want and fp.removesuffix(".part") not in want:
-                os.remove(fp)
-    done, said = 0, time.monotonic()
-    for rel, size, mtime_ns, dst in left:
-        fetch(c, site, rel, size, mtime_ns, dst)
-        done += size
-        if time.monotonic() - said > 10:
-            said = time.monotonic()
-            print(f"  {done / 1e9:.2f} of {total / 1e9:.2f} GB", flush=True)
-    if at:
-        wait = until(at)
-        if wait:
-            print(f"fetched; the channels change at {at}", flush=True)
-            time.sleep(wait)
-    plan = cb.import_folder(movies, stage, apply=True, quality=None if c["quality"] == "all" else c["quality"], move=True)
-    print(cb.report(plan))
-    shutil.rmtree(stage, ignore_errors=True)
-    bad = [x["dir"] for x in plan["channels"] if not x.get("same") or x["missing"]]
-    if bad:
-        print("⚠ not as at the website: " + ", ".join(bad))
+
+    # the schedule
+    for f in papers:
+        if new or not _same(f[3], f[1], f[2]):
+            fetch(c, site, *f)
+    ok = True
+    if new:
+        for rel, _, _, dst in lack:       # another original of that name: its length would be the old one's
+            if rel.startswith(cb.ORIGINALS_DIR + "/") and os.path.isfile(dst):
+                os.remove(dst)
+        plan = cb.import_folder(movies, stage, apply=True, later=True)
+        off = [x["dir"] for x in plan["channels"] if not x.get("same")]
+        ok = not off
+        print("the schedule is in: " + ("in step with the website" if ok else "⚠ not the same here: " + ", ".join(off)), flush=True)
+        with open(st_fp + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"version": ls["version"], "quality": c["quality"], "from": site, "at": int(time.time())}, f)
+        os.replace(st_fp + ".tmp", st_fp)
+
+    # the videos, the smallest first; each plays once it is here
+    data, _, cj = cb.read_source(stage)
+    man, vids = cb.read_bundle(data)[0], (cj or {}).get("videos") or {}
+
+    def one(f):
+        if shutil.disk_usage(movies).free < f[1] + SPARE:
+            raise Stop("no room on the disk")
+        fetch(c, site, *f)
+        return f
+    wrong, changed, done, told, said = {}, False, 0, 0.0, time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        jobs = [pool.submit(one, f) for f in sorted(lack, key=lambda f: f[1])]
+        for job in concurrent.futures.as_completed(jobs):
+            try:
+                f = job.result()
+            except Gone:
+                changed = True
+                continue
+            except (Stop, OSError) as e:
+                wrong[str(e)] = wrong.get(str(e), 0) + 1
+                continue
+            done += f[1]
+            if f[0].startswith(cb.COPIES_DIR + "/") and time.monotonic() - told > TELL:
+                cb.index_copies(movies, man, vids)
+                told = time.monotonic()
+            if time.monotonic() - said > 10:
+                said = time.monotonic()
+                print(f"  {done / 1e9:.2f} of {total / 1e9:.2f} GB", flush=True)
+    if lack:
+        cb.index_copies(movies, man, vids)
+    for text, n in list(wrong.items())[:5]:
+        print(f"⚠ {text}" + (f" ({n} files)" if n > 1 else ""))
+    if changed:
+        return 3
+    if wrong:
+        print("the rest: run it again, it goes on from here; until then a card holds their time")
         return 1
-    with open(st_fp + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"version": ls["version"], "quality": c["quality"], "from": site, "at": int(time.time())}, f)
-    os.replace(st_fp + ".tmp", st_fp)
-    print("ready: plays the same as the website")
-    return 0
-
-
-def until(at: str, now: datetime.datetime | None = None) -> float:
-    """Seconds until *at* today or tomorrow, if that is what this run was
-    started ahead of; 0: it is past already."""
-    now = now or datetime.datetime.now()
-    h, m = map(int, at.split(":"))
-    t = now.replace(hour=h, minute=m, second=0, microsecond=0)
-    if t < now:
-        t += datetime.timedelta(days=1)
-    left = (t - now).total_seconds()
-    return left if left <= EARLY * 60 + 5 else 0.0
+    # a channel's link to a whole folder of originals: put in place once they are all here
+    if any(e["dir"] and not os.path.exists(os.path.join(movies, *x["dir"].split("/"), e["name"]))
+           for x in man["channels"] for e in x["entries"]):
+        plan = cb.import_folder(movies, stage, apply=True)
+        ok = all(x.get("same") for x in plan["channels"])
+    shutil.rmtree(stage, ignore_errors=True)
+    _tidy(movies)
+    print("ready: every video is here" if ok else "⚠ every video is here, but not every channel is in step")
+    return 0 if ok else 1
 
 
 def _crontab(new: str | None = None) -> str:
@@ -248,16 +294,14 @@ def nightly(at: str, movies: str) -> None:
             if not cb._read_json(CONF):
                 raise Stop("not set up yet: utilities/kiosk_update.py --setup")
             h, m = map(int, at.split(":"))
-            start = (h * 60 + m - EARLY) % 1440
             cmd = " ".join(map(shlex.quote, [os.path.join(ROOT, ".venv", "bin", "python"), os.path.join(ROOT, "utilities", "kiosk_update.py"),
-                                             "--at", f"{h:02d}:{m:02d}", "--movies", os.path.abspath(movies)]))
+                                             "--movies", os.path.abspath(movies)]))
             cmd += f" > {shlex.quote(os.path.join(ROOT, 'pytv-update.log'))} 2>&1"
-            rest.append(f"{start % 60} {start // 60} * * * {cmd.replace('%', chr(92) + '%')} {MARK}")
+            rest.append(f"{m} {h} * * * {cmd.replace('%', chr(92) + '%')} {MARK}")
         if at != "off" or mine:
             _crontab("".join(x + "\n" for x in rest))
         mine = [x for x in rest if x.endswith(MARK)]
-    got = re.search(r"--at (\d\d:\d\d)", mine[0]) if mine else None
-    print(f"every night: on, the channels change at {got[1]}" if got else "every night: off")
+    print("every night: on, at {1:0>2}:{0:0>2}".format(*mine[0].split()[:2]) if mine else "every night: off")
 
 
 def setup(a) -> dict:
@@ -285,11 +329,10 @@ def main() -> int:
     ap.add_argument("--setup", action="store_true", help="where from, this kiosk's name and password")
     ap.add_argument("--site", action="append", help="with --setup: the website's address (repeatable)")
     ap.add_argument("--name", help="with --setup: this kiosk's name")
-    ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY)")
+    ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY); web: for another web server")
     ap.add_argument("--check", action="store_true", help="only say whether there is something new")
-    ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|off", help="every night by itself, changing the channels at "
-                    "that time; off: not any more; nothing: say how it is (default: off)")
-    ap.add_argument("--at", help=argparse.SUPPRESS)        # the nightly run: fetch now, change then
+    ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|off", help="every night at that time by itself; "
+                    "off: not any more; nothing: say how it is (default: off)")
     ap.add_argument("--movies", default=config.MOVIES_PATH)
     a = ap.parse_args()
     try:
@@ -308,7 +351,11 @@ def main() -> int:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise Stop("another update is running") from None
-            return update(c, a.movies, a.check, a.at)
+            for _ in range(3):                       # (changed there while fetching: the new list)
+                rc = update(c, a.movies, a.check)
+                if rc != 3:
+                    return rc
+            raise Stop("the channels keep changing there – run it again later")
     except (Stop, ValueError) as e:
         print(f"⚠ {e}", file=sys.stderr)
         return 2

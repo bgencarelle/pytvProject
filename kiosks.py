@@ -1,6 +1,6 @@
 """
-kiosks.py – the channels for kiosks (machines with the local player), from
-the website, each with a password of its own.
+kiosks.py – the channels for kiosks (machines with the local player) and for
+other web servers, from this website, each with a password of its own.
 
 The setup page's Watching tab makes a kiosk's password: shown once, kept
 here only as its SHA-256 (.kiosks.json, readable by its owner alone, never in
@@ -11,7 +11,8 @@ password):
     /media/kiosk/list?q=480      {"version", "made", "files": [[path, size, mtime_ns], …]}
     /media/kiosk/480/<path>      one of those files (Range: resumes)
 
-*q*: the size the kiosk plays, as LOCAL_QUALITY; "all": everything.  What is
+*q*: the size the kiosk plays, as LOCAL_QUALITY; "web": what another web
+server sends its viewers, hidden channels too; "all": everything.  What is
 listed is an export folder (channel_bundle.export_folder) of links, made again
 when the channels change.  Under /media/, which the bots' fail2ban filter
 (setup_server.sh) already lets be.
@@ -32,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FILE = os.path.join(HERE, ".kiosks.json")
 PREFIX = "/media/kiosk/"
 STAGE = ".pytv-kiosk"                    # in movies: the lists' folders of links
-QUALITIES = ("180", "360", "480", "720", "1080", "all")
+QUALITIES = ("180", "360", "480", "720", "1080", "web", "all")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,30}$")
 _LOCK, _BUILD = threading.Lock(), threading.Lock()
 _LISTS: dict = {}                        # (movies, quality) → (stamp, the list, {path: file})
@@ -98,11 +99,17 @@ def who(header: str | None) -> str | None:
     return found
 
 
-def _stamp(movies: str) -> tuple:
+def _dirs(movies: str, quality: str) -> dict:
+    """The channels sent (the local player leaves hidden ones out)."""
+    import channel_bundle as cb
+    return {k: d for k, d in cb.channel_dirs(movies).items() if quality == "web" or not k.startswith("hidden")}
+
+
+def _stamp(movies: str, quality: str) -> tuple:
     """Changes when what a kiosk would get does."""
     import channel_bundle as cb
     out = []
-    dirs = [d for k, d in sorted(cb.channel_dirs(movies).items()) if not k.startswith("hidden")]
+    dirs = [d for _, d in sorted(_dirs(movies, quality).items())]
     for fp in [os.path.join(movies, "pytv.json"), os.path.join(movies, cb.WEB_DIR, cb.WEB_INDEX),
                *(os.path.join(d, n) for d in dirs for n in ("playlist.json", "channel.json"))]:
         try:
@@ -119,13 +126,13 @@ def listing(movies: str, quality: str) -> tuple[dict, dict]:
     movies = os.path.realpath(movies)
     key = (movies, quality)
     with _BUILD:
-        stamp = _stamp(movies)
+        stamp = _stamp(movies, quality)
         got = _LISTS.get(key)
         if got and got[0] == stamp:
             return got[1], got[2]
         out = os.path.join(movies, STAGE, quality)
-        chans = [k for k in cb.channel_dirs(movies) if not k.startswith("hidden")]   # (the local player leaves hidden ones out)
-        s = cb.export_folder(movies, out, chans, "all" if quality == "all" else f"plays:{quality}", static=True, links=True)
+        s = cb.export_folder(movies, out, list(_dirs(movies, quality)), quality if quality in ("all", "web") else f"plays:{quality}",
+                             static=quality != "web", links=True)
         table = {}
         for rel in [cb.BUNDLE_ZIP, cb.COPIES_JSON, *(f for f, _ in s["files"])]:
             fp = os.path.join(out, *rel.split("/"))

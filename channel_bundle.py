@@ -685,19 +685,25 @@ def _link(target: str, at: str, root: str) -> None:
 
 def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool = True,
                  remove_others: bool = False, copies: dict | None = None,
-                 before_build=None) -> dict:
+                 before_build=None, expect: dict | None = None) -> dict:
     """Import (see the top).  Returns the plan, notes and, per channel,
     whether its timeline id now matches the export's.  *copies*: as for
     plan_import – a video that is copy only is linked where its original
     was (a link to nothing), as one deleted after its copies were made;
     *before_build(plan, man, notes)*: run once the links are in place,
-    before the playlists are built (import_folder: the copies' index)."""
+    before the playlists are built (import_folder: the copies' index).
+    *expect*: the videos come later – {original there: where it will be
+    here}; a channel with none of them yet gets its timeline too."""
     root = os.path.realpath(root)
     plan = plan_import(root, data, libraries, remove_others, copies)
     man, z = read_bundle(data)
     notes: list[str] = []
     found = {c["dir"]: {x["name"]: x["path"] for x in c["found"]} for c in plan["channels"]}
     only = {c["dir"]: {x["name"] for x in c.get("copy_only", [])} for c in plan["channels"]}
+
+    def was_at(e):                      # a link for a video that isn't here: to where it was, or will be
+        return (not e["dir"] and (expect or {}).get(e.get("real"))) or \
+            (os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"])
 
     if site:                                              # the site's settings
         sp = os.path.join(root, "pytv.json")
@@ -732,11 +738,10 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
             p = found[c["dir"]].get(e["name"])
             if not p and e["name"] not in kept and e["name"] not in only[c["dir"]] and e.get("real"):
                 # not here: a link to where it was, so the builder holds its time
-                os.symlink(os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"], os.path.join(d, e["name"]))
+                os.symlink(was_at(e), os.path.join(d, e["name"]))
             if not p and e["name"] in only[c["dir"]]:
                 if e["name"] not in kept:          # where it was: inside this movies folder, or its old path
-                    os.symlink(os.path.join(root, e["in_movies"]) if e.get("in_movies") else e["real"],
-                               os.path.join(d, e["name"]))
+                    os.symlink(was_at(e), os.path.join(d, e["name"]))
                     linked += 1
                 continue
             if not p:
@@ -763,7 +768,7 @@ def apply_import(root: str, data: bytes, libraries: list[str] = (), site: bool =
         pl = c.get("playlist")
         # nothing of it here: no playlist – the builder writes none for an
         # empty folder, so the export's would stay and look the same
-        if pl and (linked or any(e["name"] in kept for e in c["entries"])):
+        if pl and (linked or expect is not None or any(e["name"] in kept for e in c["entries"])):
             # the other machine's lengths, kept: a file of the same size is
             # taken as the same file, so the builder doesn't measure it again
             probe = {}
@@ -882,7 +887,7 @@ class _IndexLock:
 def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = False,
                   site: bool = True, remove_others: bool = False,
                   originals_to: str | None = None, originals_in_place: bool = False,
-                  quality=None, move: bool = False) -> dict:
+                  quality=None, move: bool = False, later: bool = False) -> dict:
     """An export folder (or zip) here.  Dry run unless *apply*.  The
     originals in it are copied to *originals_to* (default movies/library)
     and found there – or, *originals_in_place*, linked where they are in
@@ -893,7 +898,10 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
     only what this machine set to it plays – a copy of that size, or
     the original where it is no bigger (needs()).  *move*: a file that can't
     be hard-linked (another disk) is moved out of the export folder, not
-    copied – a staging folder (pytv_clone.py), never two copies at once."""
+    copied – a staging folder (pytv_clone.py), never two copies at once.
+    *later*: the videos come after the schedule (kiosk_update.py) – every
+    channel gets its timeline, a card holds the time of each video not here
+    yet, and it is linked to where it will be."""
     root = os.path.realpath(root)
     data, folder, cj = read_source(src)
     how = "move" if move else "copy"
@@ -956,40 +964,55 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
                         tally["skipped"] += 1
 
     def merge(plan, man, notes):
-        if not vids:
-            return
-        with _IndexLock(root):
-            index = _load_index(root)
-            n = 0
-            for c in man["channels"]:
-                d = os.path.join(root, *c["dir"].split("/"))
-                for v in c.get("videos") or []:
-                    ent = vids.get(v["key"])
-                    if not ent or not (ent.get("rungs") or ent.get("srt")):
-                        continue
-                    here = os.path.realpath(os.path.join(d, v["rel"]))
-                    new = {k: x for k, x in ent.items() if k != "original"}
-                    if os.path.isfile(here):          # its original is here: the copies are of it
-                        st = os.stat(here)
-                        if (ent.get("src") or {}).get("size") not in (None, st.st_size):
-                            notes.append(f"{c['dir']}/{v['rel']}: not the same file here – its copies not added")
-                            continue
-                        new["src"] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
-                    old = index.get(here) if isinstance(index.get(here), dict) else {}
-                    rungs = {**(new.get("rungs") or {}), **(old.get("rungs") or {})}   # this machine's own win
-                    index[here] = {**new, **old, "rungs": rungs, "src": new.get("src", old.get("src"))}
-                    n += 1
-            tmp = os.path.join(root, WEB_DIR, WEB_INDEX + ".tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(index, f, indent=1)
-            os.replace(tmp, os.path.join(root, WEB_DIR, WEB_INDEX))
+        if vids:
+            n = index_copies(root, man, vids, notes)
             notes.append(f"copies of {n} video(s) in movies/{WEB_DIR}/{WEB_INDEX}")
 
-    plan = apply_import(root, data, libs, site, remove_others, vids, merge)
+    expect = {k: _in(lib_to, v["original"]) for k, v in vids.items() if v.get("original")} if later else None
+    plan = apply_import(root, data, libs, site, remove_others, vids, merge, expect)
     plan["notes"] = pre_notes + plan["notes"]
     plan["copies_tally"] = tally if folder else None
     plan["plays"] = plays(root, data)
     return plan
+
+
+def index_copies(root: str, man: dict, vids: dict, notes: list | None = None) -> int:
+    """The copies of *vids* (copies.json's "videos") that are in movies/.web
+    into its index, keyed by where each video is here; how many videos.  A
+    copy that isn't here (yet: kiosk_update.py) is left out."""
+    notes = [] if notes is None else notes
+    web = os.path.join(root, WEB_DIR)
+    os.makedirs(web, exist_ok=True)
+    with _IndexLock(root):
+        index = _load_index(root)
+        n = 0
+        for c in man["channels"]:
+            d = os.path.join(root, *c["dir"].split("/"))
+            for v in c.get("videos") or []:
+                ent = vids.get(v["key"])
+                if not ent or not (ent.get("rungs") or ent.get("srt")):
+                    continue
+                got = {r: e for r, e in (ent.get("rungs") or {}).items() if os.path.isfile(copy_path(root, e.get("file")) or "")}
+                srt = ent.get("srt") if os.path.isfile(copy_path(root, ent.get("srt")) or "") else None
+                if not got and not srt:
+                    continue
+                here = os.path.realpath(os.path.join(d, v["rel"]))
+                new = {**{k: x for k, x in ent.items() if k not in ("original", "srt")}, "rungs": got, **({"srt": srt} if srt else {})}
+                if os.path.isfile(here):          # its original is here: the copies are of it
+                    st = os.stat(here)
+                    if (ent.get("src") or {}).get("size") not in (None, st.st_size):
+                        notes.append(f"{c['dir']}/{v['rel']}: not the same file here – its copies not added")
+                        continue
+                    new["src"] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+                old = index.get(here) if isinstance(index.get(here), dict) else {}
+                rungs = {**new["rungs"], **(old.get("rungs") or {})}   # this machine's own win
+                index[here] = {**new, **old, "rungs": rungs, "src": new.get("src", old.get("src"))}
+                n += 1
+        tmp = os.path.join(web, WEB_INDEX + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(index, f, indent=1)
+        os.replace(tmp, os.path.join(web, WEB_INDEX))
+    return n
 
 
 def _same_file(a: str, b: str) -> bool:

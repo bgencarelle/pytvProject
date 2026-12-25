@@ -132,10 +132,10 @@
       <table><thead><tr><th>Channel</th><th>Name</th><th>Watching</th></tr></thead><tbody id="wchs"></tbody></table>
       <h2>Players</h2>
       <table><thead><tr><th>Channel</th><th>Name</th><th>On it for</th><th>Open for</th><th>Address</th><th>Screen</th></tr></thead><tbody id="wpls"></tbody></table>
-      <h2>Kiosks</h2>
-      <p class="hint" style="margin:0">Machines with the local player that may fetch the channels from this site, each with its own password. No Save needed.</p>
+      <h2>Kiosks and other web servers</h2>
+      <p class="hint" style="margin:0">Machines that may fetch the channels from this site – a kiosk (the local player), or another PyTV web server – each with its own password. No Save needed.</p>
       <table><thead><tr><th>Name</th><th>Password made</th><th>Last asked</th><th></th></tr></thead><tbody id="kiosks"></tbody></table>
-      <div class="crow"><input id="kname" maxlength="31" placeholder="e.g. foyer" style="width:10em"> <button id="kadd">Add a kiosk</button></div>
+      <div class="crow"><input id="kname" maxlength="31" placeholder="e.g. foyer" style="width:10em"> <button id="kadd">Add a machine</button></div>
       <div id="kpass" style="display:none"></div>
     </div>
     <div id="wmsg">
@@ -2482,7 +2482,7 @@ async function kioskCall(body) {
     if (r.password) {
       $('kname').value = '';
       $('kpass').replaceChildren(el('div', {}, `Password for ${body.add}: `, el('code', { textContent: r.password, style: 'user-select:all' })),
-        el('div', { className: 'hint' }, 'Shown only now. On the kiosk, in the PyTV folder, run this and paste the password when it asks:'),
+        el('div', { className: 'hint' }, 'Shown only now. On that machine, in the PyTV folder, run this and paste the password when it asks (another web server: add --quality web):'),
         el('code', { style: 'user-select:all;display:block;white-space:pre-wrap', textContent: `.venv/bin/python utilities/kiosk_update.py --setup --site ${location.origin} --name ${body.add}` }));
     }
   } catch (e) { status('⚠ ' + e.message); }

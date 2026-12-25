@@ -1067,33 +1067,43 @@ comes from the schedule, so every screen, local or web, plays the same moment
 of it.  The card “Missing video” can have one too.  In `channel.json`:
 `"hold": true`, or a template's name; in a template: `"loop": true`.
 
-#### Kiosks: the latest channels from the website
+#### Kiosks and other web servers: the latest channels from the main website
 
 A kiosk runs the local player.  It needs the internet for its clock (chrony)
-and to fetch changed channels, which takes a password:
+and to fetch changed channels, which takes a password.  Another PyTV web
+server can fetch them the same way.
 
-1. On the website's setup page, *Watching* tab, **Kiosks**: type a name,
-   **Add a kiosk**.  The password is shown once.  Each kiosk has its own;
-   ✕ withdraws it at once.
-2. On the kiosk: `.venv/bin/python utilities/kiosk_update.py --setup`
+1. On the main website's setup page, *Watching* tab, **Kiosks and other web
+   servers**: type a name, **Add a machine**.  The password is shown once.
+   Each machine has its own; ✕ withdraws it at once.
+2. On that machine: `.venv/bin/python utilities/kiosk_update.py --setup`
    (`--site` more than once: each run takes the address with the newest
-   channels, the quickest if they are the same).
+   channels, the quickest if they are the same).  A web server: add
+   `--quality web`.
 3. Whenever something changed: `.venv/bin/python utilities/kiosk_update.py`
    (`--check`: only say).
 4. By itself every night, if you want it – **off** unless you turn it on, on
-   each kiosk: `.venv/bin/python utilities/kiosk_update.py --nightly 04:00`
-   (`--nightly off`; `--nightly` alone says how it is).  It fetches from an
-   hour before and changes the channels at that time, so kiosks set to the
-   same time change together.  Its last run: `pytv-update.log`.
+   each machine: `… kiosk_update.py --nightly 04:00` (`--nightly off`;
+   `--nightly` alone says how it is).  Its last run: `pytv-update.log`.
 
-Only what the kiosk lacks comes over, in the size it plays (`LOCAL_QUALITY`,
-or `--quality`), and a broken download goes on where it was.  The channels
-change in one step at the end; the player picks them up by itself.  Hidden
-channels are not sent.  A channel taken off the website stays on the kiosk
-until you remove it there.  Passwords are kept as SHA-256 in `.kiosks.json`
-(never in a clone); without one the server answers 401.  This guards the
-channel lists, originals and whole sets of copies – the videos the public
-player shows can be fetched by anyone who can watch them, as on any website.
+**The schedule comes first**: a small file, so the machine is in step again
+within seconds.  Then the videos it lacks, the smallest first, three at a
+time; each plays as soon as it is here, and the card “Missing video” holds the
+time of the others.  A run that broke off goes on where it was.  Players pick
+everything up by themselves.
+
+A kiosk gets the size it plays (`LOCAL_QUALITY`, or `--quality`), without
+hidden channels.  A web server (`--quality web`) gets what its viewers may be
+sent, up to the best picture set on the main site, hidden channels too; its
+channels and site settings become the main site's at each update that brings
+something new – changes made there are lost (its remote key and passwords
+stay its own).  A channel taken off the main website stays on the other
+machines until you remove it there.
+
+Passwords are kept as SHA-256 in `.kiosks.json` (never in a clone); without one
+the server answers 401.  This guards the channel lists, originals and whole
+sets of copies – the videos the public player shows can be fetched by anyone
+who can watch them, as on any website.
 
 #### The same channels on both (copy channels)
 
