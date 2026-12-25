@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-test_rate_glide.py – the browser player's steady rate trim (web/player.js
+test_rate_glide.py – the browser player's rate trim (web/player.js
 glide(): a trim held just as long as the error takes to use up, and a base
 rate learned to cancel the device's drift), run in node against a model of
 a playing video: the sound clock drifting from the system clock, a rate
@@ -8,11 +8,11 @@ change taking effect 150 ms late, currentTime jittering ±2 ms, the EMA and
 limits of audioCheck() around it.
 
 Checked, for drifts of +0.01, -0.03 and +0.1 % and start errors of 30 and
-90 ms (steady starts with errors up to its 100 ms re-cue):
+90 ms (it starts with errors up to its 100 ms re-cue):
   • it lands: each glide ends within 2.5 ms of zero once the drift is learned
     (the old trim, held for its 2 s, ended 10–15 ms past); before that
     within 3 ms plus what the unknown drift moves in the glide (≤ 5 s)
-  • it stays within steady's 15 ms (+ the EMA's lag) once settled, and on
+  • it stays within 15 ms (+ the EMA's lag) once settled, and on
     average far inside
   • the base rate learned is within 0.01 % of the drift
   • rate changes stay rare (≤ 12 in 5 minutes)
@@ -48,13 +48,13 @@ def extract(src: str) -> str:
 
 
 HARNESS = r"""
-const S = { rateBase: 1, steady: true, debug: false, errEma: null };
+const S = { rateBase: 1, debug: false, errEma: null };
 const LOG = () => {};
 %CODE%
 function rnd(seed) { let x = seed >>> 0 || 1; return () => ((x = (x * 1664525 + 1013904223) >>> 0) / 4294967296); }
 function run(drift, e0, seed, jump = null, secs = 300) {
   S.rateBase = 1; S.errEma = null; S.errSeeded = false; let jumpAt = null;
-  const P = SYNC.steady, fps = 60, dt = 1 / fps, delay = 0.15, r = rnd(seed);
+  const P = SYNC, fps = 60, dt = 1 / fps, delay = 0.15, r = rnd(seed);
   const v = { playbackRate: S.rateBase, _glideEnd: null, _idleAt: null, _rateAt: 0 };
   let err = e0, t = 0.3, changes = 0, last = v.playbackRate, calib = [];
   const applied = [[-1, 1]], later = [], landings = [], landAt = [];
@@ -77,7 +77,7 @@ function run(drift, e0, seed, jump = null, secs = 300) {
     const lim = since < 3 && Math.abs(e) > 0.006 ? P.fast : Math.abs(e) > 0.1 ? P.far : MAX_TRIM;
     const gain = since < 3 ? 1.5 : 0.5;
     const gliding = v._glideEnd != null;
-    glide(v, t, e, lim, gain, P);
+    glide(v, t, e, lim, gain);
     if (gliding && v._glideEnd == null) landAt.push([t + delay, S.rateBase !== 1]);    // where it lands: once that takes effect
     if (v.playbackRate !== last) { changes++; last = v.playbackRate; applied.push([t, last]); }
     if (t >= 15) later.push(err);
@@ -120,7 +120,7 @@ def main() -> int:
     res = json.loads(r.stdout)
     jr = res[-len(jumps):]
     res = res[:-len(jumps)]
-    print("steady glide, against a drifting sound clock")
+    print("the glide, against a drifting sound clock")
     for x in res[:-1]:
         tag = f"drift {x['drift'] * 100:+.2f} %, start {x['e0'] * 1e3:+.0f} ms, seed {x['seed']}"
         check(f"{tag}: {x['glides']} glides, landing within {x['land_first'] * 1e3:.1f} ms, "

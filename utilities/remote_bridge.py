@@ -3,8 +3,8 @@
 remote_bridge.py – a TV remote or an IR remote changes PyTV's channels.
 
 Reads button presses and sends them to PyTV's control address,
-/action?cmd=… – the same one for the browser player (web_player.py,
-runKiosk.sh) and the local player (main.py's web remote):
+/action?cmd=… – the same one for the browser player (web_player.py)
+and the local player (main.py's web remote):
 
   * an IR receiver on a Raspberry Pi (or any Linux input device): the
     kernel's IR support turns remote buttons into key presses

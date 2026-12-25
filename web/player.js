@@ -15,9 +15,7 @@
  *      playbackRate, large ones re-seek.  The local player does the
  *      equivalent by locking GStreamer's clock to the wall clock.
  *
- * Keys (same as the local player): ←/→/Space channel, i info, f fullscreen,
- * 1/2 = ±1 ms, 3/4 = ±100 ms time offset; 5/6 = ±1 ms audio bias (this
- * device's output latency, remembered).
+ * Keys (same as the local player): ←/→/Space channel, i info, f fullscreen.
  */
 'use strict';
 
@@ -50,17 +48,14 @@ const S = {
   started: false,
   frameDur: 1 / 30,
   errEma: null,
-  rateBase: 1,         // steady: the rate that cancels this device's clock drift (learned)
+  rateBase: 1,         // the rate that cancels this device's clock drift (learned)
   errLog: ring(3000),   // [wall time, error s, settling?] per presented frame (errStats: the last 10 s)
   settleUntil: 0,       // frames right after a start/switch are "settling"
   debug: new URLSearchParams(location.search).has('debug'),
   audioLog: ring(6000), // [wall time, currentTime error s, settling?] (only with ?debug)
   // Learned per device (persisted): delay between play() and playback
-  // actually starting, and the audio output latency this device hides
-  // from currentTime (calibrate with ?audio_bias_ms= or keys 5/6).
+  // actually starting.
   playLead: Number(stGet('pytv.playLead') || 0.03),
-  audioBias: Number(new URLSearchParams(location.search).get('audio_bias_ms')
-    ?? stGet('pytv.audioBiasMs') ?? 0) / 1000,
   // Learned per device (persisted): how long a clip takes from "cue it"
   // to "ready to play" – a few ms from a fast disk, seconds on a phone.
   // Mid-clip starts (tuning in, changing channel) are cued that far ahead.
@@ -347,8 +342,8 @@ function stop(v) {
  * Cue & fire – how both players start sound on time.
  * Pause, seek to `pos` (seconds into entry `idx` of channel `ch`), wait
  * until the browser has the data, then call play() exactly when the
- * schedule reaches `pos`, minus the learned start-up delay (playLead) and
- * the device's hidden output latency (audioBias).  Seeking while playing
+ * schedule reaches `pos`, minus the learned start-up delay (playLead).
+ * Seeking while playing
  * lands unpredictably (±50 ms); this lands within a few ms.
  */
 const STATIC_MAX = 8;     // s: the static waits this long past its burst, then the tuning sign
@@ -482,8 +477,8 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   clearTimeout(v._stuckT);
   v._state = 'cueing';
   v.pause();
-  v.playbackRate = S.steady ? S.rateBase : 1;
-  v._glideEnd = null;                  // a glide (steady's trim) ends with the cue
+  v.playbackRate = S.rateBase;
+  v._glideEnd = null;                  // a glide (the trim) ends with the cue
   v._idleAt = null;
   const prevUrl = v.dataset.url || '';
   load(v, ch, idx, pos);
@@ -576,7 +571,7 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     if (d < 0) d += T;
     if (d > T / 2) d -= T;
     const lead = v._lead ?? S.playLead;
-    const fireAt = now + d / 1e6 - lead - S.audioBias;
+    const fireAt = now + d / 1e6 - lead;
     const wait = fireAt - wallNow();
     // missed it: never started behind (every screen shows the same moment
     // – static or "tuning" a little longer is better than a picture late);
@@ -587,7 +582,7 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
         // enough ahead (a retry's measured time tells a slow line), but not
         // minutes into the future (nor less than this device's usual cue)
         const ahead = Math.min(Math.max(4, cueAhead()),
-          Math.max(CUE_AHEAD, (retry ? now - t0 : 0) + lead + S.audioBias + 0.1));
+          Math.max(CUE_AHEAD, (retry ? now - t0 : 0) + lead + 0.1));
         LOG(`arm ${v.id}: late by ${(-wait * 1000).toFixed(0)} ms, re-cue`);
         return arm(v, ch, idx, o / 1e6 + ahead, retry + 1, quiet);
       }
@@ -600,15 +595,10 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     }
     v._state = 'armed';
     LOG(`arm ${v.id} ${keyOf(ch, idx)} @${pos.toFixed(3)} fires in ${(wait * 1000).toFixed(0)} ms`);
-    // tight sync (kiosks, the sync tests): the last few ms spun for
-    // precision; steady: no spin – it would hold up the page, and the
-    // rate trim takes out a few ms anyway
-    const spin = !S.steady;
     v._timer = setTimeout(() => {
       if (v._armId !== id) return;
-      if (spin) while (wallNow() < fireAt) { /* spin */ }
       startPlay(v, id);
-    }, Math.max(0, (wait - (spin ? 0.012 : 0)) * 1000));
+    }, Math.max(0, wait * 1000));      // (a few ms late: the rate trim takes them out)
   };
 
   const cue = () => {
@@ -913,7 +903,7 @@ function enforce(t) {
     // time, if it ends in time for the next clip – the card is shorter
     const prev = keyOf(S.ch, (idx - 1 + chan.files.length) % chan.files.length);
     const rest = (active.duration - active.currentTime) / (active.playbackRate || 1);
-    if (S.steady && active._state === 'playing' && active.dataset.key === prev && !active.ended &&
+    if (active._state === 'playing' && active.dataset.key === prev && !active.ended &&
         rest < (chan.durations_us[idx] - offUs) / 1e6 - 0.5) {
       armNext(chan, idx);
       return;
@@ -991,7 +981,7 @@ function upgrade(chan, idx, offUs, left) {
     // its start settled first (UP_SETTLE, hidden and muted), then it takes
     // over only on schedule – off by more: cued again, still hidden
     if (standby.readyState < 2 || wallNow() - standby._startWall < UP_SETTLE) return;
-    const err = standby.currentTime - offUs / 1e6 - S.audioBias;
+    const err = standby.currentTime - offUs / 1e6;
     if (Math.abs(err) > START_FIX) {
       // that far into it, at rate 1: the error is its start-up delay – the
       // next try allows for it (else it misses again by as much: an
@@ -1012,10 +1002,9 @@ function upgrade(chan, idx, offUs, left) {
   S.upAt = wallNow() + ahead + UP_SETTLE;   // it plays then, hidden, and takes over (the i panel)
 }
 
-/** Steady: how far behind the clip may run, when a card follows it – the
+/** How far behind the clip may run, when a card follows it – the
  * card's own time, less a second (the next clip still starts on time). */
 function gapAfter(chan, idx) {
-  if (!S.steady) return 0;
   const j = (idx + 1) % chan.files.length;
   return chan.files[j] === null ? Math.min(GAP_MAX, chan.durations_us[j] / 1e6 - 1) : 0;
 }
@@ -1074,26 +1063,21 @@ function frameCheck(v, mediaTime, tShow) {
  *    Device clock drift is ~0.01 %, so this has plenty of authority.
  */
 const MAX_TRIM = 0.005;
-const LEAD_MAX = 1.0;
-const START_FIX = 0.1;   // s: a start this far off is cued again (steady), not trimmed     // s: the most play() is started ahead of its moment
+const LEAD_MAX = 1.0;    // s: the most play() is started ahead of its moment
+const START_FIX = 0.1;   // s: a start this far off is cued again , not trimmed
 /*
- * Two ways to keep in step.  Steady (the browser player's way): playing
+ * Keeping in step: playing
  * matters most, and it drifts into step – it re-cues (a pause and a seek, a
  * visible hitch on a slow device) only when a second or more off, and
  * otherwise trims the rate, rarely (each change can make a phone's sound or
  * picture skip) and in small fixed steps, 1 % at most while well off, 0.5 %
  * near – as a glide (below): held only as long as the error takes to use
- * up, so it lands on time instead of overshooting.  Tight (?steady=0 in the link: kiosks whose clocks chrony keeps
- * together, the sync tests): within a few ms of the other players, with
- * re-cues past 40 ms.
+ * up, so it lands on time instead of overshooting.
  */
-const SYNC = {
-  tight:  { recue: 0.040, dead: 0.0015, zero: 0.0005, fast: 0.02, far: MAX_TRIM, every: 0, step: 0 },
-  steady: { recue: 1.0, dead: 0.015, zero: 0.005, fast: 0.02, far: 0.03, every: 2, step: 0.001, glide: true },
-};
+const SYNC = { recue: 1.0, dead: 0.015, fast: 0.02, far: 0.03, every: 2, step: 0.001 };
 
 /*
- * Steady's trim, a glide: a trim (in its fixed 0.1 % steps) held for just as
+ * The trim, a glide: a trim (in its fixed 0.1 % steps) held for just as
  * long as the error takes to use up at that trim, then straight back to the
  * base rate – ending one isn't held back by the 2 s between changes.  A
  * trim held for the 2 s instead went past: a start's 2 % for 30 ms of error
@@ -1110,7 +1094,7 @@ const BASE_MAX = 0.002;
 const BASE_STEP = 0.0001;
 const BASE_LEARN = 10;   // s at the base rate before its drift is read
 const GLIDE_SAMPLES = 40;  // checks out of step before a glide is planned (the average settled)
-function glide(v, t, e, lim, gain, P) {
+function glide(v, t, e, lim, gain) {
   if (v._glideEnd != null) {
     const trim = S.rateBase - v.playbackRate;         // + = slowed: it was ahead
     if (t < v._glideEnd && e * trim > 0) return;      // error left, on the same side
@@ -1123,27 +1107,26 @@ function glide(v, t, e, lim, gain, P) {
   }
   // planned only on an error that has settled: the average lags a jump
   // (0.92 a check: after 15 checks it has 70 % of it, after 40, 96 %)
-  v._out = Math.abs(e) > P.dead ? (v._out || 0) + 1 : 0;
-  if (!v._out || t - (v._rateAt || 0) < P.every) return;
+  v._out = Math.abs(e) > SYNC.dead ? (v._out || 0) + 1 : 0;
+  if (!v._out || t - (v._rateAt || 0) < SYNC.every) return;
   if (v._out < GLIDE_SAMPLES && !S.errSeeded) return;
   S.errSeeded = false;
   // drift: the error crept out of the band (just past it); a jump (another
   // clip, a hitch) says nothing about the clock
-  if (v._idleAt != null && t - v._idleAt >= BASE_LEARN && Math.abs(e) <= 1.5 * P.dead) {
+  if (v._idleAt != null && t - v._idleAt >= BASE_LEARN && Math.abs(e) <= 1.5 * SYNC.dead) {
     const d = (e - v._idleErr) / (t - v._idleAt);     // how fast it drifted ahead
     const b = Math.round((S.rateBase - d - 1) / BASE_STEP) * BASE_STEP;
     S.rateBase = 1 + Math.max(-BASE_MAX, Math.min(BASE_MAX, b));
   }
   v._idleAt = null;
   let trim = Math.max(-lim, Math.min(lim, e * gain));
-  trim = Math.sign(e) * Math.max(P.step, Math.round(Math.abs(trim) / P.step) * P.step);
+  trim = Math.sign(e) * Math.max(SYNC.step, Math.round(Math.abs(trim) / SYNC.step) * SYNC.step);
   v.playbackRate = S.rateBase - trim;
   v._rateAt = t;
   v._glideEnd = t + Math.abs(e / trim);
   if (S.debug) LOG(`glide ${(trim * 100).toFixed(1)} % for ${Math.abs(e / trim).toFixed(2)} s ` +
                    `(${(e * 1000).toFixed(1)} ms off), base ${S.rateBase.toFixed(4)}`);
 }
-S.steady = new URLSearchParams(location.search).get('steady') !== '0';
 function audioCheck(v, t) {
   if (v.seeking || v.readyState < 3) return;
   const [ch, idx] = v.dataset.key.split(':').map(Number);
@@ -1152,7 +1135,7 @@ function audioCheck(v, t) {
   if (!chan) return;                   // a channel gone with new settings
   const [i2, offUs] = locate(chan, t, effRef());
   if (i2 !== idx) return;
-  const err = v.currentTime - offUs / 1e6 - S.audioBias;   // + = ahead
+  const err = v.currentTime - offUs / 1e6;   // + = ahead
   const since = t - v._startWall;
   if (S.debug) S.audioLog.push([t, err, t < S.settleUntil]);
 
@@ -1186,7 +1169,7 @@ function audioCheck(v, t) {
       // – a first start, a slow phone: not left to the rate for half a
       // minute (a different moment from the other screens, the pitch
       // off), cued again now with the lead just learned – once a start
-      if (S.steady && Math.abs(med) > START_FIX && !v._refix) {
+      if (Math.abs(med) > START_FIX && !v._refix) {
         LOG(`${v.id} started ${(med * 1000).toFixed(0)} ms off → re-cue`);
         // a seek in the element already open: as a retry (no load time to
         // learn – a fresh cue would learn the seek's few ms as the line's),
@@ -1200,10 +1183,9 @@ function audioCheck(v, t) {
     }
     if (since < 0.9) return;
   }
-  const P = S.steady ? SYNC.steady : SYNC.tight;
   // behind with a card coming: no jump – it plays on (nothing skipped),
   // catches up by the rate and plays out into the card (enforce)
-  if (Math.abs(err) > Math.max(P.recue, err < 0 ? gapAfter(chan, idx) : 0)) {
+  if (Math.abs(err) > Math.max(SYNC.recue, err < 0 ? gapAfter(chan, idx) : 0)) {
     LOG(`off by ${(err * 1000).toFixed(1)} ms → re-cue`);
     arm(v, ch, idx, offUs / 1e6 + cueAhead());
     return;
@@ -1213,16 +1195,9 @@ function audioCheck(v, t) {
   const e = S.errEma;
   // just after a start, close any leftover start error quickly (≤2 %,
   // ~1/3 semitone for <1 s) rather than letting it echo for seconds
-  const lim = since < 3 && Math.abs(e) > 0.006 ? P.fast : Math.abs(e) > 0.1 ? P.far : MAX_TRIM;
+  const lim = since < 3 && Math.abs(e) > 0.006 ? SYNC.fast : Math.abs(e) > 0.1 ? SYNC.far : MAX_TRIM;
   const gain = since < 3 ? 1.5 : 0.5;
-  if (P.glide) { glide(v, t, e, lim, gain, P); return; }
-  let rate = v.playbackRate;
-  if (Math.abs(e) > P.dead) rate = 1 - Math.max(-lim, Math.min(lim, e * gain));
-  else if (Math.abs(e) < P.zero) rate = 1;
-  if (P.step) rate = 1 + Math.round((rate - 1) / P.step) * P.step;   // a few fixed steps
-  if (Math.abs(v.playbackRate - rate) <= 1e-5 || t - (v._rateAt || 0) < P.every) return;
-  v.playbackRate = rate;
-  v._rateAt = t;
+  glide(v, t, e, lim, gain);
 }
 
 // ── the screen's shape (setup page → Look & fonts) ──────────────────────
@@ -1806,9 +1781,9 @@ function drawOverlays(t) {
       : `${S.serverChrony.synced ? 'synced' : 'NOT synced'}, offset ${S.serverChrony.offset_ms} ms,` +
         ` max error ${S.serverChrony.max_error_ms} ms`}`,
     st ? `frame error  median ${st.median.toFixed(1)} ms, p95 |${st.p95abs.toFixed(1)}| ms` : 'frame error  –',
-    `sync ${S.steady ? 'steady' : 'tight'}  audio error  ${S.errEma === null ? '–' : (S.errEma * 1000).toFixed(1) + ' ms'}` +
-      `  rate ${active.playbackRate.toFixed(4)}` + (S.steady ? `  base ${S.rateBase.toFixed(4)}` : ''),
-    `play lead ${(S.playLead * 1000).toFixed(1)} ms  audio bias ${(S.audioBias * 1000).toFixed(0)} ms (5/6)` +
+    `audio error  ${S.errEma === null ? '–' : (S.errEma * 1000).toFixed(1) + ' ms'}` +
+      `  rate ${active.playbackRate.toFixed(4)}` + `  base ${S.rateBase.toFixed(4)}`,
+    `play lead ${(S.playLead * 1000).toFixed(1)} ms` +
       `  frame ${(S.frameDur * 1000).toFixed(1)} ms${HAS_RVFC ? '' : '  (no rVFC)'}`);
   info.textContent = lines.join('\n');
 }
@@ -1841,12 +1816,6 @@ function act(a) {
       break;
     }
     case 'toggle_overlay': S.info = !S.info; infoAt = 0; break;
-    case 'adjust_audio_bias':
-      S.audioBias += a.delta || 0;
-      stSet('pytv.audioBiasMs', String(Math.round(S.audioBias * 1000)));
-      S.errEma = null;
-      infoAt = 0;
-      break;
     case 'toggle_captions':
       S.cc = !S.cc;
       stSet('pytv.captions', S.cc ? '1' : '0');   // this viewer's choice
@@ -1879,11 +1848,6 @@ const KEYS = {
   c: CC,
   m: { type: 'mute' }, AudioVolumeMute: { type: 'mute' },
   '+': VOL_UP, '=': VOL_UP, '-': VOL_DOWN, _: VOL_DOWN,
-};
-// audio sync tuning: only with ?debug – on a remote, digits pick a channel
-const TUNE = {
-  5: { type: 'adjust_audio_bias', delta: +0.001 },
-  6: { type: 'adjust_audio_bias', delta: -0.001 },
 };
 // some TV browsers send CH+/CH− only as key codes (Samsung, LG: 427/428)
 const KEYCODES = { 427: NEXT, 428: PREV, 33: NEXT, 34: PREV, 457: BADGE, 460: CC,
@@ -1930,7 +1894,7 @@ function cycleQuality() {
 document.addEventListener('keydown', (e) => {
   if (!S.started) return;
   if (S.sched.tester && (e.key === 'q' || e.key === 'Q')) { cycleQuality(); e.preventDefault(); return; }
-  const a = (S.debug && TUNE[e.key]) || KEYS[e.key] || (e.key === 'Unidentified' || !e.key ? KEYCODES[e.keyCode] : null);
+  const a = KEYS[e.key] || (e.key === 'Unidentified' || !e.key ? KEYCODES[e.keyCode] : null);
   if (a) { act(a); e.preventDefault(); return; }
   if (/^[0-9]$/.test(e.key) && !S.debug) { typeDigit(e.key); e.preventDefault(); }
 });

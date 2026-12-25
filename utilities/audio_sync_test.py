@@ -9,16 +9,15 @@ Works headless (VPS/CI).  Use noise-like test audio:
 
     python3 utilities/make_test_media.py --audio-sync      # → test_audio/
     python3 utilities/audio_sync_test.py local local       # two local players
-    python3 utilities/audio_sync_test.py local browser --bias 20
+    python3 utilities/audio_sync_test.py local browser
     python3 utilities/audio_sync_test.py browser browser --channel 2
     python3 utilities/audio_sync_test.py local local --repo-a /old/checkout
 
 A player is "local" (TVEmulator via bench.py, GStreamer → pulsesink) or
 "browser" (web/player.js in headless Chromium via Playwright).
 
---bias is the browser's audio_bias_ms: the output latency Chromium hides
-from currentTime on this audio stack (here ~20 ms; find yours by running
-local-vs-browser with --bias 0 and reading the median).
+A browser's median includes the output latency it hides from currentTime
+(Chromium on this audio stack: ~20 ms late).
 
 Needs: pulseaudio + pulseaudio-utils (parec), gstreamer1.0-pulseaudio,
 and for "browser": pip install playwright && playwright install chromium
@@ -97,8 +96,7 @@ def run_browser(sink: str, a, secs: float) -> threading.Thread:
                 args=["--autoplay-policy=no-user-gesture-required"],
                 env=dict(os.environ, PULSE_SINK=sink))
             p = b.new_page(viewport={"width": 640, "height": 360})
-            p.goto(f"http://localhost:{a.port}/player?ch={a.channel}"
-                   f"&audio_bias_ms={a.bias}&steady={'1' if a.steady else '0'}")
+            p.goto(f"http://localhost:{a.port}/player?ch={a.channel}")
             p.wait_for_timeout(secs * 1000)
             b.close()
     t = threading.Thread(target=go, daemon=True)
@@ -116,9 +114,6 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=40)
     ap.add_argument("--stagger", type=float, default=3,
                     help="start B this many seconds after A")
-    ap.add_argument("--bias", type=float, default=0, help="browser audio_bias_ms")
-    ap.add_argument("--steady", action="store_true",
-                    help="browser in its default (public site) sync mode, not tight ?steady=0")
     ap.add_argument("--quality-a", help="player A's LOCAL_QUALITY (source, 480, 360 …; local only)")
     ap.add_argument("--quality-b", help="player B's LOCAL_QUALITY")
     ap.add_argument("--slave-a", choices=["skew", "resample", "none"], help="player A's audio slave-method (local only)")
@@ -177,7 +172,6 @@ def main() -> int:
     if not a.keep:
         os.remove(rec_path)
     print(f"{a.a} (left) vs {a.b} (right), channel {a.channel}"
-          f"{f', browser bias {a.bias} ms' if 'browser' in (a.a, a.b) else ''}"
           f"{f', quality {a.quality_a or config_q()} vs {a.quality_b or config_q()}' if a.quality_a or a.quality_b else ''}"
           "  [+ = right is later]")
     for k, v in r.items():

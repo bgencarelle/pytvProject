@@ -503,20 +503,18 @@ rules** as the local player, so instances stay in sync with each other:
 
 ```bash
 python3 web_player.py --movies movies       # standalone server → http://host:8080/
-bash runKiosk.sh                            # server + full-screen Chromium (Pi)
 ```
 
 While `main.py` runs, the player is also at `http://host:8080/player`.
-Set `WEB_REMOTE_BROADCAST = True` (or use `runKiosk.sh`, which passes
-`--remote`) to let the web remote control browser players – leave it off
+Set `WEB_REMOTE_BROADCAST = True` (or start `web_player.py --remote`)
+to let the web remote control browser players – leave it off
 on public sites.  Browsers play MP4 and MOV (H.264 with AAC or PCM audio)
 and WebM; MKV/AVI/FLV files generally need converting.
 
 **It plays as soon as the page opens.**  Browsers allow sound only after
 the viewer taps, clicks or presses a key, so it starts muted with a small
-*tap for sound* sign; the first tap turns the sound on.  A kiosk
-(`runKiosk.sh`, Chromium with `--autoplay-policy=no-user-gesture-required`)
-has sound from the start.  If a browser refuses even a muted start (an
+*tap for sound* sign; the first tap turns the sound on.  A
+browser that allows sound at once has it from the start.  If a browser refuses even a muted start (an
 iPhone in low power mode), the start screen asks for one tap.  That start
 screen – the page's only "landing page" – is the `#start` block in
 `web/player.html` (text) and `#start` in `web/player.css` (look).
@@ -537,8 +535,7 @@ Link options: `?ch=3` start on channel 3, `?ch=<name>` open a hidden
 channel (the address bar follows channel changes, so a reload or a copied
 link opens the channel on screen), `?cc=1|0` captions on/off, `?q=source|1080|720|480|360|180` fixed picture
 quality (see *Lighter copies*), `?debug` sync diagnostics,
-`?clock=auto|system|server` (see *Clock sync*), `?audio_bias_ms=` (see
-*Audio sync*), `?steady=0` tight sync for a kiosk (see *Audio sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
+`?clock=auto|system|server` (see *Clock sync*).  Media is sent with `ETag`/`Last-Modified`, so browsers reuse
 clips they already have.
 `?remote=<name>` names the screen for remote controls (see *Remotes*).
 
@@ -578,7 +575,7 @@ player) and has no permissions (camera, microphone, location …) – except
 its own permission to play on to the page.  A browser that wants a tap
 first (most phones and desktops) starts the player muted; the viewer's
 first tap or key turns sound on, and the page starts again so it plays with
-sound.  A kiosk (`runKiosk.sh`) plays it at once.  The player's volume and
+sound.  The player's volume and
 mute keys don't reach the page's sound.  Leaving the channel
 removes the page, so its connections close – a stream's viewer slot is
 freed.  It is **live**: not on the schedule – the Guide and Today list
@@ -617,9 +614,9 @@ A script on a kiosk's page can call `pytvAct({type: 'set_volume', level: 0.4})`,
 
 The answer is `{"ok": true, "screens": N}` – how many screens got it.
 
-* **Kiosk** (`runKiosk.sh`, or `web_player.py --remote`): anyone who can
+* **At home** (`web_player.py --remote`): anyone who can
   reach the server may send, to every screen.  The server listens on
-  localhost, so that is the Pi itself.
+  localhost, so that is the machine itself.
 * **Public site**: off, unless *Look & fonts → Remote control* in the setup
   page makes a **remote key**.  Then a request needs `&to=<name>&key=<key>`
   and reaches only screens opened with `?remote=<name>`; other viewers
@@ -994,7 +991,7 @@ to try for tighter sync are in [docs/SYNC.md](docs/SYNC.md).
   start-up delay; then trim `playbackRate` (pitch not preserved, so it's a
   tiny resample, not a warbly time-stretch).  Channel changes and clip
   starts are cued in advance (during the static / pause card).
-  * **Steady** (the default): playing comes first and it drifts into step.
+  * Playing comes first and it drifts into step.
     A clip that arrives late (a slow line) starts at once, a little behind,
     instead of seeking again; the rate is trimmed by 3 % at most while
     more than 0.1 s off (a second made up in about half a minute; the
@@ -1009,20 +1006,9 @@ to try for tighter sync are in [docs/SYNC.md](docs/SYNC.md).
     can take half a second to get going), so later starts aren't late
     again.  Viewers on phones and slow machines get a picture that
     doesn't stop.
-  * **Tight** (`?steady=0` in the link, for kiosks whose clocks chrony keeps
-    together): within a few ms – it seeks again past 40 ms off and trims
-    the rate every frame.  `audio_sync_test.py` measures this one.
-* **Per-device calibration:** a browser doesn't report its audio output
-  latency, so each kiosk/browser has an *audio bias* (ms): `?audio_bias_ms=`
-  in the URL or keys **5/6** (±1 ms, remembered by the browser).  Measure
-  it with `audio_sync_test.py local browser --bias 0` (the median is your
-  bias) or adjust by ear against a local player, like the original 1/2 keys.
-* **Browser kiosks** (`runKiosk.sh` – not for installations, which run
-  local players) open the player in *tight* sync with a 20 ms
-  bias – measured on Linux Chromium (PulseAudio): browser vs local player
-  0.2 ms median, 1.2 ms p95; with no bias the browser is ~19 ms late.
-  Measure your own kiosk's and set it with `AUDIO_BIAS_MS=… bash runKiosk.sh`
-  (`STEADY=1` for steady sync).
+* **Installations run local players** (`runPytv.sh`), not browsers: a
+  browser hides its audio output latency (Chromium on Linux: ~19 ms), so it
+  is that much late against a local player.
 
 #### The same channels on both (copy channels)
 
@@ -1290,7 +1276,7 @@ sudo apt install pulseaudio pulseaudio-utils gstreamer1.0-pulseaudio
 pip install playwright && playwright install chromium     # for "browser"
 python3 utilities/make_test_media.py --audio-sync          # → test_audio/
 python3 utilities/audio_sync_test.py local local
-python3 utilities/audio_sync_test.py local browser --bias 20
+python3 utilities/audio_sync_test.py local browser
 python3 utilities/audio_sync_test.py browser browser --channel 2
 ```
 
@@ -1648,11 +1634,6 @@ Enter / Info — browser: show the channel badge
 
 Web remote: `/action?cmd=next|prev|toggle|captions|mute|vol_up|vol_down|quit`,
 `/action?cmd=ch&n=N` and `/action?cmd=volume&level=0–100` (see *Remotes*).
-
-### Advanced sync controls
-
-`5 / 6` — browser only: audio bias ±1 ms (see *Audio sync*)  
-(These keys need `?debug`; without it digits pick channels.)  
 
 ---
 

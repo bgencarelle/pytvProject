@@ -123,12 +123,13 @@ panel walked every clip on disk every frame.)  Most of the rest is decoding.
 ### Browser player, for reference only
 
 Installations don't use it.  Chromium on Linux hides ~19 ms of audio output
-latency from `currentTime`; with `?audio_bias_ms=19&steady=0` it matched a
-local player to 0.19 ms median, 1.8 ms p95.  The delay differs per browser,
-OS and output (Bluetooth: 100–300 ms), so no fixed value fits all; the
-public site stays at bias 0, best-effort.
+latency from `currentTime`; with that allowed for and a tighter sync mode
+it matched a local player to 0.19 ms median, 1.8 ms p95.  The delay differs
+per browser, OS and output (Bluetooth: 100–300 ms), so no fixed value fits
+all; the site is best-effort.  (That mode and the setting, `?steady=0` and
+`?audio_bias_ms=`, were removed in December 2026 with the browser kiosk.)
 
-Its default (steady) rate trim is a *glide*: a trim in fixed 0.1 % steps,
+Its rate trim is a *glide*: a trim in fixed 0.1 % steps,
 held for exactly as long as the error takes to use up, then back to the
 base rate – a rate learned to cancel the device's own clock drift.  The
 older trim was held for its 2 s between changes and went past (a start's
@@ -308,9 +309,9 @@ boxes.
    (§2: tighter means corrections mid-play).
 5. **Speaker placement.**  1 ms ≈ 34 cm; the room's own geometry often
    matters as much as the last millisecond of sync.
-6. **Browser player** (only if it ever joins an installation): measure each
-   device's audio bias (`audio_sync_test.py local browser --bias 0`) and set
-   `?audio_bias_ms=`.  An automatic estimate (routing the video's sound
+6. **Browser player** (only if it ever joins an installation): it would need
+   a per-device audio delay again (`audio_sync_test.py local browser`
+   measures it) and a tighter sync mode.  An automatic estimate (routing the video's sound
    through Web Audio and reading `AudioContext.outputLatency`) is untested
    – Chromium's reported latency did *not* match the measured 19 ms for the
    `<video>` path.  No microphone-based calibration on the website.
@@ -335,7 +336,7 @@ boxes.
 
 | | |
 |---|---|
-| `utilities/audio_sync_test.py` | two players' recorded sound, compared (`local`/`browser`, `--quality-a/-b`, `--bias`, `--steady`) |
+| `utilities/audio_sync_test.py` | two players' recorded sound, compared (`local`/`browser`, `--quality-a/-b`) |
 | `utilities/audio_sync_analyze.py` | the same analysis for a stereo recording of two real devices |
 | `utilities/bench.py` | headless CPU, frames, drift, frame error, main-loop CPU, GPU uploads |
 | `utilities/make_test_media.py --audio-sync [--hd]` | noise-audio test channels (`--hd`: 1080p25, for copies) |
@@ -343,6 +344,6 @@ boxes.
 | `utilities/pytv_clone.py pull/push user@host --preset web/local [--quality 480]/full` (or the menus of `utilities/clone_wizard.sh`) | clone channels (and videos) machine to machine over SSH; checks the reference time matches |
 | `utilities/channels_sync.py compare A B` | two playlists (or channel folders, with their shift): the first entry where they differ – which video, length or card |
 | `utilities/test_schedule_conformance.py`, `test_guide_conformance.py` | Python and browser schedulers / guides agree |
-| `utilities/test_rate_glide.py` | the browser player's steady rate trim (`glide()` from `web/player.js`, in node) lands on time against a drifting model clock |
+| `utilities/test_rate_glide.py` | the browser player's rate trim (`glide()` from `web/player.js`, in node) lands on time against a drifting model clock |
 | `utilities/test_channel_entries.py`, `test_channel_fallback.py` | per-entry tracking; a folder without playlist.json loads as the built channel |
 | `utilities/test_bundle_import.py`, `test_channels_missing.py`, `test_compare_playlists.py` | channel import; `missing`; `compare` |
