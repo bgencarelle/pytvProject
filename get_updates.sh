@@ -32,12 +32,26 @@ find_movies() {
 }
 tool() { "$PY" "$TOOL" ${movies[@]+"${movies[@]}"} "$@"; }
 
+# what was answered last time: Enter keeps it
+before() {
+    [ -f "$CONF" ] || return 0
+    { IFS= read -r site; IFS= read -r name; IFS= read -r quality; } < <("$PY" -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+print((d.get("sites") or [""])[0], d.get("name", ""), d.get("quality", ""), sep="\n")' "$CONF" 2>/dev/null)
+    case "$quality" in "") ;; web) kind=web ;; *) kind=kiosk ;; esac
+    crontab -l 2>/dev/null | grep -q '# pytv kiosk_update' && night=yes
+    return 0
+}
+
 questions() {
+    before
     while true; do
-        menu kind "What is this machine?" web \
+        menu kind "What is this machine?" "${kind:-web}" \
             web "a backup web server" kiosk "a kiosk (plays on its own screen)" || exit 1
         if [ "$kind" = web ]; then quality=web; else
-            menu quality "Which picture size should it play?" 480 \
+            case "$quality" in 360|480|720|1080|all) ;; *) quality=480 ;; esac
+            menu quality "Which picture size should it play?" "$quality" \
                 480 "480p – about 7 GB" 720 "720p – about 12 GB" 1080 "1080p" 360 "360p – for slow machines" all "everything, the originals too"
         fi
         typed site "The main site's address" ok_site "$site"
@@ -47,7 +61,7 @@ questions() {
         fi
         [ -n "$name" ] || { [ "$kind" = web ] && name=backup || name=kiosk; }
         typed name "Its name on the main site's setup page" ok_name "$name"
-        menu night "Get the latest by itself every night?" no no "no" yes "yes, at 04:00"
+        menu night "Get the latest by itself every night?" "${night:-no}" no "no" yes "yes, at 04:00"
         echo
         echo "  This machine:  $([ "$kind" = web ] && echo "a backup web server" || echo "a kiosk, $quality")"
         echo "  Main site:     $site   (as \"$name\")"
@@ -58,7 +72,9 @@ questions() {
     done
 }
 
-password() {
+password() {                     # only asked for when there is none yet, or it isn't accepted any more
+    if out="$(tool --setup --kept --site "$site" --name "$name" --quality "$quality" 2>&1)"; then return; fi
+    case "$out" in *"no password kept"*) ;; *) printf '%s\n' "$out" | grep "⚠" | grep -v "no address had" | head -1 ;; esac
     for tries in 1 2 3; do
         printf 'Password for "%s" (you won'"'"'t see it): ' "$name"
         IFS= read -rs PYTV_UPDATE_PASSWORD || stopped

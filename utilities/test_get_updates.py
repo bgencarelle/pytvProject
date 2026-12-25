@@ -107,6 +107,20 @@ def main() -> int:
     rc, out = run("kio", "kiosk", "all", site, "foyer", "", "", pw)
     check("set up by answering, in step", rc == 0 and plays("kio") == want, out)
     check("no web server offered, nothing every night unless asked", not os.path.exists(os.path.join(top, "sudo")) and "kiosk_update" not in open(tab).read(), out)
+    cf = os.path.join(top, "kio", ".config", "pytv", "update.json")
+    rc, out = run("kio", "change", "", "480", "", "", "yes", "")
+    check("settings changed: no password asked for again", rc == 0 and "Password for" not in out
+          and json.load(open(cf))["quality"] == "480" and json.load(open(cf))["password"] == pw, out)
+    check("… every night now on", "0 4 * * *" in open(tab).read(), out)
+    rc, out = run("kio", "change", "", "", "", "", "", "")
+    check("Enter keeps everything, every night too", rc == 0 and "Password for" not in out and json.load(open(cf))["quality"] == "480"
+          and "0 4 * * *" in open(tab).read(), out)
+    rc, out = run("kio", "change", "", "", f"http://localhost:{port}", "", "", "", pw)
+    check("another address: the old password isn't sent there, it asks", rc == 0 and 'Password for "foyer"' in out, out)
+    pw = kiosks.add("foyer")
+    rc, out = run("kio", "change", "", "", "", "", "", "", pw)
+    check("not accepted any more: said, and asked", rc == 0 and "name or password is wrong" in out and "Password for" in out
+          and json.load(open(cf))["password"] == pw and pw not in out, out)
     rc, out = run("none", "", site, "", "", "stop")
     check("stopped: nothing changed", rc == 2 and not os.path.exists(os.path.join(top, "none", "movies")) and not os.path.exists(os.path.join(top, "none", ".config")), out)
     shutil.rmtree(top, ignore_errors=True)

@@ -125,7 +125,7 @@ def main() -> int:
     ku.CONF = os.path.join(top, "conf", "update.json")
     os.environ["PYTV_UPDATE_PASSWORD"] = pw
 
-    c, out = quiet(ku.setup, types.SimpleNamespace(site=[site], name="foyer", quality="all"))
+    c, out = quiet(ku.setup, types.SimpleNamespace(kept=False, site=[site], name="foyer", quality="all"))
     check("set up, its password for itself alone", isinstance(c, dict) and os.stat(ku.CONF).st_mode & 0o77 == 0, (c, out))
     check("a look: something new, nothing fetched", quiet(ku.update, c, there, True)[0] == 10 and not os.path.exists(os.path.join(there, "chan_01")))
     # cut off in the middle of a video
@@ -241,7 +241,7 @@ def main() -> int:
         json.dump(index, f)
     with open(os.path.join(mov, "pytv.json"), "w") as f:
         json.dump({"remote_key": "do-not-give-away", "max_quality": "480"}, f)
-    w, out = quiet(ku.setup, types.SimpleNamespace(site=[site], name="foyer", quality="web"))
+    w, out = quiet(ku.setup, types.SimpleNamespace(kept=False, site=[site], name="foyer", quality="web"))
     os.rename(lib, lib + ".away")               # the originals are nowhere for it
     seen.clear()
     ku.fetch = look

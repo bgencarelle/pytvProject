@@ -309,8 +309,14 @@ def setup(a) -> dict:
     name = a.name or input("This kiosk's name, as in the setup page: ").strip()
     q = a.quality or str(getattr(config, "LOCAL_QUALITY", "")).rstrip("p")
     q = q if q in QUALITIES else "all"
-    password = os.environ.get("PYTV_UPDATE_PASSWORD") or getpass.getpass("Its password (not shown): ").strip()
-    c = {"sites": [site_url(s) for s in sites], "name": name, "password": password, "quality": q}
+    sites, old = [site_url(s) for s in sites], cb._read_json(CONF) or {}
+    # the password from before – for the same name, and never to another address
+    kept = old.get("password") if old.get("name") == name and set(sites) <= set(old.get("sites") or []) else None
+    if a.kept and not kept:
+        raise Stop("no password kept for this")
+    password = kept if a.kept else os.environ.get("PYTV_UPDATE_PASSWORD") or kept \
+        or getpass.getpass("Its password (not shown): ").strip()
+    c = {"sites": sites, "name": name, "password": password, "quality": q}
     if not (c["sites"] and name and password):
         raise Stop("an address, a name and a password are needed")
     ask(c)                                           # do they work?
@@ -329,6 +335,7 @@ def main() -> int:
     ap.add_argument("--setup", action="store_true", help="where from, this kiosk's name and password")
     ap.add_argument("--site", action="append", help="with --setup: the website's address (repeatable)")
     ap.add_argument("--name", help="with --setup: this kiosk's name")
+    ap.add_argument("--kept", action="store_true", help="with --setup: the password from before, or fail")
     ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY); web: for another web server")
     ap.add_argument("--check", action="store_true", help="only say whether there is something new")
     ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|off", help="every night at that time by itself; "
