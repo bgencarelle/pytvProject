@@ -32,7 +32,7 @@
 # pytv-web runs as), or with sudo to put files back outside the library;
 # what it brings back then belongs to the library's owner.
 # Nothing is pushed anywhere: the backups are files on this computer – copy
-# them off it yourself (scp, a USB disk …).
+# them off it yourself (rsync, a USB disk …).
 
 set -euo pipefail
 
@@ -214,7 +214,7 @@ do_backup() {   # $1 = videos too
     fi
     say ""
     say "Done.  Copy the backup off this computer, e.g. from your own one:"
-    say "  scp '$(whoami)@$HOST:$sf' ."
+    say "  rsync -P '$(whoami)@$HOST:$sf' ."
     local inner
     inner="$(lib_find -type f -iregex "$VID" -print0 | tr -cd '\0' | wc -c)"
     if [ "$1" != yes ] && [ "$inner" -gt 0 ]; then

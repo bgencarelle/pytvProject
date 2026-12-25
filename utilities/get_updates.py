@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""
+get_updates.py – the latest channels for this kiosk, or this web server, from
+the main server: rsync over SSH.  bash get_updates.sh asks everything and runs
+this; without questions, for scripts:
+
+    .venv/bin/python utilities/get_updates.py            # fetch what is new
+    .venv/bin/python utilities/get_updates.py --check    # only say (exit 0 up to date, 10 something new)
+    .venv/bin/python utilities/get_updates.py --nightly 04:00    # by itself every night (off: --nightly off)
+    .venv/bin/python utilities/get_updates.py --key      # this machine's key, for machines.sh there
+    .venv/bin/python utilities/get_updates.py --setup --host tv.example.org --port 22 --name foyer --quality 480
+
+This machine has a key of its own (~/.config/pytv/sync_key; it never leaves
+here).  On the main server it opens the account pytv-sync, where it can fetch
+channel files and nothing else (sync_server.py, machines.sh).
+
+First the schedule: small, so this machine is in step within seconds.  Then
+the videos it lacks, the smallest first; each plays as soon as it is here, the
+card “Missing video” holds the time of the others.  A run that was cut off
+goes on where it was.  Players pick everything up by themselves.
+
+Another web server: --quality web (every size its viewers may get, hidden
+channels too).  Its channels and site settings become the main site's at each
+update that brings something new; changes made there are lost.
+
+By itself: off, until --nightly HH:MM turns it on for this machine (a line in
+your crontab; --nightly alone says how it is).  The last run's words are in
+pytv-update.log.  Settings: ~/.config/pytv/update.json.
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import channel_bundle as cb  # noqa: E402
+import config  # noqa: E402
+from sync_server import QUALITIES  # noqa: E402
+
+CONF = os.path.expanduser("~/.config/pytv/update.json")
+KEY = os.path.join(os.path.dirname(CONF), "sync_key")
+ACCOUNT = os.environ.get("PYTV_SYNC_USER", "pytv-sync")      # (another: the tests)
+STATE = ".pytv-update.json"              # in movies: what was fetched last
+STAGE = os.path.join(".pytv-clone", "update")
+COMING = ".pytv-coming"                  # in movies: what rsync is bringing, under its ids
+
+HELD = 20                                # s until a server that hung up is asked again
+MARK = "# pytv kiosk_update"              # our one line in the crontab
+AT_ONCE = 300                            # files a connection (rsync takes under 1000)
+SPARE = 500 << 20                        # room always left on the disk
+TELL = 30                                # s between two lists of what has arrived (each is read by the players)
+TRIES = 5                                # connections in a row that bring nothing new
+
+
+class Stop(Exception):
+    pass
+
+
+def ssh(c: dict, batch: bool = True) -> list[str]:
+    """ssh with this machine's own key and nothing else; not *batch*: it may
+    ask whether that is the right server (the first time)."""
+    return ["ssh", "-i", KEY, "-p", str(c["port"]), "-o", "IdentitiesOnly=yes", "-o", "PreferredAuthentications=publickey",
+            "-o", "ControlPath=none", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=20", "-o", "ClearAllForwardings=yes",
+            *(["-o", "BatchMode=yes"] if batch else [])]
+
+
+def ask(c: dict, batch: bool = True) -> dict:
+    """The list of what this machine should have."""
+    for again in (True, False):
+        r = subprocess.run([*ssh(c, batch), f"{ACCOUNT}@{c['host']}", f"pytv-list {c['quality']}"], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL if batch else None, text=True)
+        # after a few keys it didn't know, an SSH server hangs up on that address for some seconds
+        if not (again and r.returncode == 255 and re.search(r"Connection (closed|reset) by|banner exchange", r.stderr or "")):
+            break
+        time.sleep(HELD)
+    try:
+        ls = json.loads(r.stdout) if r.returncode == 0 else None
+        for i, rel, size, mtime_ns in ls["files"]:
+            if not (re.fullmatch(r"[0-9a-f]{28}", i) and isinstance(rel, str) and isinstance(size, int) and isinstance(mtime_ns, int)):
+                raise ValueError
+        return ls
+    except (ValueError, KeyError, TypeError):
+        why = ((r.stderr or "").strip().splitlines() or [f"exit {r.returncode}"])[-1]
+        raise Stop(f"{c['host']}: {why} – nothing changed, this machine plays on as it is") from None
+
+
+def here(movies: str, rel: str) -> str | None:
+    """Where an import puts the file *rel* of an export (None: only read)."""
+    top, _, rest = rel.partition("/")
+    base = {cb.COPIES_DIR: os.path.join(movies, cb.WEB_DIR), cb.ORIGINALS_DIR: os.path.join(movies, "library"),
+            cb.STATIC_DIR: movies}.get(top)
+    return cb._in(base, rest) if base and rest else None
+
+
+def _same(fp: str | None, size: int, mtime_ns: int) -> bool:
+    try:
+        st = os.stat(fp) if fp else None
+    except OSError:
+        return False
+    return bool(st) and st.st_size == size and abs(st.st_mtime_ns - mtime_ns) < 2_000_000_000
+
+
+def fetch(c: dict, files: list, movies: str, arrived) -> list:
+    """*files* [(id, rel, size, mtime_ns, dst), …] by rsync, the smallest first;
+    arrived(file) as each is in its place.  → those that are not there any more."""
+    coming = os.path.join(movies, COMING)
+    os.makedirs(coming, exist_ok=True)
+    left = {f[0]: f for f in sorted(files, key=lambda f: f[0])}
+    gone: list = []
+
+    def settle() -> int:                  # what is whole: to its place
+        n = 0
+        for i in sorted(set(os.listdir(coming)) & left.keys()):
+            f, at = left[i], os.path.join(coming, i)
+            if _same(at, f[2], f[3]):
+                os.makedirs(os.path.dirname(f[4]), exist_ok=True)
+                os.replace(at, f[4])
+                del left[i]
+                arrived(f)
+                n += 1
+        return n
+    idle, why = 0, ""
+    while left:
+        batch, room = [], shutil.disk_usage(movies).free - SPARE
+        for f in list(left.values())[:AT_ONCE]:
+            room -= f[2]
+            if room < 0 and "/" in f[1]:         # (the schedule: always)
+                break
+            batch.append(f)
+        if not batch:
+            raise Stop("no room on the disk")
+        before = sum(e.stat().st_size for e in os.scandir(coming))
+        with tempfile.TemporaryFile("w+") as err:
+            p = subprocess.Popen(["rsync", "-tL", "--partial", "--timeout=120", "-e", shlex.join(ssh(c)),
+                                  *(f"{ACCOUNT}@{c['host']}:{c['quality']}/f/{f[0]}" for f in batch), coming + "/"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+            try:
+                n = 0
+                while p.poll() is None:
+                    time.sleep(.3)
+                    n += settle()
+            finally:
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait()
+            n += settle()
+            err.seek(0)
+            said = err.read().strip().splitlines()
+        if p.returncode in (0, 23, 24):   # it went through: what didn't come has changed there, or can't be read
+            for f in batch:
+                if f[0] in left:
+                    gone.append(left.pop(f[0]))
+            continue
+        why = next((x for x in said if not x.startswith("rsync error")), f"rsync: exit {p.returncode}")
+        idle = 0 if n or sum(e.stat().st_size for e in os.scandir(coming)) > before else idle + 1
+        if idle >= TRIES:
+            raise Stop(f"the connection broke ({why})")
+        time.sleep(min(2 ** idle, 15))
+    return gone
+
+
+def update(c: dict, movies: str, check: bool) -> int:
+    """0: all here; 1: something isn't; 3: it changed there meanwhile."""
+    movies = os.path.realpath(movies)
+    os.makedirs(movies, exist_ok=True)
+    st_fp, stage = os.path.join(movies, STATE), os.path.join(movies, STAGE)
+    site, ls = c["host"], ask(c)
+    old = cb._read_json(st_fp) or {}
+    new = (old.get("version"), old.get("quality")) != (ls["version"], c["quality"])
+    papers, lack = [], []
+    for i, rel, size, mtime_ns in ls["files"]:
+        f = (i, rel, size, mtime_ns)
+        if rel in (cb.BUNDLE_ZIP, cb.COPIES_JSON):
+            papers.append((*f, os.path.join(stage, rel)))
+            continue
+        dst = here(movies, rel)
+        if not dst:
+            raise Stop(f"{site} names a file outside its folder: {rel!r}")
+        if not _same(dst, size, mtime_ns):
+            lack.append((*f, dst))
+    if not new and not lack:
+        print(f"up to date ({site})")
+        return 0
+    total = sum(f[2] for f in lack)
+    print(f"{site}: {'a new schedule, ' if new else ''}{len(lack)} file(s) to fetch, {total / 1e9:.2f} GB", flush=True)
+    if check:
+        return 10
+
+    # what an earlier run began and is no longer wanted
+    if os.path.isdir(os.path.join(movies, COMING)):
+        for i in set(os.listdir(os.path.join(movies, COMING))) - {f[0] for f in papers + lack}:
+            os.remove(os.path.join(movies, COMING, i))
+
+    # the schedule
+    if fetch(c, [f for f in papers if not _same(f[4], f[2], f[3])], movies, lambda f: None):
+        return 3
+    ok = True
+    if new:
+        for _, rel, _, _, dst in lack:       # another original of that name: its length would be the old one's
+            if rel.startswith(cb.ORIGINALS_DIR + "/") and os.path.isfile(dst):
+                os.remove(dst)
+        plan = cb.import_folder(movies, stage, apply=True, later=True)
+        off = [x["dir"] for x in plan["channels"] if not x.get("same")]
+        ok = not off
+        print("the schedule is in: " + ("in step with the website" if ok else "⚠ not the same here: " + ", ".join(off)), flush=True)
+        with open(st_fp + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"version": ls["version"], "quality": c["quality"], "from": site, "at": int(time.time())}, f)
+        os.replace(st_fp + ".tmp", st_fp)
+
+    # the videos, the smallest first; each plays once it is here
+    data, _, cj = cb.read_source(stage)
+    man, vids = cb.read_bundle(data)[0], (cj or {}).get("videos") or {}
+
+    done, told, said, wrong, gone = 0, 0.0, time.monotonic(), "", []
+
+    def arrived(f):
+        nonlocal done, told, said
+        done += f[2]
+        if f[1].startswith(cb.COPIES_DIR + "/") and time.monotonic() - told > TELL:
+            cb.index_copies(movies, man, vids)
+            told = time.monotonic()
+        if time.monotonic() - said > 10:
+            said = time.monotonic()
+            print(f"  {done / 1e9:.2f} of {total / 1e9:.2f} GB", flush=True)
+    try:
+        gone = fetch(c, lack, movies, arrived)
+    except Stop as e:
+        wrong = str(e)
+    if lack:
+        cb.index_copies(movies, man, vids)
+    if wrong:
+        print(f"⚠ {wrong}\nthe rest: run it again, it goes on from here; until then a card holds their time")
+        return 1
+    if gone:
+        return 3
+    # a channel's link to a whole folder of originals: put in place once they are all here
+    if any(e["dir"] and not os.path.exists(os.path.join(movies, *x["dir"].split("/"), e["name"]))
+           for x in man["channels"] for e in x["entries"]):
+        plan = cb.import_folder(movies, stage, apply=True)
+        ok = all(x.get("same") for x in plan["channels"])
+    shutil.rmtree(stage, ignore_errors=True)
+    shutil.rmtree(os.path.join(movies, COMING), ignore_errors=True)
+    print("ready: every video is here" if ok else "⚠ every video is here, but not every channel is in step")
+    return 0 if ok else 1
+
+
+def _crontab(new: str | None = None) -> str:
+    """This user's crontab; *new*: written instead."""
+    try:
+        r = subprocess.run(["crontab", "-l"] if new is None else ["crontab", "-"], input=new, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise Stop("this machine has no cron: sudo apt install cron") from None
+    if r.returncode and not (new is None and "no crontab" in r.stderr):    # (never written over unread)
+        raise Stop(f"crontab: {r.stderr.strip() or r.returncode} – nothing changed")
+    return r.stdout if new is None and not r.returncode else ""
+
+
+def nightly(at: str, movies: str) -> None:
+    """*at* "HH:MM": on; "off"; "": only say."""
+    old = _crontab()
+    mine = [x for x in old.splitlines() if x.endswith(MARK)]
+    if at:
+        rest = [x for x in old.splitlines() if not x.endswith(MARK)]
+        if at != "off":
+            if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
+                raise Stop("a time as 04:00, or off")
+            if not (cb._read_json(CONF) or {}).get("host"):
+                raise Stop("not set up yet: bash get_updates.sh")
+            h, m = map(int, at.split(":"))
+            cmd = " ".join(map(shlex.quote, [os.path.join(ROOT, ".venv", "bin", "python"), os.path.join(ROOT, "utilities", "get_updates.py"),
+                                             "--movies", os.path.abspath(movies)]))
+            cmd += f" > {shlex.quote(os.path.join(ROOT, 'pytv-update.log'))} 2>&1"
+            rest.append(f"{m} {h} * * * {cmd.replace('%', chr(92) + '%')} {MARK}")
+        if at != "off" or mine:
+            _crontab("".join(x + "\n" for x in rest))
+        mine = [x for x in rest if x.endswith(MARK)]
+    print("every night: on, at {1:0>2}:{0:0>2}".format(*mine[0].split()[:2]) if mine else "every night: off")
+
+
+def key() -> str:
+    """This machine's public key; made the first time."""
+    if not os.path.isfile(KEY):
+        os.makedirs(os.path.dirname(KEY), mode=0o700, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "pytv", "-f", KEY], check=True, stdin=subprocess.DEVNULL)
+    return " ".join(subprocess.run(["ssh-keygen", "-y", "-f", KEY], check=True, capture_output=True, text=True).stdout.split()[:2])
+
+
+def setup(a) -> None:
+    if not (a.host and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", a.host) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,30}", a.name or "")):
+        raise Stop("--setup needs --host (the main server) and --name (this machine's)")
+    q = a.quality or str(getattr(config, "LOCAL_QUALITY", "")).rstrip("p")
+    c = {"host": a.host, "port": a.port, "name": a.name, "quality": q if q in QUALITIES else "all"}
+    key()
+    ask(c, batch=not sys.stdin.isatty())              # does it work?
+    fd = os.open(CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(c, f, indent=1)
+    os.replace(CONF + ".tmp", CONF)
+    print(f"{a.host} lets this machine fetch the channels")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--setup", action="store_true", help="where from (its key has to be let in there first)")
+    ap.add_argument("--host", help="with --setup: the main server's address for SSH")
+    ap.add_argument("--port", type=int, default=22, help="with --setup: its SSH port (22)")
+    ap.add_argument("--name", help="with --setup: this machine's name")
+    ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY); web: for another web server")
+    ap.add_argument("--key", action="store_true", help="print this machine's public key (made the first time)")
+    ap.add_argument("--check", action="store_true", help="only say whether there is something new")
+    ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|off", help="every night at that time by itself; "
+                    "off: not any more; nothing: say how it is (default: off)")
+    ap.add_argument("--movies", default=config.MOVIES_PATH)
+    a = ap.parse_args()
+    try:
+        if a.key:
+            print(key())
+            return 0
+        if a.setup:
+            setup(a)
+            return 0
+        if a.nightly is not None:
+            nightly(a.nightly, a.movies)
+            return 0
+        c = cb._read_json(CONF)
+        if not (c and c.get("host")):           # (none, or one of the web download before)
+            raise Stop("not set up yet: bash get_updates.sh")
+        os.makedirs(a.movies, exist_ok=True)
+        with open(os.path.join(a.movies, ".pytv-update.lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Stop("another update is running") from None
+            for _ in range(3):                       # (changed there while fetching: the new list)
+                rc = update(c, a.movies, a.check)
+                if rc != 3:
+                    return rc
+            raise Stop("the channels keep changing there (or a video can't be read) – run it again later")
+    except (Stop, ValueError, OSError, subprocess.CalledProcessError) as e:
+        print(f"⚠ {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

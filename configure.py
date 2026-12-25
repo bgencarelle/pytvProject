@@ -104,7 +104,6 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
                              normalize_meta, meta_table, video_key)
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
-import kiosks  # noqa: E402
 import cards                                        # noqa: E402
 import notice                                       # noqa: E402
 import people                                       # noqa: E402
@@ -1566,8 +1565,6 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                         q.get("path", [""])[0]))
                 if u.path == "/api/notice":          # the message on all screens, or the last one
                     return self._send(200, {"notice": notice.load(lib.movies), "look": notice.LOOK})
-                if u.path == "/api/kiosks":          # who may fetch the channels (kiosks.py)
-                    return self._send(200, {"kiosks": kiosks.public()})
                 if u.path == "/api/person":          # a folder of a new person's files: a look
                     q = urllib.parse.parse_qs(u.query)
                     return self._send(200, look_person(
@@ -1645,16 +1642,6 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     return self._send(200, res)
                 except (ValueError, KeyError, TypeError, OSError) as e:
                     self.close_connection = True
-                    return self._send(400, {"error": str(e)})
-            if path == "/api/kiosks":                # {"add": name} → its password, this once; {"remove": name}
-                try:
-                    n = int(self.headers.get("Content-Length", "0"))
-                    d = json.loads(self.rfile.read(min(n, 1 << 12)) or b"{}")
-                    password = kiosks.add(d["add"]) if d.get("add") else None
-                    if d.get("remove"):
-                        kiosks.remove(str(d["remove"]))
-                    return self._send(200, {"kiosks": kiosks.public(), "password": password})
-                except (ValueError, OSError, AttributeError) as e:
                     return self._send(400, {"error": str(e)})
             if path == "/api/notice":                # put a message on all screens, or take it down
                 try:

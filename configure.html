@@ -132,11 +132,6 @@
       <table><thead><tr><th>Channel</th><th>Name</th><th>Watching</th></tr></thead><tbody id="wchs"></tbody></table>
       <h2>Players</h2>
       <table><thead><tr><th>Channel</th><th>Name</th><th>On it for</th><th>Open for</th><th>Address</th><th>Screen</th></tr></thead><tbody id="wpls"></tbody></table>
-      <h2>Kiosks and other web servers</h2>
-      <p class="hint" style="margin:0">Machines that may fetch the channels from this site – a kiosk (the local player), or another PyTV web server – each with its own password. No Save needed.</p>
-      <table><thead><tr><th>Name</th><th>Password made</th><th>Last asked</th><th></th></tr></thead><tbody id="kiosks"></tbody></table>
-      <div class="crow"><input id="kname" maxlength="31" placeholder="e.g. foyer" style="width:10em"> <button id="kadd">Add a machine</button></div>
-      <div id="kpass" style="display:none"></div>
     </div>
     <div id="wmsg">
       <h2>Message on all screens</h2>
@@ -2463,37 +2458,11 @@ function perChannel(players) {
   for (const p of players) by.set(p.ch, { ch: p.ch, name: p.name, n: (by.get(p.ch)?.n || 0) + 1 });
   return [...by.values()];
 }
-// the kiosks: names and passwords (kiosks.py); a password is shown this once
-let KIOSKS = null;
-function drawKiosks(seen) {
-  const day = s => s ? new Date(s * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
-  $('kiosks').replaceChildren(...(KIOSKS && KIOSKS.length ? KIOSKS.map(k => el('tr', {},
-    el('td', { textContent: k.name }), el('td', { textContent: day(k.made) }),
-    el('td', { textContent: (seen && day(seen[k.name])) || '–', title: 'Since the website last started' }),
-    el('td', {}, el('button', { textContent: 'New password', onclick: () => { if (confirm(`A new password for ${k.name}? The old one stops working at once.`)) kioskCall({ add: k.name }); } }), ' ',
-      el('button', { textContent: '✕', title: 'Its password stops working at once', onclick: () => { if (confirm(`Withdraw ${k.name}'s password? It keeps playing what it has, but gets no more updates.`)) kioskCall({ remove: k.name }); } }))))
-    : [el('tr', {}, el('td', { colSpan: 4, className: 'muted', textContent: KIOSKS ? 'None yet.' : '…' }))]));
-}
-async function kioskCall(body) {
-  try {
-    const r = await api('api/kiosks', body);
-    KIOSKS = r.kiosks; drawKiosks(drawKiosks.seen);
-    $('kpass').style.display = r.password ? '' : 'none';
-    if (r.password) {
-      $('kname').value = '';
-      $('kpass').replaceChildren(el('div', {}, `Password for ${body.add}: `, el('code', { textContent: r.password, style: 'user-select:all' })),
-        el('div', { className: 'hint' }, `Shown only now. On that machine, in the PyTV folder, run this and answer its questions (this site: ${location.host}, name: ${body.add}):`),
-        el('code', { style: 'user-select:all;display:block;white-space:pre-wrap', textContent: 'git pull; bash get_updates.sh' }));
-    }
-  } catch (e) { status('⚠ ' + e.message); }
-}
 let watchT = 0;
 async function drawWatch() {
   clearTimeout(watchT);
   if (!drawWatch.ready) {
     drawWatch.ready = true; initNotice();
-    $('kadd').onclick = () => { const n = $('kname').value.trim(); if (n) kioskCall({ add: n }); };
-    api('api/kiosks').then(r => { KIOSKS = r.kiosks; drawKiosks(drawKiosks.seen); }).catch(() => {});
   }
   const s = document.hidden ? undefined : await watchers();
   if (S.tab !== 'watch') return;
@@ -2504,7 +2473,6 @@ async function drawWatch() {
     $('wc').textContent = s.connections === null ? '' : `${s.connections} of ${s.most} connections in use`;
     fill($('wchs'), ...perChannel(s.players).map(c => row([c.ch, c.name, c.n])));
     fill($('wpls'), ...s.players.map(p => row([p.ch, p.name, ago(p.on_s), ago(p.open_s), p.ip, p.screen])));
-    drawKiosks.seen = s.kiosks || {}; drawKiosks(drawKiosks.seen);
   }
   clearTimeout(watchT);
   watchT = setTimeout(drawWatch, 3000);

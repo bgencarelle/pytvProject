@@ -2,7 +2,7 @@
 """
 test_page_new_parts.py – the setup page in a browser: only the two fonts to
 pick (and the TV's for the channel number), an empty channel turned into a
-hold channel and saved, a kiosk's password made, shown once and withdrawn;
+hold channel and saved, the Watching tab;
 every tab opens without an error.
 
     .venv/bin/python utilities/test_page_new_parts.py      Exit code 0 = all pass.
@@ -18,7 +18,6 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import configure  # noqa: E402
-import kiosks  # noqa: E402
 
 fails = 0
 
@@ -41,7 +40,6 @@ def main() -> int:
         f.write(b"RIFF")
     with open(os.path.join(mov, "chan_02", "channel.json"), "w") as f:
         json.dump({"hold": True, "name": "Attic"}, f)
-    kiosks.FILE = os.path.join(top, ".kiosks.json")
     configure.RUN_FILE = os.path.join(top, ".run")            # not this folder's own
     configure.stored_token = lambda new=False: "t" * 24
     import socket
@@ -106,22 +104,9 @@ def browser(port: int) -> None:
         page.evaluate("tplOf('Hold').sound = 'song.wav'; renderCards()")
         check("its song repeats, unless unticked", page.evaluate("[...document.querySelectorAll('#cardsTab label')].filter(l => l.textContent.trim() === 'repeat').map(l => l.querySelector('input').checked)") == [True])
 
-        print("kiosks")
         page.click("#tabwatch")
-        page.wait_for_function("document.querySelector('#kiosks').innerText.includes('None yet')")
-        page.fill("#kname", "foyer")
-        page.click("#kadd")
-        page.wait_for_selector("#kpass code")
-        pw = page.inner_text("#kpass code >> nth=0")
-        check("a password, and what to run there", kiosks.who("Basic " + __import__("base64").b64encode(f"foyer:{pw}".encode()).decode()) == "foyer"
-              and "bash get_updates.sh" in page.inner_text("#kpass") and pw not in page.inner_text("#kpass code >> nth=1"), page.inner_text("#kpass"))
-        if shots:
-            page.screenshot(path=os.path.join(shots, "kiosks.png"), full_page=True)
-        got = page.evaluate("api('api/kiosks')")
-        check("asked again, the page gets no password", pw not in json.dumps(got) and [k["name"] for k in got["kiosks"]] == ["foyer"], got)
-        page.click("#kiosks button[title^='Its password']")
-        page.wait_for_function("document.querySelector('#kiosks').innerText.includes('None yet')")
-        check("withdrawn", kiosks.load() == [])
+        page.wait_for_timeout(300)
+        check("the Watching tab opens", page.is_visible("#wpls") or page.is_visible("#wmsg"))
         check("no error in the page", not errors, errors)
         b.close()
 

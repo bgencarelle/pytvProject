@@ -486,17 +486,9 @@ A new machine that plays the main website's channels on its own screen, e.g.
 a Raspberry Pi running Raspberry Pi OS with the desktop, connected to the
 internet, with about 7 GB free for the videos at 480p.
 
-**1. On the main server: a password for the kiosk.**  It asks for a name
-(`kiosk1`) and shows the password once.  A name that is already in use gets a
-new password, and its old one stops working.
+All of it is done on the kiosk.  You need your SSH login for the main server.
 
-```bash
-cd ~/pytvProject && .venv/bin/python -c 'import kiosks; print(kiosks.add(input("Name of the machine: ")))'
-```
-
-(Or on the setup page: *Watching* → **Kiosks and other web servers**.)
-
-**2. On the kiosk: get PyTV.**
+**1. Get PyTV.**
 
 ```bash
 sudo apt install -y git
@@ -504,7 +496,7 @@ git clone https://github.com/bgencarelle/pytvProject.git ~/pytvProject
 cd ~/pytvProject
 ```
 
-**3. On the kiosk: install it and fetch the channels.**
+**2. Install it and fetch the channels.**
 
 ```bash
 bash get_updates.sh
@@ -515,20 +507,23 @@ It asks:
 - *Install PyTV now?*  Yes; it takes a few minutes.
 - *What is this machine?*  **A kiosk** (the default is a web server).
 - *Picture size:* 480p suits a Pi.
-- *The main site's address, the name, the password:* those from step 1.
+- *The main server's address, its SSH port:* as you log in there.
+- *A name for this machine:* one of its own, e.g. `kiosk1`.
 - *Every night?*  Off unless you say yes; then new channels arrive by themselves.
+- *Log in there now?*  Yes: your login and your sudo password on the main
+  server, this once.  From then on the kiosk has a key of its own.
 
 The schedule comes first, then the videos.  If it breaks off, run it again:
 it goes on where it was.
 
-**4. On the kiosk: start by itself at boot.**
+**3. Start by itself at boot.**
 
 ```bash
 bash setup_autostart.sh --quality 480 --login
 sudo reboot
 ```
 
-The number must be the picture size chosen in step 3, or it looks for videos
+The number must be the picture size chosen in step 2, or it looks for videos
 that aren't there.  `--login` logs a Raspberry Pi in to its desktop without a
 password; on another Linux, turn automatic login on in the desktop's settings.
 
@@ -551,7 +546,7 @@ desktop can't be measured, so it asks how the test picture looked.
 After the reboot the TV comes up by itself.  `i` shows what is playing:
 `(480p copy)`.  To get new channels later: `bash get_updates.sh`, and Enter.
 More: [autostart](#5-start-by-itself-an-installation-a-kiosk-a-pi),
-[updates](#kiosks-and-other-web-servers-the-latest-channels-from-the-main-website).
+[updates](#kiosks-and-other-web-servers-the-latest-channels-from-the-main-server).
 
 ---
 
@@ -1141,48 +1136,47 @@ comes from the schedule, so every screen, local or web, plays the same moment
 of it.  The card “Missing video” can have one too.  In `channel.json`:
 `"hold": true`, or a template's name; in a template: `"loop": true`.
 
-#### Kiosks and other web servers: the latest channels from the main website
+#### Kiosks and other web servers: the latest channels from the main server
 
 A kiosk runs the local player.  It needs the internet for its clock (chrony)
-and to fetch changed channels, which takes a password.  Another PyTV web
-server can fetch them the same way.
+and to fetch changed channels.  Another PyTV web server can fetch them the
+same way: rsync over SSH, nothing on the website.
 Setting a kiosk up from nothing: [step by step](#6-a-kiosk-start-to-finish).
 
-1. On the main website's setup page, *Watching* tab, **Kiosks and other web
-   servers**: type a name, **Add a machine**.  The password is shown once.
-   Each machine has its own; ✕ withdraws it at once.
-2. On that machine: `bash get_updates.sh`.  It asks everything it needs: a
-   web server or a kiosk (and its picture size), the main site's address, the
-   name and password, and whether to get the latest every night at 04:00
-   (**off** unless you say yes).  It installs what is missing (PyTV itself,
-   the web server, the setup page) if you say so, then fetches the channels.
-3. Whenever something changed: `bash get_updates.sh` again, and Enter
-   (`--now`: no question).
+On the kiosk or backup server: `bash get_updates.sh`.  It asks everything it
+needs: a web server or a kiosk (and its picture size), the main server's
+address and SSH port, a name for this machine, and whether to get the latest
+every night at 04:00 (**off** unless you say yes).  Then it logs in to the main
+server once, as you do with `ssh` (or shows a line to run there), so this
+machine is let in.  It installs what is missing (PyTV itself, programs, the web
+server, the setup page) if you say so, and fetches the channels.
 
-Without questions, for scripts: `.venv/bin/python utilities/kiosk_update.py`
-(`--setup --site … --name … --quality 480|…|web|all`, `--check`,
-`--nightly 04:00|off`).  Several `--site`: each run takes the address with the
-newest channels, the quickest if they are the same.  The last nightly run:
-`pytv-update.log`.
+Whenever something changed: `bash get_updates.sh` again, and Enter (`--now`: no
+question).  For scripts: `utilities/get_updates.py --help`.  The last nightly
+run: `pytv-update.log`.
+
+On the main server, `sudo bash machines.sh` shows which machines may fetch and
+when each last asked, and takes one off.
+
+**What a machine can do there.**  Each has a key of its own, made on it, for
+one shared account, `pytv-sync`.  That account has no password and no files;
+each key is tied to one program (`sync_server.py`), which sends the list of
+channel files and files of that list, and refuses everything else: no login, no
+other file, nothing changed.  So whoever takes a kiosk could fetch the channels
+until you take it off, and nothing more.
 
 **The schedule comes first**: a small file, so the machine is in step again
-within seconds.  Then the videos it lacks, the smallest first, three at a
-time; each plays as soon as it is here, and the card “Missing video” holds the
-time of the others.  A run that broke off goes on where it was.  Players pick
-everything up by themselves.
+within seconds.  Then the videos it lacks, the smallest first; each plays as
+soon as it is here, and the card “Missing video” holds the time of the others.
+A run that broke off goes on where it was.  Players pick everything up by
+themselves.
 
-A kiosk gets the size it plays (`LOCAL_QUALITY`, or `--quality`), without
-hidden channels.  A web server (`--quality web`) gets what its viewers may be
-sent, up to the best picture set on the main site, hidden channels too; its
-channels and site settings become the main site's at each update that brings
-something new – changes made there are lost (its remote key and passwords
-stay its own).  A channel taken off the main website stays on the other
-machines until you remove it there.
-
-Passwords are kept as SHA-256 in `.kiosks.json` (never in a clone); without one
-the server answers 401.  This guards the channel lists, originals and whole
-sets of copies – the videos the public player shows can be fetched by anyone
-who can watch them, as on any website.
+A kiosk gets the size it plays, without hidden channels.  A web server gets
+what its viewers may be sent, up to the best picture set on the main site,
+hidden channels too; its channels and site settings become the main site's at
+each update that brings something new – changes made there are lost (its remote
+key and passwords stay its own).  A channel taken off the main site stays on
+the other machines until you remove it there.
 
 #### The same channels on both (copy channels)
 
@@ -1741,7 +1735,7 @@ like a zip that keeps links as links and very large files whole; every
 Linux and Mac opens it, and Windows 10 and later or 7-Zip.  Run it as the
 user the library belongs to, or with `sudo` to put files back outside the
 library (they then belong to the library's owner).  The backups stay on
-this computer: copy them off it yourself, e.g. `scp` from your own.  Close
+this computer: copy them off it yourself, e.g. with `rsync` from your own.  Close
 the setup page before an import, or reload it afterwards.
 
 To move to a new server: back up with 2, copy both files over, install

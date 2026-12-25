@@ -1,36 +1,33 @@
 #!/usr/bin/env python3
 """
-test_kiosk_update.py – a kiosk fetches its channels from the website with its
-own password (kiosks.py, kiosk_update.py): nothing without one; the schedule
-first, then only the videos it lacks, the smallest first, each playing once it
-is here; on from where it was cut off.  Another web server likewise.
+test_sync.py – a kiosk fetches its channels from the main server over SSH with
+a key of its own (machines.sh, sync_server.py, get_updates.py): the key does
+nothing else; the schedule first, then only the videos it lacks, the smallest
+first, each playing once it is here; on from where it was cut off.  Another
+web server likewise.  A real sshd, on a port of its own.
 
-    .venv/bin/python utilities/test_kiosk_update.py      Exit code 0 = all pass.
+    .venv/bin/python utilities/test_sync.py      Exit code 0 = all pass.
 """
-import base64
 import contextlib
 import io
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import types
-import urllib.error
-import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "utilities"))
-import kiosk_update as ku  # noqa: E402
-import kiosks  # noqa: E402
+import get_updates as ku  # noqa: E402
+import sync_server  # noqa: E402
 import web_player  # noqa: E402
 from channel_manager import ChannelManager, timeline_id  # noqa: E402
 from playlist_builder import build_all_playlists  # noqa: E402
+from sync_bed import Bed  # noqa: E402
 
 fails = 0
 
@@ -53,7 +50,6 @@ def quiet(f, *a, **k):
 
 def main() -> int:
     top = tempfile.mkdtemp(prefix="pytv-kiosk-")
-    kiosks.FILE = os.path.join(top, ".kiosks.json")
     lib, mov, there = (os.path.join(top, x) for x in ("lib", "movies", "kiosk"))
     for d in (lib, os.path.join(mov, "chan_01"), os.path.join(mov, "hidden", "secret")):
         os.makedirs(d)
@@ -80,75 +76,95 @@ def main() -> int:
         json.dump(index, f)
     quiet(build_all_playlists, mov)
 
-    print("passwords")
-    pw = kiosks.add("foyer")
-    raw = open(kiosks.FILE).read()
-    check("kept as a hash, readable by its owner alone", pw not in raw and os.stat(kiosks.FILE).st_mode & 0o77 == 0)
-    head = lambda n, p: "Basic " + base64.b64encode(f"{n}:{p}".encode()).decode()     # noqa: E731
-    check("the right one opens, nothing else does", kiosks.who(head("foyer", pw)) == "foyer" and not any(
-        kiosks.who(h) for h in (None, "", "Basic", "Basic %%%", "Bearer " + pw, head("foyer", ""), head("foyer", pw[:-1]), head("bar", pw), head("", pw))))
-    for bad in ("", "../x", "a b", "x" * 40):
-        check(f"no such name: {bad[:8]!r}", isinstance(quiet(kiosks.add, bad)[0], ValueError))
+    print("the main server lets a machine in")
+    bed = Bed(top, mov)
+    os.environ["PATH"] = bed.bin + os.pathsep + os.environ["PATH"]
+    ku.ACCOUNT = bed.user
+    ku.CONF, ku.KEY = os.path.join(top, "conf", "update.json"), os.path.join(top, "conf", "sync_key")
+    pub = ku.key()
+    check("a key of its own, for itself alone, the same when asked again", pub.startswith("ssh-ed25519 ") and ku.key() == pub
+          and os.stat(ku.KEY).st_mode & 0o77 == 0)
+    want = types.SimpleNamespace(host="127.0.0.1", port=bed.port, name="foyer", quality="all")
+    got, out = quiet(ku.setup, want)
+    check("not let in yet: said, nothing kept", isinstance(got, ku.Stop) and "denied" in str(got) and not os.path.exists(ku.CONF), got)
+    for name, key in (("a b", pub), ("../x", pub), ("", pub), ("-x", pub), ("x" * 40, pub), ("ok", "ssh-rsa AAAA"), ("ok", "ssh-ed25519 AA\"A"),
+                      ("ok", 'command="sh" ' + pub)):
+        rc, out = bed.machines("--add", name, key)
+        check(f"refused: {name[:6]!r} {key[:14]}", rc == 1 and "⚠" in out and pub.split()[1] not in bed.keys(), out)
+    rc, out = bed.machines("--add", "foyer", pub)
+    check("let in: tied to the one program, no terminal, no forwarding", rc == 0 and bed.keys().startswith('restrict,command="') and bed.keys().count("\n") == 1, (out, bed.keys()))
+    rc, out = bed.machines("--add", "foyer", pub)
+    check("again: still one key", rc == 0 and "already" in out and bed.keys().count("\n") == 1, out)
+    rule = open(os.path.join(bed.top, "sudoers")).read()
+    check("sudo: that program alone, as PyTV's user, never root", "NOPASSWD: " in rule and "sync_server.py" in rule and f"ALL=({bed.user})" in rule
+          and rule.count("NOPASSWD") == 1, rule)
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    threading.Thread(target=lambda: web_player.serve(port, ChannelManager(mov), False, "127.0.0.1"), daemon=True).start()
-    time.sleep(1)
-    site = f"http://127.0.0.1:{port}"
-
-    def ask(path, auth=None):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(site + path, headers={"Authorization": auth} if auth else {}), timeout=10) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            return e.code, e.read()
-
-    print("the website")
-    check("no or a wrong password: 401, nothing said", [ask("/media/kiosk/" + p, a) for p, a in
-          (("list?q=all", None), ("list?q=all", head("foyer", "x")), ("all/pytv-channels.zip", None))] == [(401, b"")] * 3)
-    st, raw = ask("/media/kiosk/list?q=all", head("foyer", pw))
+    def ssh(*cmd, opts=()):
+        r = subprocess.run([*ku.ssh({"port": bed.port}), *opts, f"{bed.user}@127.0.0.1", *cmd], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        return r.returncode, r.stdout, r.stderr.decode()
+    rc, raw, err = ssh("pytv-list all")
     ls = json.loads(raw)
-    names = [f[0] for f in ls["files"]]
-    check("with it: the list, without the hidden channel's video", st == 200 and sum(n.endswith(("a.mp4", "b.mp4")) for n in names) == 2
+    names = [f[1] for f in ls["files"]]
+    check("with it: the list, without the hidden channel's video", rc == 0 and sum(n.endswith(("a.mp4", "b.mp4")) for n in names) == 2
           and not any(n.endswith("x.mp4") for n in names), names)
-    ok = head("foyer", pw)
-    check("only what is on the list", [ask("/media/kiosk/" + p, ok)[0] for p in
-          ("all/../../../.kiosks.json", "all/%2e%2e/%2e%2e/pytv.json", "all/etc/passwd", "999/x", "nonsense")] == [404] * 5)
+
+    print("the key does nothing else")
+    some = ls["files"][0][0]
+    base = "rsync --server --sender -tLe.LsfxCIvu . "
+    secret = os.path.join(top, "secret.txt")
+    with open(secret, "w") as f:
+        f.write("private")
+    for bad in ("", "sh", "id", "cat " + secret, "pytv-list all; id", "pytv-list all\nid", "pytv-list $(id)", "pytv-list 999", "scp -f " + secret, "/usr/lib/openssh/sftp-server",
+                base + secret, base + "../../pytv.json", base + f"all/f/{some}/../../../../pytv.json", base + "all/f/", base + f"all/f/{some} /etc/passwd",
+                f"rsync --server -tLe.LsfxCIvu . all/f/{some}", f"rsync --server --sender --daemon . all/f/{some}", f"rsync --server --sender -tL --rsh=id . all/f/{some}",
+                f"rsync --server --sender -rtL . all/f/{some}", f"rsync --server --sender -tL --log-file=/tmp/x . all/f/{some}", f"rsync --server --sender -tL --files-from=/etc/passwd . all/f/{some}",
+                f"rsync --server --sender -stL . all/f/{some}", f"rsync --server --sender -tL --remove-source-files . all/f/{some}"):
+        rc, o, e = ssh(*([bad] if bad else []))
+        check(f"refused: {bad[:70]!r}", rc != 0 and not o and "only fetches" in e, (rc, o[:80], e))
+    rc, o, e = ssh("sftp", opts=("-s",))
+    check("refused: sftp", rc != 0 and not o, (rc, o, e))
+    r_ = subprocess.run(["rsync", "-t", "-e", ku.shlex.join(ku.ssh({"port": bed.port})), secret, f"{bed.user}@127.0.0.1:{mov}/put"], capture_output=True, stdin=subprocess.DEVNULL)
+    check("nothing can be put there", r_.returncode != 0 and not os.path.exists(os.path.join(mov, "put")))
+    p = subprocess.run([*ku.ssh({"port": bed.port}), "-o", "ClearAllForwardings=no", "-W", f"127.0.0.1:{bed.port}", f"{bed.user}@127.0.0.1"], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+    check("no way through to other ports", b"SSH-2.0" not in p.stdout, p)
 
     print("the kiosk")
     # (it is on this machine too, but mustn't find the website's own files here)
     same, away = ku.cb._Finder._same, os.path.realpath(lib) + os.sep
     ku.cb._Finder._same = staticmethod(lambda e, p: not os.path.realpath(p).startswith(away) and same(e, p))
-    check("a password never goes over the open internet", isinstance(quiet(ku.site_url, "http://example.org")[0], ku.Stop)
-          and ku.site_url("example.org/") == "https://example.org" and ku.site_url("http://192.168.1.5:8080") == "http://192.168.1.5:8080")
-    ku.CONF = os.path.join(top, "conf", "update.json")
-    os.environ["PYTV_UPDATE_PASSWORD"] = pw
-
-    c, out = quiet(ku.setup, types.SimpleNamespace(kept=False, site=[site], name="foyer", quality="all"))
-    check("set up, its password for itself alone", isinstance(c, dict) and os.stat(ku.CONF).st_mode & 0o77 == 0, (c, out))
+    c, out = quiet(ku.setup, want)
+    check("set up", c is None and "lets this machine" in out, (c, out))
+    c = json.load(open(ku.CONF))
     check("a look: something new, nothing fetched", quiet(ku.update, c, there, True)[0] == 10 and not os.path.exists(os.path.join(there, "chan_01")))
     # cut off in the middle of a video
-    rel = next(f for f in ls["files"] if f[0].endswith("a.mp4"))
-    part = ku.here(os.path.realpath(there), rel[0]) + ku.PART
-    os.makedirs(os.path.dirname(part))
-    with open(os.path.join(lib, "a.mp4"), "rb") as f, open(part, "wb") as g:
-        g.write(f.read(1000))
+    cut = next(f for f in ls["files"] if f[1].endswith("a.mp4"))
+    coming = os.path.join(os.path.realpath(there), ku.COMING)
+    os.makedirs(coming)
+    with open(os.path.join(lib, "a.mp4"), "rb") as f, open(os.path.join(coming, cut[0]), "wb") as g:
+        g.write(f.read(cut[2] * 9 // 10))
+    open(os.path.join(coming, "0" * 28), "w").close()       # … and one nobody wants any more
     stage = os.path.join(os.path.realpath(there), ku.STAGE)
     site_ch = ChannelManager(mov).channels[1]
-    asked, seen, came = [], [], []
-    get, fetch = ku.get, ku.fetch
-    ku.get = lambda c, url, h=None, timeout=30: (asked.append((url, h or {})), get(c, url, h, timeout))[1]
-    ku.AT_ONCE, ku.TELL = 1, 0
+    seen, came, kept = [], [], []
+    fetch, ku.TELL = ku.fetch, 0
 
-    def look(c, site, rel, size, mtime_ns, dst):
-        """Before each video: what the kiosk plays by then."""
-        if "/" in rel:
-            m = ChannelManager(there)
-            ch = m.channels.get(1)
-            seen.append((ch and timeline_id(ch), [os.path.basename(f) for f in ch.files if m.missing(f)] if ch else None))
-            came.append((rel, size))
-        fetch(c, site, rel, size, mtime_ns, dst)
+    def plays():
+        m = ChannelManager(there)
+        ch = m.channels.get(1)
+        return ch and timeline_id(ch), [os.path.basename(f) for f in ch.files if m.missing(f)] if ch else None
+
+    def look(c, files, movies, arrived):
+        """What the kiosk plays before the first video and after each."""
+        if any("/" in f[1] for f in files):
+            seen.append(plays())
+            kept.extend(os.listdir(os.path.join(movies, ku.COMING)))
+
+        def one(f):
+            arrived(f)
+            if "/" in f[1]:
+                came.append((f[1], f[2]))
+                seen.append(plays())
+        return fetch(c, files, movies, one)
     ku.fetch = look
     rc, out = quiet(ku.update, c, there, False)
     kiosk_ch = ChannelManager(there).channels.get(1)
@@ -158,24 +174,21 @@ def main() -> int:
     check("each plays once it is here, not only at the end", [len(g) for _, g in seen] == sorted((len(g) for _, g in seen), reverse=True) and len(seen[2][1]) < 2, seen)
     check("done: the same timeline as the website, every video here", rc == 0 and timeline_id(kiosk_ch) == timeline_id(site_ch)
           and not any(ChannelManager(there).missing(f) for f in kiosk_ch.files), (rc, out))
-    check("the cut-off video went on where it was", any(u.endswith("a.mp4") and h.get("Range") == "bytes=1000-" for u, h in asked), asked)
+    check("the cut-off video was kept to go on with, the other begun one not", kept == [cut[0]], kept)
     check("… and is whole", open(os.path.realpath(kiosk_ch.files[0]), "rb").read() == open(os.path.join(lib, "a.mp4"), "rb").read())
     site_json = open(os.path.join(there, "pytv.json")).read() if os.path.exists(os.path.join(there, "pytv.json")) else ""
-    check("the site's remote key stays there; no staging left", "do-not-give-away" not in site_json and not os.path.exists(stage))
-    asked.clear()
+    check("the site's remote key stays there; no staging left", "do-not-give-away" not in site_json and not os.path.exists(stage) and not os.path.exists(coming))
+    open(bed.calls, "w").close()
     rc, out = quiet(ku.update, c, there, False)
-    check("again: up to date, one question", rc == 0 and "up to date" in out and len(asked) == 1, (out, asked))
+    check("again: up to date, one question", rc == 0 and "up to date" in out and open(bed.calls).read().count("\n") == 1, out)
 
     print("every night by itself")
     # (a crontab of the test's own: this machine's is never touched)
-    bin_, tab = os.path.join(top, "bin"), os.path.join(top, "tab")
-    os.makedirs(bin_)
+    bin_, tab = bed.bin, os.path.join(top, "tab")
     with open(os.path.join(bin_, "crontab"), "w") as f:
         f.write(f'#!/bin/sh\n[ -e {top}/broken ] && {{ echo "cannot read" >&2; exit 1; }}\n'
                 f'if [ "$1" = -l ]; then [ -e {tab} ] && cat {tab} || {{ echo "no crontab for you" >&2; exit 1; }}; else cat > {tab}; fi\n')
     os.chmod(os.path.join(bin_, "crontab"), 0o755)
-    path = os.environ["PATH"]
-    os.environ["PATH"] = bin_ + os.pathsep + path
     read = lambda: open(tab).read() if os.path.exists(tab) else ""      # noqa: E731
     check("off to begin with, and setting up didn't turn it on", "off" in quiet(ku.nightly, "", there)[1] and not read())
     with open(tab, "w") as f:
@@ -191,17 +204,13 @@ def main() -> int:
     check("a crontab that can't be read is not written over", isinstance(quiet(ku.nightly, "off", there)[0], ku.Stop) and read() == was)
     os.remove(os.path.join(top, "broken"))
     check("off: only ours goes", "off" in quiet(ku.nightly, "off", there)[1] and read() == "5 5 * * * backup\n", read())
-    os.environ["PATH"] = path
 
     link("c.mp4")
     quiet(build_all_playlists, mov)
-    asked.clear()
-    c2 = {**c, "sites": ["http://127.0.0.1:9", site]}        # the first address is dead
-    rc, out = quiet(ku.update, c2, there, False)
-    got = [u for u, _ in asked if u.endswith(".mp4")]
-    check("a video more: only that one comes, from the address that answers", rc == 0 and len(got) == 1 and got[0].endswith("c.mp4"), (rc, out, got))
+    came.clear()
+    rc, out = quiet(ku.update, c, there, False)
+    check("a video more: only that one comes", rc == 0 and len(came) == 1 and came[0][0].endswith("c.mp4"), (rc, out, came))
     check("in step again", timeline_id(ChannelManager(there).channels[1]) == timeline_id(ChannelManager(mov).channels[1]))
-    check("the setup page sees when it asked", "foyer" in kiosks.SEEN)
 
     print("broken off, and changed meanwhile")
     os.remove(os.path.join(mov, "chan_01", "a.mp4"))
@@ -211,15 +220,21 @@ def main() -> int:
                     "-pix_fmt", "yuv420p", os.path.join(lib, "c.mp4")], check=True)        # c: another video by the same name
     quiet(build_all_playlists, mov)
 
-    def broken(c, site, rel, size, mtime_ns, dst):
-        if "/" in rel:
-            raise ku.Stop("the line is down")
-        fetch(c, site, rel, size, mtime_ns, dst)
-    ku.fetch = broken
+    def broken(c, files, movies, arrived):
+        """The line goes down once the schedule is here."""
+        if any("/" in f[1] for f in files):
+            open(os.path.join(top, "down"), "w").close()
+        return fetch(c, files, movies, arrived)
+    ku.fetch, ku.TRIES = broken, 1
+    ku.time = types.SimpleNamespace(**{**vars(time), "sleep": lambda s: time.sleep(min(s, .3))})
     rc, out = quiet(ku.update, c, there, False)
     m = ChannelManager(there)
     check("no video comes: in step all the same, a card in its place", rc == 1 and timeline_id(m.channels[1]) == timeline_id(ChannelManager(mov).channels[1])
           and [os.path.basename(f) for f in m.channels[1].files if m.missing(f)] == ["c.mp4"], (rc, out))
+    check("… and what was wrong", "no line" in out, out)
+    got = quiet(ku.update, c, there, False)[0]
+    check("no line at all: said, it plays on", isinstance(got, ku.Stop) and "no line" in str(got) and 1 in ChannelManager(there).channels, got)
+    os.remove(os.path.join(top, "down"))
     ku.fetch = fetch
     rc, out = quiet(ku.update, c, there, False)
     m = ChannelManager(there)
@@ -241,7 +256,8 @@ def main() -> int:
         json.dump(index, f)
     with open(os.path.join(mov, "pytv.json"), "w") as f:
         json.dump({"remote_key": "do-not-give-away", "max_quality": "480"}, f)
-    w, out = quiet(ku.setup, types.SimpleNamespace(kept=False, site=[site], name="foyer", quality="web"))
+    _, out = quiet(ku.setup, types.SimpleNamespace(host="127.0.0.1", port=bed.port, name="foyer", quality="web"))
+    w = json.load(open(ku.CONF))
     os.rename(lib, lib + ".away")               # the originals are nowhere for it
     seen.clear()
     ku.fetch = look
@@ -261,10 +277,36 @@ def main() -> int:
 
     os.rename(lib + ".away", lib)
     there = os.path.join(top, "kiosk")
-    kiosks.remove("foyer")
+    # changed there between the list and the videos
+    os.remove(os.path.join(there, ".web", "b-480.mp4"))
+    n = []
+
+    def late(c, files, movies, arrived):
+        if any("/" in f[1] for f in files):
+            n.append(1)
+            if len(n) == 1:
+                for d in os.listdir(os.path.join(mov, sync_server.STAGE, "all", "f")):
+                    os.remove(os.path.join(mov, sync_server.STAGE, "all", "f", d))
+                os.remove(os.path.join(mov, sync_server.STAGE, "all.json"))
+        return fetch(c, files, movies, arrived)
+    ku.fetch = late
+    first, again = quiet(ku.update, c, there, False)[0], quiet(ku.update, c, there, False)[0]
+    ku.fetch = fetch
+    check("changed there meanwhile: noticed, the new list has it", (first, again) == (3, 0), (first, again))
+
+    print("taken off")
+    other_key = pub.replace(pub.split()[1][-6:], "AAAAAA")
+    bed.machines("--add", "attic", other_key)
+    rc, out = bed.machines("--add", "foyer", other_key[:-6] + "BBBBBB", answers="no\n")
+    check("a name in use: asked first, nothing changed", rc == 3 and pub.split()[1] in bed.keys(), out)
+    rc, out = bed.machines(answers="foyer\nyes\n@end\n")
+    check("the menu: who, and when last; one taken off, the other stays", "last asked: 20" in out and pub.split()[1] not in bed.keys() and " pytv-attic" in bed.keys(), out)
     rc, out = quiet(ku.update, c, there, False)
-    check("withdrawn: refused, and it plays on as it is", isinstance(rc, ku.Stop) and "withdrawn" in out
+    check("refused, and it plays on as it is", isinstance(rc, ku.Stop) and "denied" in str(rc)
           and len(ChannelManager(there).channels[1].files) == len(ChannelManager(mov).channels[1].files), (rc, out))
+    rc, out = bed.machines(answers="@off\nyes\n")
+    check("all off: keys, program and sudo rule gone", not bed.keys() and not os.path.exists(os.path.join(bed.top, "sudoers")) and not os.path.exists(os.path.join(bed.top, "sync-gate")), out)
+    bed.close()
     shutil.rmtree(top, ignore_errors=True)
     print("PASS" if not fails else f"{fails} FAILED")
     return 1 if fails else 0

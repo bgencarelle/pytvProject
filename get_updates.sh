@@ -6,23 +6,26 @@
 #   bash get_updates.sh          # asks everything it needs to know
 #   bash get_updates.sh --now    # no questions: get the latest (once it is set up)
 #
-# The first time: what this machine is, the main site's address, and the name
-# and password from the main site's setup page (Watching → Kiosks and other
-# web servers → Add a machine).  It also offers what is still missing here:
-# PyTV itself (bootstrap.sh), the web server and its setup page
-# (setup_server.sh).  After that: Enter gets the latest.
+# The first time: what this machine is, the main server's address, and one
+# login there (yours, with ssh) so it lets this machine's own key in – a key
+# that can fetch channel files and nothing else (machines.sh there).  It also
+# offers what is still missing here: PyTV itself (bootstrap.sh), programs, the
+# web server and its setup page (setup_server.sh).  After that: Enter gets the
+# latest.
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 stopped() { printf '\nstopped – nothing more done\n'; exit 2; }
 trap stopped INT
 . utilities/menu.sh
 [ -f utilities/packages.sh ] && . utilities/packages.sh
 
-PY=.venv/bin/python TOOL=utilities/kiosk_update.py CONF="$HOME/.config/pytv/update.json"
+PY=.venv/bin/python TOOL=utilities/get_updates.py CONF="$HOME/.config/pytv/update.json"
 UNITS="${PYTV_UNITS:-/etc/systemd/system}"        # (another folder: the tests)
-kind="" site="" name="" quality="" night="" go="" tries="" out="" movies=()
+kind="" site="" port="" name="" user="" quality="" night="" go="" out="" movies=()
 
-ok_site() { case "$1" in ""|*" "*|-*) echo "  ⚠ the address of the main site, e.g. tv.example.org"; return 1 ;; esac; }
-ok_name() { case "$1" in ""|*[!A-Za-z0-9_-]*) echo "  ⚠ the name you gave it there: letters, digits, - and _"; return 1 ;; esac; }
+ok_site() { case "$1" in ""|-*|*[!A-Za-z0-9.:-]*) echo "  ⚠ the address of the main server, e.g. tv.example.org"; return 1 ;; esac; }
+ok_port() { case "$1" in ""|*[!0-9]*|??????*) echo "  ⚠ a number, e.g. 22"; return 1 ;; esac; }
+ok_name() { case "$1" in ""|-*|*[!A-Za-z0-9_-]*) echo "  ⚠ letters, digits, - and _"; return 1 ;; esac; [ ${#1} -le 31 ] || { echo "  ⚠ up to 31 letters"; return 1; }; }
+ok_user() { case "$1" in ""|-*|*[!A-Za-z0-9._-]*) echo "  ⚠ the name you log in with there"; return 1 ;; esac; }
 
 # the movies folder the web player here plays
 find_movies() {
@@ -35,10 +38,12 @@ tool() { "$PY" "$TOOL" ${movies[@]+"${movies[@]}"} "$@"; }
 # what was answered last time: Enter keeps it
 before() {
     [ -f "$CONF" ] || return 0
-    { IFS= read -r site; IFS= read -r name; IFS= read -r quality; } < <("$PY" -c '
+    { IFS= read -r site; IFS= read -r port; IFS= read -r name; IFS= read -r quality; } < <("$PY" -c '
 import json, sys
-d = json.load(open(sys.argv[1]))
-print((d.get("sites") or [""])[0], d.get("name", ""), d.get("quality", ""), sep="\n")' "$CONF" 2>/dev/null)
+from urllib.parse import urlsplit
+d = json.load(open(sys.argv[1]))         # (or of the web download before: its address)
+print(d.get("host") or urlsplit((d.get("sites") or [""])[0]).hostname or "", d.get("port") or "",
+      d.get("name", ""), d.get("quality", ""), sep="\n")' "$CONF" 2>/dev/null)
     case "$quality" in "") ;; web) kind=web ;; *) kind=kiosk ;; esac
     crontab -l 2>/dev/null | grep -q '# pytv kiosk_update' && night=yes
     return 0
@@ -54,17 +59,17 @@ questions() {
             menu quality "Which picture size should it play?" "$quality" \
                 480 "480p – about 7 GB" 720 "720p – about 12 GB" 1080 "1080p" 360 "360p – for slow machines" all "everything, the originals too"
         fi
-        typed site "The main site's address" ok_site "$site"
-        local host="${site#*://}"; host="${host%%/*}"
-        if grep -qsF "$host" /etc/nginx/sites-available/pytv; then
-            echo "  ⚠ this machine itself answers for $host – is it really not the main site?"
+        typed site "The main server's address" ok_site "$site"
+        typed port "Its SSH port" ok_port "${port:-22}"
+        if grep -qsF "$site" /etc/nginx/sites-available/pytv; then
+            echo "  ⚠ this machine itself answers for $site – is it really not the main server?"
         fi
         [ -n "$name" ] || { [ "$kind" = web ] && name=backup || name=kiosk; }
-        typed name "Its name on the main site's setup page" ok_name "$name"
+        typed name "A name for this machine, one of its own" ok_name "$name"
         menu night "Get the latest by itself every night?" "${night:-no}" no "no" yes "yes, at 04:00"
         echo
         echo "  This machine:  $([ "$kind" = web ] && echo "a backup web server" || echo "a kiosk, $quality")"
-        echo "  Main site:     $site   (as \"$name\")"
+        echo "  Main server:   $site, port $port   (as \"$name\")"
         echo "  Every night:   $([ "$night" = yes ] && echo "at 04:00" || echo "no")"
         echo "  Its channels and looks become the main site's; changes made only here are replaced."
         menu go "Is this right?" yes yes "yes, go on" no "no, ask again" stop "stop"
@@ -72,21 +77,38 @@ questions() {
     done
 }
 
-password() {                     # only asked for when there is none yet, or it isn't accepted any more
-    if out="$(tool --setup --kept --site "$site" --name "$name" --quality "$quality" 2>&1)"; then return; fi
-    case "$out" in *"no password kept"*) ;; *) printf '%s\n' "$out" | grep "⚠" | grep -v "no address had" | head -1 ;; esac
-    for tries in 1 2 3; do
-        printf 'Password for "%s" (you won'"'"'t see it): ' "$name"
-        IFS= read -rs PYTV_UPDATE_PASSWORD || stopped
-        echo
-        if [ -n "$PYTV_UPDATE_PASSWORD" ]; then
-            export PYTV_UPDATE_PASSWORD
-            out="$(tool --setup --site "$site" --name "$name" --quality "$quality" 2>&1)" && { unset PYTV_UPDATE_PASSWORD; return; }
-            printf '%s\n' "$out" | grep "⚠" | grep -v "no address had" | head -1
+# the main server lets this machine's key in
+let_in() {
+    local key how rc new=1
+    [ -f "${CONF%/*}/sync_key" ] && new=0
+    key="$(tool --key)" && [ -n "$key" ] || { echo "⚠ couldn't make a key"; exit 1; }
+    works() { out="$(tool --setup --host "$site" --port "$port" --name "$name" --quality "$quality" 2>&1)"; }
+    echo
+    echo "  (If it asks whether this is the right server: type yes.)"
+    [ $new -eq 0 ] && works && return           # (a key made just now: nobody knows it yet)
+    menu how "The main server has to let this machine in, once" login \
+        login "log in there now, as I do with ssh" paste "I'll run a line there myself" stop "stop"
+    [ "$how" = stop ] && stopped
+    while true; do
+        if [ "$how" = login ]; then
+            typed user "Your login name on the main server" ok_user "${user:-$(whoami)}"
+            echo "  Logging in to $site.  It may ask for your password there twice: for the login, and for sudo."
+            # shellcheck disable=SC2029
+            ssh -t -p "$port" "$user@$site" "d=\$(systemctl show -p WorkingDirectory --value pytv-web 2>/dev/null); [ -f \"\$d/machines.sh\" ] || { echo '⚠ PyTV there is too old, or not set up: git pull there first'; exit 4; }; sudo bash \"\$d/machines.sh\" --add $name '$key'"
+            rc=$?
+            if [ $rc -eq 3 ]; then typed name "Another name for this machine" ok_name; continue; fi
+        else
+            echo "  On the main server, in the PyTV folder, run:"
+            echo
+            echo "sudo bash machines.sh --add $name '$key'"
+            echo
+            printf '  Enter once that is done: '; IFS= read -r _ || stopped
         fi
+        works && return
+        printf '%s\n' "$out" | grep "⚠" | head -1
+        menu go "That didn't work yet" again again "try again" stop "stop"
+        [ "$go" = again ] || stopped
     done
-    echo "⚠ That didn't work – nothing changed.  Check the name and make a new password there."
-    exit 1
 }
 
 lacking() {                      # programs this version uses that aren't installed here
@@ -115,7 +137,7 @@ server() {                       # what a web server still lacks here
 
 main() {
     if [ "$(id -u)" -eq 0 ]; then echo "⚠ Please run it without sudo (it asks when it needs it)."; exit 1; fi
-    echo "── PyTV: the latest from the main site"
+    echo "── PyTV: the latest from the main server"
     git pull -q --ff-only || echo "⚠ couldn't update PyTV itself – going on with what is here"
     if [ ! -x "$PY" ]; then
         menu go "PyTV isn't installed here yet. Install it now? (asks for sudo, takes a few minutes)" yes yes "yes" no "stop"
@@ -125,7 +147,7 @@ main() {
     lacking "${1:-}"
     find_movies
     go=now
-    if [ ! -f "$CONF" ]; then go=change
+    if ! grep -qs '"host"' "$CONF"; then go=change      # (none, or one of the web download before)
     elif [ "${1:-}" != --now ]; then
         menu go "What would you like?" now now "get the latest" night "every night by itself: on or off" change "change the settings" stop "stop"
     fi
@@ -136,7 +158,7 @@ main() {
         change)
             [ "${1:-}" = --now ] && { echo "⚠ not set up yet: bash get_updates.sh"; exit 1; }
             questions
-            password
+            let_in
             [ "$kind" = web ] && server
             find_movies
             if [ "$night" = yes ] || [ -n "$(command -v crontab)" ]; then

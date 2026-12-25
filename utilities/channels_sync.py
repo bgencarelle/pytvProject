@@ -3,7 +3,7 @@
 channels_sync.py – export the channels of one PyTV machine and import them
 on another (the web server ↔ a local player), so both play the same
 channel at the same moment.  No browser needed: a local player can stay
-offline (the export goes over on a USB disk, scp, rsync …).
+offline (the export goes over on a USB disk, rsync …).
 
     python3 utilities/channels_sync.py export channels.zip                 # the channels, no videos
     python3 utilities/channels_sync.py export /media/usb/pytv --videos 480 # … and their 480p copies
