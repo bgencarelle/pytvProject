@@ -480,6 +480,63 @@ where your desktop's automatic login is.  Nothing outside your home is
 changed except by `--login`.  The clone (`pytv_clone.py --autostart`,
 or the wizard's last question) sets it up on the receiving machine.
 
+### 6. A kiosk, start to finish
+
+A new machine that plays the main website's channels on its own screen, e.g.
+a Raspberry Pi running Raspberry Pi OS with the desktop, connected to the
+internet, with about 7 GB free for the videos at 480p.
+
+**1. On the main server: a password for the kiosk.**  It asks for a name
+(`kiosk1`) and shows the password once.  A name that is already in use gets a
+new password, and its old one stops working.
+
+```bash
+cd ~/pytvProject && .venv/bin/python -c 'import kiosks; print(kiosks.add(input("Name of the machine: ")))'
+```
+
+(Or on the setup page: *Watching* → **Kiosks and other web servers**.)
+
+**2. On the kiosk: get PyTV.**
+
+```bash
+sudo apt install -y git
+git clone https://github.com/bgencarelle/pytvProject.git ~/pytvProject
+cd ~/pytvProject
+```
+
+**3. On the kiosk: install it and fetch the channels.**
+
+```bash
+bash get_updates.sh
+```
+
+It asks:
+
+- *Install PyTV now?*  Yes; it takes a few minutes.
+- *What is this machine?*  **A kiosk** (the default is a web server).
+- *Picture size:* 480p suits a Pi.
+- *The main site's address, the name, the password:* those from step 1.
+- *Every night?*  Off unless you say yes; then new channels arrive by themselves.
+
+The schedule comes first, then the videos.  If it breaks off, run it again:
+it goes on where it was.
+
+**4. On the kiosk: start by itself at boot.**
+
+```bash
+bash setup_autostart.sh --quality 480 --login
+sudo reboot
+```
+
+The number must be the picture size chosen in step 3, or it looks for videos
+that aren't there.  `--login` logs a Raspberry Pi in to its desktop without a
+password; on another Linux, turn automatic login on in the desktop's settings.
+
+After the reboot the TV comes up by itself.  `i` shows what is playing:
+`(480p copy)`.  To get new channels later: `bash get_updates.sh`, and Enter.
+More: [autostart](#5-start-by-itself-an-installation-a-kiosk-a-pi),
+[updates](#kiosks-and-other-web-servers-the-latest-channels-from-the-main-website).
+
 ---
 
 ## Browser player
@@ -1073,6 +1130,7 @@ of it.  The card “Missing video” can have one too.  In `channel.json`:
 A kiosk runs the local player.  It needs the internet for its clock (chrony)
 and to fetch changed channels, which takes a password.  Another PyTV web
 server can fetch them the same way.
+Setting a kiosk up from nothing: [step by step](#6-a-kiosk-start-to-finish).
 
 1. On the main website's setup page, *Watching* tab, **Kiosks and other web
    servers**: type a name, **Add a machine**.  The password is shown once.
