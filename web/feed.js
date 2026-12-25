@@ -16,7 +16,7 @@
  */
 'use strict';
 (function () {
-  const MS = window.ManagedMediaSource || window.MediaSource;
+  const MS = window.MediaSource;        // (Apple's browsers play HLS instead: player.js)
   const AHEAD = 30;         // s of picture kept ready ahead
   const BEHIND = 20;        // s kept behind (going back a little); older is let go
   const CHUNK = 4;          // s per request at least (the first after a seek: one piece, then doubling)
@@ -146,15 +146,8 @@
         this.stage = `failed: ${e}`;
         this.fail(String(e), false);
       }), { once: true });
-      if (MS === window.ManagedMediaSource) {
-        // iOS: remote playback off (required), and the source attached
-        // directly – through an object URL an iPhone's never opened
-        v.disableRemotePlayback = true;
-        try { v.srcObject = this.ms; } catch (_) { v.srcObject = null; v.src = this.url; }
-      } else {
-        v.src = this.url;
-      }
-      // a Media Source that never opens (seen on an iPhone): whole files
+      v.src = this.url;
+      // a Media Source that never opens: whole files
       // instead, until the next tap ('visit': player.js)
       this.openT = setTimeout(() => {
         if (this.stage === 'opening') this.fail('never opened (3 s)', 'visit');

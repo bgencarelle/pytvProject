@@ -2858,14 +2858,6 @@ function startMuted() {
   GESTURES.forEach((g) => addEventListener(g, soundOn, true));
   start();
 }
-// An iPhone (its own Media Source only, ManagedMediaSource) opens pieces
-// only after a tap on the page: the start screen first, so the first clip
-// plays piece by piece – with sound, as the tap allows it
-const IOS_PIECES = !!window.ManagedMediaSource && !window.MediaSource;
-function tapToStart() {
-  $('start').classList.add('on');
-  GESTURES.forEach((g) => addEventListener(g, soundOn, true));
-}
 // the browser refused to play at all: back to the start screen
 function needTap() {
   if (!S.started) return;
@@ -2962,7 +2954,6 @@ async function main() {
   // the first tap.
   initAudio();
   if (actx.state === 'running') start();
-  else if (FEED && IOS_PIECES) tapToStart();   // an iPhone opens pieces only after a tap
   else startMuted();
   requestAnimationFrame(tick);
 }
