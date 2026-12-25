@@ -203,6 +203,14 @@ body.overL #edgeL, body.overR #edgeR { opacity: .55; }
 .edge.flash { animation: pytv-edge .6s ease-out; }
 @keyframes pytv-edge { 0% { opacity: .9; } 100% { opacity: 0; } }
 
+/* a message on all screens (the setup page; notice.py): over everything */
+#notice {
+  position: absolute; z-index: 5; left: 50%; top: 50%; transform: translate(-50%, -50%); display: none;
+  width: max-content; max-width: 86%; box-sizing: border-box; padding: .5em .8em; border-radius: .25em;
+  white-space: pre-line; overflow-wrap: anywhere; text-align: center; line-height: 1.2; pointer-events: none;
+  font-family: "DejaVu Sans", Arial, Helvetica, sans-serif;
+}
+#notice.on { display: block; }
 /* the start screen: its words, font, size and colours from the setup page
    (Look & fonts → Start screen; player.js applyStart sets the --s-…) */
 #start {

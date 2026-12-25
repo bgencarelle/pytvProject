@@ -53,6 +53,30 @@ def _rgb(hex_: str) -> tuple[int, int, int]:
     return (n >> 16 & 255, n >> 8 & 255, n & 255)
 
 
+def draw_notice(display, n: dict, font_path) -> None:
+    """A message on all screens (notice.py), mid-screen over everything, its
+    long lines wrapped (web/player.css #notice draws the same)."""
+    sw, sh = display.size
+    px = max(10, int(sh * n["size"] / 100))
+    key = ("notice", n["text"], font_path, px, sw, n["color"], n["box_color"], n["box_alpha"])
+
+    def make():
+        font, most, lines = captions.pil_font(font_path, px), sw * 0.86 - 1.6 * px, []
+        for ln in n["text"].split("\n"):
+            cur = ""
+            for w in ln.split(" "):
+                if cur and font.getlength(f"{cur} {w}") > most:
+                    lines.append(cur)
+                    cur = w
+                else:
+                    cur = f"{cur} {w}" if cur else w
+            lines.append(cur)
+        bg = (*_rgb(n["box_color"]), int(round(n["box_alpha"] * 255)))
+        return captions.text_block(lines, font, n["color"], 0, "#000000", 0.5, bg, (int(px * 0.8), int(px * 0.5)))
+    w, h = display.measure(key, make)
+    display.draw_image(key, make, (sw - w) // 2, (sh - h) // 2)
+
+
 def draw_no_channels(display, ch_mgr) -> None:
     """No channels in the movies folder (a fresh install, a clone not done
     yet): says so, mid-screen; they play by themselves once they come."""

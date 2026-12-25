@@ -1806,7 +1806,7 @@ function drawOverlays(t) {
 function act(a) {
   // a tap or a command: pieces tried again (an iPhone may open them only
   // now) – not for what the server sends by itself (a Save, the badge)
-  if (a.type !== 'settings' && a.type !== 'show_badge') S.feedOff = null;
+  if (a.type !== 'settings' && a.type !== 'show_badge' && a.type !== 'notice') S.feedOff = null;
   switch (a.type) {
     case 'switch_channel': {
       // during the static too: on from the channel it is tuning to (a slow
@@ -1823,6 +1823,7 @@ function act(a) {
     }
     case 'show_badge': S.overlayUntil = wallNow() + S.sched.overlay_duration; break;
     case 'settings': newSettings(a); break;
+    case 'notice': showNotice(a.notice); break;
     case 'tune_name': {                // a hidden channel: its own page
       const p = new URLSearchParams(location.search);
       p.set('ch', String(a.name)); p.set('autostart', '');
@@ -2047,6 +2048,20 @@ function toast(msg, ms = 1500) {
   el.classList.add('on');
   clearTimeout(toast.t);
   toast.t = setTimeout(() => el.classList.remove('on'), ms);
+}
+// a message in the middle of every screen (the setup page; notice.py),
+// until its time is up or it is taken down
+function showNotice(n) {
+  const el = $('notice');
+  clearTimeout(showNotice.t);
+  const left = n && n.until ? n.until - wallNow() : Infinity;
+  el.classList.toggle('on', !!n && left > 0);
+  if (!n || left <= 0) return;
+  const a = Math.round(n.box_alpha * 255).toString(16).padStart(2, '0');
+  const fam = capFont((chanOf(S.ch) || {}).caption_font);
+  el.textContent = n.text;
+  Object.assign(el.style, { color: n.color, background: n.box_color + a, fontSize: `calc(var(--h) * ${n.size})`, fontFamily: fam ? `"${fam}", "DejaVu Sans", Arial, sans-serif` : '' });
+  if (left < 86400 * 20) showNotice.t = setTimeout(showNotice, left * 1000, null);
 }
 function drawCaptions() {
   const el = $('caption');

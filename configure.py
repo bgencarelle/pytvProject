@@ -107,6 +107,8 @@ from channel_manager import (BADGE_DEFAULT, normalize_badge,  # noqa: E402
 from faststart import is_faststart                  # noqa: E402
 import captions                                     # noqa: E402
 import cards                                        # noqa: E402
+import notice                                       # noqa: E402
+import people                                       # noqa: E402
 from ordering import (channel_videos, copies, copy_srt, natural_key,  # noqa: E402
                       natural_sorted)
 
@@ -1245,7 +1247,30 @@ def _apply_one(lib: Library, label: str, d: str, entries: list,
                              "(it holds other files)")
 
 
+def look_person(lib: Library, root: int, rel: str, who: str, after: str) -> dict:
+    """people.look() for the page: each file with the library path it will have."""
+    out = people.look(lib.resolve(root, rel), lib.chan_dirs(), who, after)
+    for f in out["files"]:
+        at = next((i for i, r in enumerate(lib.roots) if lib._inside(f["to"], r)), None)
+        if at is None:
+            raise ValueError(f"{os.path.dirname(f['to'])} is outside the library")
+        f["src"] = {"root": at, "rel": os.path.relpath(f["to"], lib.roots[at])}
+    return out
+
+
 def apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
+    """Save *plan* (_apply).  "sort": [[from, to], …] – a new person's files
+    (people.py), sorted in first; back where they were if the Save fails."""
+    done = people.move(plan.get("sort") or [], lib.allowed)
+    try:
+        notes = _apply(lib, plan, wait_player)
+    except BaseException:
+        people.undo(done)
+        raise
+    return ([f"{len(done)} files sorted into their question folders."] if done else []) + notes
+
+
+def _apply(lib: Library, plan: dict, wait_player: bool = True) -> list[str]:
     """plan = {"channels": {"<n>": entries}, "hidden": {"<name>": entries},
                "renames": {"<old hidden name>": "<new>"},
                "renumber": {"<old n>": <new n>},
@@ -1629,6 +1654,13 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     return self._send(200, tree(
                         lib, int(q.get("root", ["0"])[0]),
                         q.get("path", [""])[0]))
+                if u.path == "/api/notice":          # the message on all screens, or the last one
+                    return self._send(200, {"notice": notice.load(lib.movies), "look": notice.LOOK})
+                if u.path == "/api/person":          # a folder of a new person's files: a look
+                    q = urllib.parse.parse_qs(u.query)
+                    return self._send(200, look_person(
+                        lib, int(q.get("root", ["0"])[0]), q.get("path", [""])[0],
+                        q.get("who", [""])[0], q.get("after", [""])[0]))
                 if u.path == "/api/gone":
                     return self._send(200, gone_list(lib))
                 if u.path == "/api/find":
@@ -1723,6 +1755,17 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     return self._send(200, res)
                 except (ValueError, KeyError, TypeError, OSError) as e:
                     self.close_connection = True
+                    return self._send(400, {"error": str(e)})
+            if path == "/api/notice":                # put a message on all screens, or take it down
+                try:
+                    n = int(self.headers.get("Content-Length", "0"))
+                    d = json.loads(self.rfile.read(min(n, 1 << 14)) or b"{}")
+                    with lock:
+                        got = notice.save(lib.movies, d.get("notice"))
+                    if d.get("notice") and not got:
+                        raise ValueError("write a message first")
+                    return self._send(200, {"notice": got})
+                except (ValueError, OSError, AttributeError) as e:
                     return self._send(400, {"error": str(e)})
             if path not in ("/api/save", "/api/finish") or (path == "/api/finish" and lib.stay):
                 return self._send(404, {"error": "not found"})

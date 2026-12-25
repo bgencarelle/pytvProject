@@ -16,9 +16,11 @@ Routes
   /api/time               {"t": server epoch seconds}  (?sync: + chrony status)
   /api/events             Server-Sent Events: remote-control actions
                           (?device=<name>: also the ones sent to that screen)
-  /api/on?id=&ch=         a player says which channel it is on now (/status)
-  /status, /api/status    who is watching what – only for a browser signed in
-                          to the setup page; anyone else: 404
+  /api/on?id=&ch=         a player says which channel it is on now (/api/status)
+  /api/status             who is watching what, for the setup page's tab –
+                          only for a browser signed in there; anyone else: 404
+  /api/notice             the message on all screens now (notice.py), for
+                          local players elsewhere (config.NOTICE_URL)
   /action?cmd=…           remote control (see below)
   /media/<ch>/<name>      clip files, with HTTP Range (needed for seeking)
   /hls/<ch>/<name>?q=     the same copy as an HLS playlist (iPhones; hls.py)
@@ -63,6 +65,7 @@ import urllib.parse
 import captions
 import hls
 import cards
+import notice
 import traffic
 import chrony_status
 import config
@@ -554,12 +557,16 @@ def versions(ch_mgr: ChannelManager) -> dict:
     return {"type": "settings", "v": site_version(ch_mgr), "code": code_version()}
 
 
+def notice_action(n: dict | None) -> dict:
+    return {"type": "notice", "notice": n}
+
+
 # ── remote-control broadcast (Server-Sent Events) ──────────────────────────
 class Broadcaster:
     """Actions to connected browsers: to all, or to the screens of one name
     (a browser opened with ?remote=<name>).  Every open player holds one
     connection here, so this is also who is watching now, and – as each says
-    so (its own random id) – which channel (/status)."""
+    so (its own random id) – which channel (/api/status)."""
 
     def __init__(self):
         self._subs: dict[queue.Queue, dict] = {}
@@ -626,7 +633,7 @@ def _channel_name(ch_mgr: ChannelManager, ch: str) -> str:
 
 
 def status_json(h, ch_mgr: ChannelManager) -> dict:
-    """Who is watching what, for /status: no addresses, and nothing a
+    """Who is watching what, for the setup page: no addresses, and nothing a
     player made up is repeated – an unknown channel is "?"."""
     now, players = time.time(), []
     for s in BROADCAST.players():
@@ -645,15 +652,11 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
     if path == "/player":
         return _web_file(h, os.path.join(WEB_DIR, "player.html"), head)
     if path.startswith("/web/"):
-        name = os.path.basename(path[5:])
-        if name == "status.html":                 # by /status only
-            h.send_error(404, "Not found")
-            return True
-        return _web_file(h, os.path.join(WEB_DIR, name), head)
-    if path in ("/status", "/api/status") and is_tester(h):    # (anyone else: the usual 404)
-        if path == "/api/status":
-            return _json(h, status_json(h, ch_mgr), head)
-        return _file(h, os.path.join(WEB_DIR, "status.html"), head)
+        return _web_file(h, os.path.join(WEB_DIR, os.path.basename(path[5:])), head)
+    if path == "/api/status" and is_tester(h):    # (anyone else: the usual 404)
+        return _json(h, status_json(h, ch_mgr), head)
+    if path == "/api/notice":
+        return _json(h, {"notice": notice.on_now(notice.load(ch_mgr.root_dir))}, head)
     if path == "/api/on":
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         if not head:
@@ -1042,6 +1045,7 @@ def _events(h, ch_mgr: ChannelManager) -> bool:
         # what is on offer now: a player that is behind (a Save, or a
         # restart, while it was away) catches up
         h.wfile.write(f"data: {json.dumps(versions(ch_mgr))}\n\n".encode())
+        h.wfile.write(f"data: {json.dumps(notice_action(notice.on_now(notice.load(ch_mgr.root_dir))))}\n\n".encode())
         h.wfile.flush()
         while True:
             try:
@@ -1221,9 +1225,15 @@ class _Live:
             self._loaded(n)
 
     def run(self) -> None:
+        watch = notice.Watch(self.mgr.root_dir)
+        shown = watch.now()
         while True:
             time.sleep(2)
             try:
+                n = watch.now()
+                if n != shown:              # a message put up or taken down (setup page)
+                    shown = n
+                    BROADCAST.post(notice_action(n))
                 self.check()
             except Exception as e:          # noqa: BLE001 – keep watching
                 print(f"Reload check failed: {e}", flush=True)

@@ -145,6 +145,11 @@ PAUSE_CARDS           = False
 # hiss and hum), as the browser does – instant, new noise every time, the
 # channel's own look.  Off (PYTV_GPU_STATIC=0), or where the shaders don't
 # compile: static_video.mp4 is played instead.
+# The website whose message on all screens (setup page; notice.py) this local
+# player shows too, asked every 30 s: "https://tv.example.com/api/notice".
+# Empty: only messages written on this machine's own setup page.
+NOTICE_URL = os.environ.get("PYTV_NOTICE_URL", "")
+
 GPU_STATIC = os.environ.get("PYTV_GPU_STATIC", "1") not in ("0", "")
 # A change tuned in as a receiver does it (tuning_model.py): the station left
 # fades into the snow and hiss, the next one comes through it, its sound a

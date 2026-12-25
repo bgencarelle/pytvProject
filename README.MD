@@ -130,6 +130,17 @@ to change channels.  It closes itself after 30 idle minutes too.
   sub-folders included, and videos you put in it later join in (after the
   next Save, or a restart of the player).  **+ each video** adds the
   videos one by one instead, so some can be left out.
+* **Add a person…** (shown in a folder of loose answers named like
+  `paula_H264_Marker 1.mov` or `…_Question 1.mov`) adds someone to an
+  interview project in one go.  Pick after whom they come (the last one,
+  unless you say otherwise) and type their real name; it shows where each
+  file goes and which questions have no answer.  They get the next free
+  number, their place in every channel made of people and questions – each
+  answer after that person's to the same question, or the whole interview
+  after theirs – and a hidden channel like the others'.  The files (and
+  `.srt` captions beside them) are moved into the question folders on Save,
+  not before, and moved back if the Save fails.  Channels that follow
+  another need nothing.
 * **Find** lists every video in the folder you are in, and all folders
   below it, whose name contains what you type: `haru`, `Marker 2` (a number
   matches only itself – not Marker 20), `01_*`.  The **≈** button on a
@@ -817,11 +828,20 @@ On a slow line (a phone) it keeps the screen alive and catches up:
 - **`?debug` logs the server's side too**: each video request of that
   player, when it came in and when it was sent (`S` lines in
   `client-debug.log`) – none there: it never reached the server.
-- **Who is watching what**: `https://<your site>/status`, in the browser
-  that is signed in to the setup page (open its link once) – the players
+- **Who is watching what**: the setup page's **Watching** tab – the players
   open now, the channel each is on and for how long, and the connections in
-  use.  No addresses.  Anyone else gets *404 Not found*, as for a page that
-  doesn't exist.
+  use.  No addresses.  (`/api/status` behind it answers only the browser
+  signed in to the setup page; anyone else gets *404 Not found*.)  A **Save
+  that moves the schedule** – videos added, taken out, another order – asks
+  first when somebody is watching a channel it changes: what is on is worked
+  out from the fixed start point, so their picture jumps.
+- **A message on all screens** (same tab; `notice.py`): words of yours in
+  the middle of every screen, over whatever plays – “Service going down at
+  22:00” – for a time or until you take it down.  Its size and colours are
+  yours; no Save needed.  A local player shows the ones written on its own
+  machine's setup page; for the website's too, set `PYTV_NOTICE_URL`
+  (`config.NOTICE_URL`) to `https://<your site>/api/notice` – asked every
+  30 s, nothing else depends on it.
 - **Who is connecting** (`traffic.py`): the web player writes one line a
   minute to `traffic.log`, none while nobody is there – connections open
   (and the most at once, of how many), connections **refused** because it

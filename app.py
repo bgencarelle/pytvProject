@@ -25,9 +25,10 @@ from channel_manager import (ChannelManager, PAUSE_SENTINEL, CHANGED_STAMP, LOAD
                              TITLE_POS, code_changed, code_files, static_video_problem)
 from ordering         import local_file
 from display          import Display, FrameClock, get_font, text_image
-from overlays         import badge_always, draw_badge, draw_overlay, draw_title, title_showing
+from overlays         import badge_always, draw_badge, draw_notice, draw_overlay, draw_title, title_showing
 import captions
 import cards
+import notice
 from renderer         import render_frame
 from video_player     import VideoPlayer
 from events           import EventManager    # ← new import
@@ -235,6 +236,8 @@ class TVEmulator:
         self._stamp      = os.path.join(self.ch_mgr.root_dir, CHANGED_STAMP)
         self._stamp_seen = self._stamp_mtime()
         self._stamp_next = time.monotonic() + 2
+        self._notice = notice.Watch(self.ch_mgr.root_dir, getattr(config, "NOTICE_URL", ""))
+        self._note = None                       # the message on screen
         self._loaded(os.environ.pop("PYTV_RESTARTED", "") == "1")
 
         self._open_channel(self.curr_ch)
@@ -816,6 +819,9 @@ class TVEmulator:
             # panel's clock; a badge alone is the same until it goes
             panel = self.force_overlay or bool(config.SHOW_OVERLAYS)   # "i", or with every badge
             live = titling or (show and panel)
+            note = self._notice.now()           # a message on all screens
+            if note != self._note:
+                self._note, self._dirty = note, True
             changed = (show or titling) != self._overlay_shown
 
             # (during a static burst the static video plays, even if the
@@ -890,6 +896,8 @@ class TVEmulator:
                 )
             elif redraw and badge_always(self.ch_mgr, badge_ch):
                 draw_badge(self.display, badge_ch, self.ch_mgr)
+            if note and redraw:
+                draw_notice(self.display, note, self.ch_mgr.words_font)
             self._overlay_shown = show or titling
             self._dirty = False
 

@@ -77,6 +77,23 @@
   .ctextbox .crow { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
   .rules { display: grid; grid-template-columns: max-content 1fr; gap: .3rem .7rem; align-items: center; flex-basis: 100%; max-width: 46rem; }
   #look { display: none; flex: 1; overflow: auto; padding: 0 1rem 2rem; }
+  #watch { display: none; flex: 1; overflow: auto; padding: 0 1rem 2rem; }
+  #watch h2 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
+  #watch table { border-collapse: collapse; font-variant-numeric: tabular-nums; min-width: min(46rem, 100%); }
+  #watch th, #watch td { text-align: left; padding: .3rem 1rem .3rem 0; border-bottom: 1px solid var(--line); }
+  #watch th { font-weight: normal; opacity: .6; }
+  #wcols { display: flex; flex-wrap: wrap; gap: 0 3rem; align-items: flex-start; }
+  #wmsg { display: flex; flex-direction: column; gap: .5rem; max-width: 30rem; flex: 1 1 22rem; }
+  #wmsg .crow { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+  #wmsg textarea { width: 100%; box-sizing: border-box; min-height: 4.5em; }
+  #wprev { width: 100%; box-sizing: border-box; container-type: size; }
+  #wprevt { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 86%; box-sizing: border-box;
+            padding: .5em .8em; border-radius: .25em; white-space: pre-line; overflow-wrap: anywhere; text-align: center; line-height: 1.2; }
+  dialog { max-width: min(44rem, 92vw); box-sizing: border-box; background: Canvas; color: CanvasText; border: 1px solid var(--line); border-radius: .5rem; padding: 1.1rem 1.3rem; }
+  dialog::backdrop { background: #0008; }
+  dialog h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+  dialog .crow { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .6rem 0; }
+  dialog pre { max-height: 40vh; overflow: auto; white-space: pre-wrap; font-size: .85em; margin: .5rem 0; }
   #look h2 { font-size: 1rem; margin: 1.2rem 0 .4rem; }
   .tgrid { display: grid; grid-template-columns: max-content 1fr 4.5em; gap: .25rem .6rem; align-items: center; max-width: 34rem; }
   .tgrid input[type=range] { width: 100%; }
@@ -98,13 +115,44 @@
 <body>
 <header>
   <h1>PyTV setup</h1>
-  <span class="tabs"><button id="tabch" class="sel" title="Which videos each channel plays, its number and name, groups">Channels</button> <button id="tabchlook" title="How each channel looks: presets, cards between videos, captions, badge, title, names and phrases, channel change">Channel looks</button> <button id="tabcards" title="The cards between videos: templates with their length, fades, sound and words">Cards</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button></span>
+  <span class="tabs"><button id="tabch" class="sel" title="Which videos each channel plays, its number and name, groups">Channels</button> <button id="tabchlook" title="How each channel looks: presets, cards between videos, captions, badge, title, names and phrases, channel change">Channel looks</button> <button id="tabcards" title="The cards between videos: templates with their length, fades, sound and words">Cards</button> <button id="tablook" title="How a channel change looks and sounds, and fonts">Look &amp; fonts</button> <button id="tabwatch" title="Who is watching which channel now, and a message on all screens">Watching</button></span>
   <label title="Whether players start with captions shown – viewers switch them with the “c” key"><input type="checkbox" id="ccdefault"> Captions on at start</label>
   <span id="dirty" class="muted"></span>
   <button id="save">Save</button>
   <button id="finish" class="primary">Finish &amp; close</button>
   <span id="stayinfo" class="muted" style="display:none" title="configure.py --stay: always on next to the player">always on</span>
 </header>
+<dialog id="ask"></dialog>
+<dialog id="person"></dialog>
+<div id="watch">
+  <div id="wcols">
+    <div>
+      <h2 id="wn">…</h2>
+      <p class="hint" id="wc"></p>
+      <table><thead><tr><th>Channel</th><th>Name</th><th>Watching</th></tr></thead><tbody id="wchs"></tbody></table>
+      <h2>Players</h2>
+      <table><thead><tr><th>Channel</th><th>Name</th><th>On it for</th><th>Open for</th><th>Screen</th></tr></thead><tbody id="wpls"></tbody></table>
+    </div>
+    <div id="wmsg">
+      <h2>Message on all screens</h2>
+      <p class="hint" style="margin:0">In the middle of the screen, over whatever plays, for everyone who is watching or opens the site meanwhile. No Save needed.</p>
+      <div class="crow" id="wquick"></div>
+      <textarea id="wtext" maxlength="300" placeholder="Service going down at 22:00"></textarea>
+      <div id="wprev" class="tprev"><div class="pic"></div><div id="wprevt"></div></div>
+      <div class="tgrid">
+        <span>size</span><input type="range" id="wsize" min="3" max="15" step="0.5"><span></span>
+        <span>words</span><input type="color" id="wcolor"><span></span>
+        <span>box</span><input type="color" id="wbox"><span></span>
+        <span>box strength</span><input type="range" id="walpha" min="0" max="1" step="0.05"><span></span>
+      </div>
+      <div class="crow"><label>Show for <select id="wfor">
+        <option value="60">1 minute</option><option value="300" selected>5 minutes</option><option value="900">15 minutes</option>
+        <option value="3600">1 hour</option><option value="21600">6 hours</option><option value="86400">1 day</option><option value="0">until I take it down</option></select></label>
+        <button id="wshow" class="primary">Show it now</button> <button id="wdown">Take it down</button></div>
+      <p id="wstate" style="margin:0"></p>
+    </div>
+  </div>
+</div>
 <main id="app">
   <section>
     <h2>Library</h2>
@@ -357,7 +405,7 @@ function loadState(st) {
     ...p.settings, captions: { ...p.settings.captions, font: fonted(p.settings.captions.font) },
     badge: { ...p.settings.badge, font: fonted(p.settings.badge.font) },
     title: { ...p.settings.title, font: fonted(p.settings.title.font) } } }));
-  S.plan = {}; S.orig = {}; S.moved = {};
+  S.plan = {}; S.orig = {}; S.moved = {}; S.sort = [];
   S.settings = {};
   for (const [k, cs] of Object.entries(st_settings(st))) S.settings[k] = {
     cards: clone(cs.cards || S.rulesDef), follow: cs.follow || '', card: cs.card && { ...cs.card, keep: true },
@@ -378,6 +426,7 @@ function loadState(st) {
   }
   if (S.ch === null || !(S.ch in S.plan)) S.ch = keys()[0] ?? null;
   markDirty(false);
+  S.was = whatPlays();                     // to tell which channels a Save changes
   // hidden channels without a number (from before they had one): the next free ones
   const unnumbered = keys().filter(k => isHidden(k) && settingsOf(k).number == null);
   for (const k of unnumbered) settingsOf(k).number = freeNumber();
@@ -436,7 +485,7 @@ const styleOf = b => { const { text, ...s } = b; return JSON.parse(JSON.stringif
 //   desc(p), inUse(p): it is what is set now })
 // Every preset is a button: press it to apply it (with an Undo); yours have
 // rename and delete beside them; "+ save" keeps what is set now.
-const rerender = () => S.tab === 'look' ? renderLook() : S.tab === 'cards' ? renderCards() : render();
+const rerender = () => S.tab === 'watch' ? drawWatch() : S.tab === 'look' ? renderLook() : S.tab === 'cards' ? renderCards() : render();
 function snapshot() {             // all a preset can change, to undo it
   return JSON.stringify({ settings: S.settings, siteLook: S.siteLook, guide: S.guide, today: S.today, start: S.start });
 }
@@ -1403,6 +1452,7 @@ function showTab(t) {               // 'ch': channels' videos · 'chlook': their
   $('app').style.display = t === 'ch' ? '' : 'none';
   $('chlooks').style.display = t === 'chlook' ? 'block' : 'none';
   $('cardsTab').style.display = t === 'cards' ? 'block' : 'none';
+  $('watch').style.display = t === 'watch' ? 'block' : 'none'; $('tabwatch').classList.toggle('sel', t === 'watch');
   $('look').style.display = t === 'look' ? 'block' : 'none';
   if (t !== 'cards') stopCard();
   rerender();
@@ -1411,6 +1461,7 @@ $('tabcards').onclick = () => showTab('cards');
 $('tabch').onclick = () => showTab('ch');
 $('tabchlook').onclick = () => showTab('chlook');
 $('tablook').onclick = () => showTab('look');
+$('tabwatch').onclick = () => showTab('watch');
 $('fontfile').onchange = e => { uploadFonts([...e.target.files]); e.target.value = ''; };
 $('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
 $('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
@@ -1436,6 +1487,8 @@ function renderCrumbs() {
   const kids = [el('a', { textContent: S.roots[S.root]?.label || '', onclick: () => browse(S.root, '') })];
   parts.forEach((p, i) => kids.push(' / ', el('a', { textContent: p, onclick: () => browse(S.root, parts.slice(0, i + 1).join('/')) })));
   if (S.list && S.list.dirs.length) kids.push(el('button', { textContent: 'Make channels from these folders…', style: 'margin-left:auto', onclick: openGroup }));
+  if (personHere()) kids.push(el('button', { id: 'personb', textContent: 'Add a person…', style: S.list.dirs.length ? '' : 'margin-left:auto',
+    title: 'The videos here are a new person’s answers: sort them in, and put them in their place in every channel made of people and questions', onclick: () => openPerson() }));
   $('crumbs').replaceChildren(...kids);
 }
 function similarParts(name) {
@@ -2432,7 +2485,7 @@ function planBody() {
       if (S.orig[k] && S.orig[k] !== k) renumber[S.orig[k]] = Number(k);
     }
   }
-  return { channels, hidden, renames, renumber, moves, settings, site: { captions_default: $('ccdefault').checked,
+  return { sort: S.sort || [], channels, hidden, renames, renumber, moves, settings, site: { captions_default: $('ccdefault').checked,
                                                   card_templates: S.cardTpls.filter(t => !t.builtin || t.changed).map(({ builtin, changed, ...t }) => t),
                                                   transition: S.siteLook, screen: S.screen, remote_key: S.remoteKey, max_quality: S.maxQuality, caption_style: S.capStyle, file_text: S.fileText, guide: S.guide, today: S.today, pages: S.pages, start: S.start, meta_presets: S.metaPresets,
                                                   groups: (S.groups || []).map(g => ({ name: g.name, members: g.members.filter(m => m in S.plan) })),
@@ -2443,6 +2496,7 @@ function planBody() {
 }
 async function save(finish) {
   if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;
+  if (!await askWatchers()) return;
   $('save').disabled = $('finish').disabled = true;
   status(finish ? 'Saving and closing…' : 'Saving (rebuilding playlists)…');
   try {
@@ -2459,6 +2513,164 @@ async function save(finish) {
     status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : ''));
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
+}
+// ── who is watching (the website's /api/status, for this signed-in browser) ──
+const ago = s => s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
+async function watchers() {                 // null: no website at this address, or it doesn't answer
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(4000) });
+    return r.ok ? await r.json() : null;
+  } catch (_) { return null; }
+}
+function perChannel(players) {
+  const by = new Map();
+  for (const p of players) by.set(p.ch, { ch: p.ch, name: p.name, n: (by.get(p.ch)?.n || 0) + 1 });
+  return [...by.values()];
+}
+let watchT = 0;
+async function drawWatch() {
+  clearTimeout(watchT);
+  if (!drawWatch.ready) { drawWatch.ready = true; initNotice(); }
+  const s = document.hidden ? undefined : await watchers();
+  if (S.tab !== 'watch') return;
+  if (s === null) { $('wn').textContent = 'The website doesn’t answer at this address'; }
+  else if (s) {
+    const row = cells => el('tr', {}, ...cells.map(c => el('td', { textContent: c })));
+    $('wn').textContent = `${s.players.length} watching now`;
+    $('wc').textContent = s.connections === null ? '' : `${s.connections} of ${s.most} connections in use`;
+    fill($('wchs'), ...perChannel(s.players).map(c => row([c.ch, c.name, c.n])));
+    fill($('wpls'), ...s.players.map(p => row([p.ch, p.name, ago(p.on_s), ago(p.open_s), p.screen])));
+  }
+  clearTimeout(watchT);
+  watchT = setTimeout(drawWatch, 3000);
+}
+// what each channel plays, to compare: its (or its source's) videos, cards and shift
+function whatPlays() {
+  const out = {};
+  for (const k of keys()) {
+    const r = rootOf(k);
+    out[isHidden(k) ? k.toLowerCase() : k] = r === null ? '' : JSON.stringify([S.plan[r].map(e => [e.name, e.real || '']).sort(), settingsOf(r).cards, settingsOf(k).shift || 0]);
+  }
+  return out;
+}
+// before a Save that moves the schedule: who is watching, and who will see it jump
+async function askWatchers() {
+  const now = whatPlays(), was = S.was || {};
+  const changed = new Set(Object.keys({ ...now, ...was }).filter(k => now[k] !== was[k]));
+  if (!changed.size) return true;
+  const s = await watchers();
+  if (!s || !s.players.length) return true;
+  const by = perChannel(s.players), hit = by.filter(c => changed.has(/^\d+$/.test(c.ch) ? c.ch : '~' + c.ch.toLowerCase()));
+  if (!hit.length) return true;
+  const n = hit.reduce((a, c) => a + c.n, 0), many = s.players.length;
+  return new Promise(done => {
+    const d = $('ask'), end = v => { d.onclose = null; d.close(); done(v); };
+    fill(d, el('h2', { textContent: `${many} ${many === 1 ? 'person is' : 'people are'} watching now` }),
+      el('p', { textContent: `This Save changes what is on. ${n === many ? (n === 1 ? 'Their' : 'All their') : `For ${n} of them the`} ${n === 1 ? 'picture' : 'pictures'} will jump to another video:` }),
+      el('pre', { textContent: hit.map(c => `${c.ch}  ${c.name} – ${c.n} watching`).join('\n') }),
+      el('div', { className: 'crow' }, el('button', { id: 'askno', textContent: 'Not now', onclick: () => end(false) }),
+        el('button', { id: 'askmsg', textContent: 'Put up a message first…', onclick: () => { end(false); showTab('watch'); $('wtext').focus(); } }),
+        el('button', { id: 'askyes', className: 'primary', textContent: 'Save now', onclick: () => end(true) })));
+    d.onclose = () => done(false);
+    d.showModal();
+  });
+}
+// ── the message on all screens (notice.py) ────────────────────────────
+const QUICK = ['Unexpected change to the TV schedule', 'Service going down in 5 minutes', 'Back in a few minutes'];
+function noticeNow() {
+  const secs = Number($('wfor').value);
+  return { text: $('wtext').value, size: Number($('wsize').value), color: $('wcolor').value, box_color: $('wbox').value,
+           box_alpha: Number($('walpha').value), until: secs ? Date.now() / 1000 + secs : 0 };
+}
+function drawNotice() {
+  const n = noticeNow(), e = $('wprevt');
+  e.textContent = n.text || 'Your message';
+  Object.assign(e.style, { color: n.color, fontSize: n.size + 'cqh', fontFamily: wordsCss(), background: n.box_color + Math.round(n.box_alpha * 255).toString(16).padStart(2, '0') });
+}
+let noticeT = 0;
+function noticeState(n) {
+  clearTimeout(noticeT);
+  const left = n ? (n.until ? n.until * 1000 - Date.now() : Infinity) : 0;
+  $('wdown').disabled = !(left > 0);
+  $('wstate').textContent = left > 0 ? `On all screens now: “${n.text.replace(/\n/g, ' / ')}”, ${n.until ? 'until ' + new Date(n.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'until you take it down'}.`
+                                     : 'No message on the screens.';
+  if (left > 0 && left < 864e5 * 20) noticeT = setTimeout(noticeState, left + 500, n);
+}
+async function initNotice() {
+  loadWordsFont();
+  fill($('wquick'), ...QUICK.map(t => el('button', { textContent: t, onclick: () => { $('wtext').value = t; drawNotice(); } })));
+  for (const id of ['wtext', 'wsize', 'wcolor', 'wbox', 'walpha']) $(id).addEventListener('input', drawNotice);
+  try {
+    const r = await api('api/notice'), n = { text: '', until: 1, ...r.look, ...(r.notice || {}) };
+    if (!$('wtext').value) $('wtext').value = n.text;
+    $('wsize').value = n.size; $('wcolor').value = n.color; $('wbox').value = n.box_color; $('walpha').value = n.box_alpha;
+    noticeState(n);
+  } catch (e) { status('⚠ ' + e.message); }
+  drawNotice();
+}
+$('wshow').onclick = async () => {
+  try { noticeState((await api('api/notice', { notice: noticeNow() })).notice); status('On all screens within seconds.'); }
+  catch (e) { status('⚠ ' + e.message); }
+};
+$('wdown').onclick = async () => {
+  try { noticeState((await api('api/notice', { notice: null })).notice); status('Taken down.'); }
+  catch (e) { status('⚠ ' + e.message); }
+};
+// ── add a person: a folder of their answers (people.py) ───────────────
+const LOOSE = /_(marker|question)[\s_-]*\d+\.[a-z0-9]+$/i;
+const personHere = () => S.list && !S.list.in_copies && (S.list.videos.some(v => LOOSE.test(v.name) && !usedIn(v.real).length));
+async function openPerson(who = '', after = '', real) {
+  const d = $('person'), at = { root: S.root, path: S.path };
+  let P;
+  try { P = await api(`api/person?root=${at.root}&path=${encodeURIComponent(at.path)}&who=${encodeURIComponent(who)}&after=${encodeURIComponent(after)}`); }
+  catch (e) { status('⚠ ' + e.message); return; }
+  const word = P.who.toLowerCase(), chs = Object.keys(P.channels).filter(k => k in S.plan && !follows(k)).sort((a, b) => a - b);
+  const table = { ...S.fileText.names, ...(chs[0] ? settingsOf(chs[0]).meta.names : {}) };
+  const said = w => table[w.toLowerCase()] || w;
+  const name = el('input', { id: 'pname', value: real ?? table[word] ?? P.who, placeholder: 'the real name, as shown on screen', style: 'flex:1' });
+  const again = (w, a) => openPerson(w, a, w === P.who ? name.value : undefined);
+  const people = el('select', { id: 'pafter', onchange: () => again(P.who, people.value) },
+    ...P.people.map(p => el('option', { value: p.key, textContent: `${p.key} ${said(p.who)}`, selected: p.key === P.after })));
+  const pick = P.others.length ? el('select', { onchange: () => again(pick.value, '') }, ...[P.who, ...P.others].map(w => el('option', { value: w, textContent: w }))) : null;
+  const prev = P.people.find(p => p.key === P.after), lines = [];
+  const say = { question: k => `Channel ${k} ${settingsOf(k).name || ''}: each answer right after ${said(prev.who)}’s to the same question`,
+                person: k => `Channel ${k} ${settingsOf(k).name || ''}: the whole interview after ${said(prev.who)}’s` };
+  for (const k of chs) {
+    lines.push(say[P.channels[k]](k).replace(/ +/g, ' '));
+    const f = followers(k);
+    if (f.length) lines.push(`   (and ${f.map(label).join(', ')}, which follow${f.length === 1 ? 's' : ''} it)`);
+  }
+  const hk = '~' + (slug(P.who) || 'person' + P.number), hidden = !keys().some(k => k.toLowerCase() === hk.toLowerCase());
+  if (hidden) lines.push(`A hidden channel of their own: ${hk.slice(1)}`);
+  lines.push('', `${P.files.length} videos` + (P.missing.length ? ` – no answer to question ${P.missing.join(', ')}` : ', every question answered'));
+  if (P.twice.length) lines.push(`Left out, there twice: ${P.twice.join(', ')}`);
+  lines.push(...P.files.map(f => `  ${f.file}  →  ${f.to.split('/').slice(-2).join('/')}`));
+  const bad = P.taken.length ? `Already there: ${P.taken.map(t => t.split('/').pop()).join(', ')}` : !chs.length ? 'No channel to add them to' : '';
+  const add = el('button', { id: 'padd', className: 'primary', textContent: 'Add', disabled: !!bad, onclick: () => { addPerson(P, chs, hidden ? hk : null, name.value.trim() || P.who, prev.who); d.close(); } });
+  fill(d, el('h2', { textContent: `Add a person: ${P.who}, number ${P.number}` }),
+    pick ? el('label', { className: 'crow' }, 'Who (several are here)', pick) : null,
+    el('label', { className: 'crow' }, 'Real name', name), el('label', { className: 'crow' }, 'After', people),
+    el('pre', { textContent: lines.join('\n') }), bad ? el('p', { textContent: '⚠ ' + bad }) : null,
+    el('p', { className: 'hint', textContent: 'The files are moved into the question folders when you press Save, not before.' }),
+    el('div', { className: 'crow' }, el('button', { textContent: 'Cancel', onclick: () => d.close() }), add));
+  if (!d.open) d.showModal();
+}
+function addPerson(P, chs, hk, name, prevWho) {
+  const word = P.who.toLowerCase(), entry = (f, n) => ({ name: n, real: f.to, src: { ...f.src }, kind: 'link', keep: false, rename: true });
+  for (const k of chs) {
+    S.plan[k].push(...P.files.map(f => entry(f, f.names[P.channels[k]])));
+    settingsOf(k).meta.names[word] = name;
+  }
+  if (hk) {                                 // as the hidden channel of the person before
+    const like = keys().find(k => k.toLowerCase() === '~' + prevWho.toLowerCase()), number = freeNumber();
+    S.plan[hk] = P.files.map(f => entry(f, f.hidden));
+    if (like && !follows(like)) S.settings[hk] = { ...JSON.parse(JSON.stringify(settingsOf(like))), card: null, name: '' };
+    Object.assign(settingsOf(hk), { number });
+    settingsOf(hk).meta.names[word] = name;
+  }
+  S.sort.push(...P.moves);
+  markDirty(); render();
+  status(`${name} is in channels ${chs.join(', ')}${hk ? ` and the hidden channel ${hk.slice(1)}` : ''} – press Save to sort the files in and put them on.`);
 }
 // ── copy channels: import (a look first, then for real) ───────────────
 let XFILE = null;

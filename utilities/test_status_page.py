@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-test_status_page.py – the hidden page /status: a 404 for everyone but the
+test_status_page.py – who is watching what (/api/status, the setup page's
+Watching tab): a 404 for everyone but the
 browser signed in to the setup page, and for that one who is watching which
 channel – two real players, a channel change, one closed.
 
@@ -48,11 +49,11 @@ def main() -> int:
         return r.status, r.read()
 
     nothing = get("/nothing-here")
-    for path in ("/status", "/api/status", "/web/status.html"):
+    for path in ("/api/status", "/status", "/web/status.html"):
         check(f"{path} not signed in: the same 404 as a page that doesn't exist", get(path) == nothing)
     check("a wrong sign-in: 404", get("/api/status", "pytv_setup=" + "x" * 32)[0] == 404)
     signed = "pytv_setup=" + KEY
-    check("signed in: the page", get("/status", signed)[0] == 200 and b"who is watching" in get("/status", signed)[1])
+    check("signed in: the list; no page of its own any more", get("/api/status", signed)[0] == 200 and get("/status", signed) == nothing)
     status = lambda: json.loads(get("/api/status", signed)[1])  # noqa: E731
     check("nobody there", status()["players"] == [])
 
@@ -81,12 +82,6 @@ def main() -> int:
         one.keyboard.press("ArrowRight")
         check("the first goes on to 3", *wait(["2", "3"]))
         check("connections counted", status()["connections"] >= 2, str(status()["connections"]))
-        me = b.new_context()
-        me.add_cookies([{"name": "pytv_setup", "value": KEY, "url": base}])
-        page = me.new_page()
-        page.goto(base + "/status")
-        page.wait_for_function("document.querySelectorAll('#pls tr').length === 2", timeout=8000)
-        check("the page says so", page.inner_text("#n") == "2 watching now", page.inner_text("#n"))
         two.close()
         gone = wait(["3"], 40)                      # (noticed at the next keep-alive, 15 s)
         check("the second closed: gone", *gone)

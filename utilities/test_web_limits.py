@@ -14,8 +14,8 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FINE = """/ /?ch=3 /?ch=gu%C3%A4st&q=480 /index.html /player?ch=2 /status /status/ /action?cmd=next&to=hall&key=k
-/web/player.js /web/player.js?v=12 /web/player.css /api/schedule /api/schedule?hidden=a,b /api/time?sync /api/time
+FINE = """/ /?ch=3 /?ch=gu%C3%A4st&q=480 /index.html /player?ch=2 /action?cmd=next&to=hall&key=k
+/web/player.js /web/player.js?v=12 /web/player.css /api/schedule /api/schedule?hidden=a,b /api/time?sync /api/time /api/notice
 /api/speed?x=1 /api/log?s=1&l=a%20b /api/events?id=x&ch=1&device=hall /api/on?id=x&ch=2 /api/subs/1/Film%20one.mp4
 /api/status /media/1/Film%20one%20(PAL).mp4?q=480 /media/~guest/a..b.mov /media/12/%C3%BC%2Cb.mp4 /hls/1/x.mp4?q=720&t=12.5
 /fonts/A%20b.ttf /sounds/click.wav /setup /setup/ /setup/?t=abc /setup/api/state /setup/preview/1/2 /favicon.ico
