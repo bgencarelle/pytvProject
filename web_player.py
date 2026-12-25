@@ -1149,6 +1149,7 @@ class CappedThreads(socketserver.ThreadingMixIn):
 class _Server(CappedThreads, http.server.HTTPServer):
     allow_reuse_address = True
     max_connections = 1000             # a viewer holds about 2; one address gets at most 100 (nginx: setup_server.sh)
+    request_queue_size = 128           # new ones waiting to be taken (Python's own: 5 – a rush of viewers was refused)
 
     def handle_error(self, request, client_address):
         import sys
