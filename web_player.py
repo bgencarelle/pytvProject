@@ -414,24 +414,6 @@ def _page_json(ch_mgr: ChannelManager, page: dict) -> dict:
             "page": {"url": page["url"], "name": page["name"]}, "name": page["name"], "live": True}
 
 
-def guide_hidden_json(ch_mgr: ChannelManager, seen: str) -> dict:
-    """The hidden channels this viewer has opened (?seen=a,b – the player
-    remembers them), for the guide: timing and words only, no files."""
-    out = []
-    if ch_mgr.guide["on"] or ch_mgr.today["on"]:
-        for name in [x.strip() for x in seen.split(",") if x.strip()][:20]:
-            found = ch_mgr.find_hidden(name)
-            if not found or any(o["label"] == found[0] for o in out):
-                continue
-            label, chan = found
-            out.append({"label": label, "name": chan.name,
-                         "files": [None if fp == PAUSE_SENTINEL else 1 for fp in chan.files],
-                         "durations_us": chan.durations_us, "start_us": chan.start_us,
-                         "total_us": chan.total_us, "listing": [x or None for x in chan.listing],
-                         "day_listing": [x or None for x in chan.day_listing]})
-    return {"hidden": out}
-
-
 def schedule_json(ch_mgr: ChannelManager, hidden: str = "", memo: dict | None = None) -> dict:
     """Everything the browser needs to apply the scheduling rule itself.
 
@@ -621,9 +603,6 @@ def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
         raw, gz = schedule_bytes(ch_mgr, q.get("hidden", [""])[0], is_tester(h))
         return _json_bytes(h, raw, gz, head)
-    if path == "/api/guide":                      # hidden channels in the guide
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
-        return _json(h, guide_hidden_json(ch_mgr, q.get("seen", [""])[0]), head)
     if path == "/api/speed":                      # connection test, 1 MB
         h.send_response(200)
         h.send_header("Content-Type", "application/octet-stream")

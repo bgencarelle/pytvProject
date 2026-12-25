@@ -2125,8 +2125,6 @@ function rememberHidden(label) {
   const xs = seenHidden().filter((x) => x.toLowerCase() !== label.toLowerCase());
   stSet('pytv.seenHidden', JSON.stringify([label, ...xs].slice(0, 100)));
 }
-// (the opened hidden channels come with the schedule now: nothing to fetch)
-async function loadGuideHidden() { S.guideHidden = S.guideHidden || []; }
 // a web page channel's address, for the guides: host and path ("gencarelle.fun/ascii")
 function pageAddress(url) {
   try {
@@ -2161,12 +2159,12 @@ const hhmm = (t) => { const d = new Date(t * 1000); return String(d.getHours()).
 // hours and runs: web/guide_model.js (the local player has its port)
 // how much time the guide shows: as set, or ("fit") about five videos of
 // the usual length across, so their words have room (PyGuide.spanOf)
-let gSpan = { sched: null, hidden: null, v: 0 };
+let gSpan = { sched: null, v: 0 };
 function guideSpan(rows) {
   const set = chanOf(S.ch).span_min;
   if (set) return set * 60;
-  if (gSpan.sched === S.sched && gSpan.hidden === S.guideHidden) return gSpan.v;   // the same videos
-  gSpan = { sched: S.sched, hidden: S.guideHidden, v: PyGuide.spanOf(rows.filter((r) => !r.live)) };   // pages: not videos
+  if (gSpan.sched === S.sched) return gSpan.v;   // the same videos
+  gSpan = { sched: S.sched, v: PyGuide.spanOf(rows.filter((r) => !r.live)) };   // pages: not videos
   return gSpan.v;
 }
 // text widths, for fitting words to their bar (canvas, in the guide's font)
@@ -2225,7 +2223,7 @@ function guideLookVars() {
 // round.  Neighbours that share a line (one person, many questions, or one
 // question, many people) have it once, across them all.
 let gScroll = null, gMinFs = 8;                                  // {el, rowH, n}: the rolling grid
-let gKey = '', gSched = null, gHid = null;                       // what the guide shows now (drawGuide)
+let gKey = '', gSched = null;                       // what the guide shows now (drawGuide)
 function drawGuide(t, show) {
   if (show && chanOf(S.ch).day) return drawToday(t);
   gEl.classList.toggle('on', show);
@@ -2248,8 +2246,8 @@ function drawGuide(t, show) {
   // (the line for now, minutes left): not twice a second
   const pick0 = PyGuide.pick(t, rows.length);
   const key = [ws, span, pick0, W, H, gEl.dataset.vars, rows.length, S.ch, Math.floor(t / 5)].join('|');
-  if (key === gKey && gSched === S.sched && gHid === S.guideHidden) return;
-  gKey = key; gSched = S.sched; gHid = S.guideHidden;
+  if (key === gKey && gSched === S.sched) return;
+  gKey = key; gSched = S.sched;
   // heights: title, the box, the times, the grid
   const bp = (chanOf(S.ch).badge || {}).pos || 'tr';
   const room = bp[0] === 't' ? W * (bp === 'tc' ? 0.56 : 0.78) : W;
@@ -2361,7 +2359,7 @@ function drawGuide(t, show) {
 // everywhere.  Gone hours are dimmed, what is on now is lit; a day taller
 // than the screen rolls up, round and round, the same on every screen, and
 // with more channels than fit the columns turn over every 20 s.
-let dScroll = null, dKey = '', dSched = null, dHidden = null;
+let dScroll = null, dKey = '', dSched = null;
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 // the roll starts where this screen tuned in: at what is on now, still for
@@ -2419,8 +2417,8 @@ function drawToday(t) {
   const page = PyGuide.dayPage(t, pages);
   // drawn again each half minute, a new page, a new size or look; the roll moves every frame
   const key = [Math.floor(t / 30), ds, page, W, H, gEl.dataset.vars, rows.length, S.ch].join('|');
-  if (key === dKey && dSched === S.sched && dHidden === S.guideHidden && gEl.dataset.mode === 'day') return;
-  dKey = key; dSched = S.sched; dHidden = S.guideHidden; gEl.dataset.mode = 'day';
+  if (key === dKey && dSched === S.sched && gEl.dataset.mode === 'day') return;
+  dKey = key; dSched = S.sched; gEl.dataset.mode = 'day';
   // each hour: its start and end, the runs of each channel that start in
   // it, and the one still on from before (PyGuide.dayTable)
   const hours = PyGuide.dayHours(ds, de);
@@ -2803,7 +2801,6 @@ async function newSettings(v) {
       });
     }
     clipRates.clear();
-    await loadGuideHidden();
   } catch (_) {
     /* keep playing what we have */
   } finally {
@@ -2925,7 +2922,6 @@ async function main() {
     .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
   const want = named ? Number(hiddenKey) : Number(qch || S.sched.start_channel);
   if (named && hiddenKey) rememberHidden(S.sched.channels[hiddenKey].label);   // opened: this viewer's now
-  await loadGuideHidden();
   S.ch = chanOf(want) ? want : chanList()[0];
   S.overlayUntil = wallNow() + S.sched.overlay_duration;
   vids.forEach((v) => {
