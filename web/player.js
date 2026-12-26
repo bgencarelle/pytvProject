@@ -304,6 +304,8 @@ function feedOpts(v, base) {
     idle: () => v._state === 'idle',
     // on screen, or the next clip loading: either one's slow fetches count
     onScreen: () => v._state !== 'idle',
+    // too much for this computer: the smaller size now, not after what is loaded
+    soon: () => wallNow() - (S.lagAt || 0) < 30,
     // falls at once, rises slowly: a line that got worse is believed
     // straight away, one quick fetch is not
     rate: (mbps) => {
@@ -946,10 +948,11 @@ function enforce(t) {
   else upgrade(chan, idx, offUs, left);
 }
 
-/** A step up in quality, in the clip that is playing: the hidden player
- * cues this clip's bigger copy a few seconds ahead, on schedule; once it
- * plays it takes over (the picture changes, nothing stops).  Only for a
- * step up (a slow line waits for the next clip), with time enough left. */
+/** Another size in the clip that is playing – a step up, or a smaller one
+ * for a slow computer: the hidden player cues this clip's copy of that size
+ * a few seconds ahead, on schedule; once it plays it takes over (the picture
+ * changes, nothing stops), with time enough left.  (A slow line waits for
+ * the next clip.) */
 // the step-up probe (hidden, muted, on schedule) becomes the picture:
 // its sound on, its start not measured again (a muted start says nothing
 // of this device's start-up delay, and a re-cue now would be the hitch
@@ -1612,13 +1615,13 @@ function scaleText(t, chan, idx, offUs) {
   const ix = (q) => list.findIndex((r) => r.name === q);
   const secs = (x) => `${Math.max(0, x).toFixed(0)} s`;
   const f = active._feed;
-  const shown = f ? String(f.playing()) : ((/[?&]q=(\d+)/.exec(active.dataset.url || '') || [])[1] || 'source');
+  const shown = shownSize();
   const left = chan.files[idx] === null ? 0 : (chan.durations_us[idx] - offUs) / 1e6;
   const iw = ix(S.q), is = ix(shown);
   if (iw >= 0 && is >= 0 && iw !== is && active._state === 'playing') {
     const up = iw < is, to = `${up ? '↑' : '↓'} ${nm(S.q)}`;
     if (f) return `${to} in ~${secs(f.ahead())} (the ${nm(shown)} already loaded plays first)`;
-    if (up && S.upNow === S.q) {
+    if (S.upNow === S.q) {
       if (standby._probe && standby._state !== 'idle')
         return `${to} in ~${secs(Math.max(1, (S.upAt || t) - t))} (${standby._state === 'playing' ? 'playing it hidden' : 'cueing it hidden'})`;
       if (left > upAhead() + 8) return `${to} in ~${secs(upAhead() + UP_SETTLE)}`;
@@ -1629,7 +1632,9 @@ function scaleText(t, chan, idx, offUs) {
   // where it stands and what a step up waits for
   const top = topIndex(list);
   const capped = capInfo(), cn = capped && capped.name, capLeft = capped ? capped.left : 0;
+  const lag = lagInfo();
   if (iw <= top) {
+    if (lag && ix(lag.name) === iw) return `top for now: ${nm(lag.name)} (this computer dropped pictures at ${nm(list[iw - 1]?.name || S.q)}) – tried again in ${secs(lag.left)}`;
     if (cn && capLeft > 0 && ix(cn) === iw) return `top for now: ${nm(cn)} (too much earlier) – ${nm(list[iw - 1]?.name || S.q)} tried again in ${secs(capLeft)}`;
     return `top: ${nm(S.q)} (${iw === 0 ? "the site's best" : 'what this screen shows sharp'})`;
   }
@@ -2535,7 +2540,7 @@ function frame() {
       : standby._state === 'playing' || standby._state === 'idle';
     if (t >= S.staticEnd && (ready || t > S.staticEnd + STATIC_MAX)) finishStatic();
   }
-  if (S.phase === 'normal') enforce(t);
+  if (S.phase === 'normal') { enforce(t); lagCheck(t); }
   drawGuide(t, S.phase === 'normal' && !!chanOf(S.ch)?.guide);
   showBusy(t);
   drawCaptions();
@@ -2551,7 +2556,8 @@ function frame() {
 // rate (its costliest clip's average: file size ÷ length – CRF copies,
 // a few seconds buffered take their busy moments), and no stall meanwhile – up to what the screen can
 // show.  When it struggles (two stalls in 30 s, one soon after a step up,
-// a load over 4 s) it steps down a size (slowLine).  A step up takes hold in the clip that is playing: the bigger
+// a load over 4 s) it steps down a size (slowLine); so it does when the
+// computer can't keep up and drops pictures (lagCheck).  A step up takes hold in the clip that is playing: the bigger
 // copy is cued in the hidden player a few seconds ahead and takes over
 // on time, without a stop (upgrade, in enforce).
 const UP_ROOM = 2;                     // the line must carry 2× the bigger size's average rate (a noisy test, a change's quick load)
@@ -2577,6 +2583,68 @@ function capSet(q) {
   stSet('pytv.qcap', `${q}@${Date.now()}@${len}`, true);
   stSet('pytv.qgood', '');              // the size remembered: no longer proved
   return len;
+}
+// a computer that can't keep up, however good its line: pictures dropped.
+// LAG_BAD of them in two spans of LAG_SPAN s running → a size smaller, now,
+// down to LAG_FLOOR; the size that was too much waits LAG_FIRST s, LAG_MORE
+// times that each time it is too much again (this browser: the next visit
+// starts below it).  When no size is any smoother it isn't the size: back to
+// the one it had, and left alone for LAG_MAX ('off').
+const LAG_BAD = 0.15, LAG_SPAN = 5, LAG_FLOOR = 360, LAG_BETTER = 0.6;
+const LAG_FIRST = 600, LAG_MORE = 6, LAG_MAX = 24 * 3600;
+function lagInfo() {                    // the size held down (or 'off') and the s it is still held
+  const [name, at, secs] = (stGet('pytv.qlag') || '').split('@');
+  const left = Number(secs || 0) - (Date.now() - Number(at || 0)) / 1000;
+  return name && left > 0 ? { name, left } : null;
+}
+function lagSet(q, secs) {
+  const [, at, was] = (stGet('pytv.qlag') || '').split('@');
+  const recent = at && Date.now() - Number(at) < (Number(was) + LAG_MAX) * 1000;
+  const len = secs || (recent ? Math.min(LAG_MAX, Number(was) * LAG_MORE) : LAG_FIRST);
+  stSet('pytv.qlag', `${q}@${Date.now()}@${len}`);
+  return len;
+}
+// the size on screen
+const shownSize = () => (active._feed ? String(active._feed.playing())
+  : (/[?&]q=(\d+)/.exec(active.dataset.url || '') || [])[1] || 'source');
+// every frame: the pictures dropped, counted while one video plays steadily
+function lagCheck(t) {
+  const v = active, on = S.lagSeen && t - S.lagSeen < 1;     // (the page was hidden: afresh)
+  S.lagSeen = t;
+  if (!S.qAuto || !v.getVideoPlaybackQuality) return;
+  if (!on || v._state !== 'playing' || v.paused || v.seeking || v.readyState < 3 || standby._state !== 'idle' ||
+      t - v._startWall < 3 || S.stalls.some((x) => t - x < LAG_SPAN)) { S.lag0 = null; return; }
+  const a = S.lag0;
+  if (a && a.v === v && t - a.t < LAG_SPAN) return;
+  const q = v.getVideoPlaybackQuality(), n = q.totalVideoFrames, d = q.droppedVideoFrames, size = shownSize();
+  S.lag0 = { v, t, n, d, size };
+  if (!a || a.v !== v || a.size !== size || n - a.n < 20) return;
+  lagSpan((d - a.d) / (n - a.n), size);
+}
+function lagSpan(share, size) {         // *share* of the pictures dropped at *size*, over one span
+  if (share < LAG_BAD) { S.lagBad = 0; if (size === S.q) S.lagFrom = null; return; }
+  LOG(`${(share * 100).toFixed(0)} % of the pictures dropped at ${size}`);
+  const off = lagInfo();
+  if (size !== S.q || (off && off.name === 'off')) { S.lagBad = 0; return; }    // (a smaller one is on its way)
+  S.lagBad = (S.lagBad || 0) + 1;
+  if (S.lagBad < 2) return;
+  S.lagBad = 0;
+  const list = S.sched.qualities || [], i = list.findIndex((q) => q.name === S.q);
+  const next = i >= 0 && list[i + 1];
+  S.lagFrom = S.lagFrom || { q: S.q, share };
+  if (next && next.height >= LAG_FLOOR) {
+    S.q = next.name;
+    LOG(`too much for this computer → ${S.q} (${list[i].name} held back ${lagSet(S.q)} s)`);
+  } else if (share > S.lagFrom.share * LAG_BETTER) {
+    if (S.q === S.lagFrom.q) { lagSet('off', LAG_MAX); return; }
+    S.q = S.lagFrom.q;
+    lagSet('off', LAG_MAX);
+    LOG(`no smoother when smaller → ${S.q} again`);
+  } else return;                        // better, and no smaller one to try
+  S.upNow = S.q; S.upTries = 0;         // in the clip playing now (upgrade; with pieces: feedOpts.soon)
+  S.lagAt = S.qDownAt = wallNow();
+  S.qDownHold = 10;
+  if (stGet('pytv.qgood')) stSet('pytv.qgood', `${S.q}@${Date.now()}`);
 }
 const START_H = 480;                   // the picture's height at the start (auto), any device
 const SLOW_H = 360, SLOW_MBPS = 3;     // … on a line known to be slow: Chrome's own estimate, or
@@ -2650,7 +2718,8 @@ function topIndex(list) {
   // a size that proved too much: no higher for a while (capInfo), then tried again
   const capped = capInfo();
   const cap = capped ? list.findIndex((q) => q.name === capped.name) : -1;
-  return Math.max(top, cap);
+  const lag = lagInfo();               // … too much for this computer (lagSpan)
+  return Math.max(top, cap, lag ? list.findIndex((q) => q.name === lag.name) : -1);
 }
 // where auto stands: the version in use if it is still on offer and
 // allowed, else where it starts

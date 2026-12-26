@@ -922,6 +922,14 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   without (a reload included): a short dip costs little, a line that
   can't carry the size isn't bounced up and down.  A phone in *data saver* mode or on a 3G/2G network stays
   on the lightest.
+- **A slow computer gets a lighter copy too**, however good its line: when
+  15 % of the pictures or more are dropped for 10 s, the next smaller copy
+  takes over within seconds, in step, down to 360p.  The next visit starts
+  there; the bigger size is tried again after 10 minutes, then after 1, 6
+  and at most 24 hours if it is too much each time.  When no size is any
+  smoother (it is the drawing, not the video), it goes back to the size it
+  had for a day.  The *i* panel says so.  Test:
+  `utilities/test_slow_computer.py`.
 
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
 as `max_quality`) caps it for the whole site: *the best there is* (the

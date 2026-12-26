@@ -2,7 +2,7 @@
 """
 test_start_quality.py – the size the browser player starts on (auto):
 480p on any device, 360p on a line known to be slow, the lightest on data
-saver or 2G/3G.  Runs startQuality/topIndex/slowLine out of web/player.js
+saver or 2G/3G; a smaller one when the computer can't keep up.  Runs startQuality/topIndex/slowLine out of web/player.js
 in node, with made-up screens and lines.
 
     python3 utilities/test_start_quality.py      Exit code 0 = all pass.
@@ -64,6 +64,26 @@ at({ q: '480' }); slowLine('test', false);
 check('480p struggles: 360p now', S.q, '360'); check('… remembered', startQuality(ALL), '360');
 at({ q: '720' }); slowLine('test', false);
 check('720p struggles: 480p now', S.q, '480'); check('… not taken for a slow line', startQuality(ALL), '480');
+// a computer that can't keep up (lagSpan: the share dropped in one 5 s span)
+const spans = (size, ...x) => x.forEach((y) => lagSpan(y, size));
+at({ q: '720' }); spans('720', .05, .1, .05);             check('a few pictures dropped: 720p stays', S.q, '720');
+spans('720', .4, .05, .4);                                check('one bad moment, twice: stays', S.q, '720');
+at({ q: '720' }); spans('720', .5, .5);                   check('half of them dropped: 480p', S.q, '480');
+check('… in the clip playing now', S.upNow, '480');        check('… no higher for now', top(), '480');
+check('… the next visit starts there too', startQuality(ALL), '480');
+spans('720', .5, .5, .5);                                 check('… 720p still on screen: waits for it', S.q, '480');
+spans('480', .02, .02);                                   check('480p is smooth: stays', S.q, '480');
+const held = () => Number(store['pytv.qlag'].split('@')[2]);
+check('720p tried again after 10 min', held(), 600);
+store['pytv.qlag'] = `480@${Date.now() - 601e3}@600`;     check('… then it may go up', top(), '720');
+S.q = '720'; spans('720', .5, .5);                        check('too much again: held for an hour', held(), 3600);
+at({ q: '720' }); spans('720', .8, .8); spans('480', .3, .3);
+check('480p better, not good: 360p', S.q, '360');          spans('360', .2, .2, .2, .2);
+check('360p better, the smallest for this: stays', S.q, '360');
+at({ q: '720' }); spans('720', .5, .5); spans('480', .5, .5); spans('360', .45, .45);
+check('no size is smoother: back to 720p', S.q, '720');    check('… allowed again', top(), '720');
+spans('720', .5, .5, .5, .5);                             check('… and left alone', S.q, '720');
+at({ q: '480', list: L('480') }); spans('480', .9, .9, .9); check('only one size: stays', S.q, '480');
 process.exit(fails ? 1 : 0);
 """
 
@@ -71,8 +91,8 @@ node = shutil.which("node")
 if not node:
     print("node not found: skipped")
     sys.exit(0)
-src = "\n".join([consts("START_H", "SLOW_H", "SLOW_FOR", "GOOD_FOR", "CAP_FIRST"),
-                 *map(func, ("atMost", "capInfo", "capSet", "topIndex", "startQuality", "slowLine")), CASES])
+src = "\n".join([consts("START_H", "SLOW_H", "SLOW_FOR", "GOOD_FOR", "CAP_FIRST", "LAG_BAD", "LAG_FIRST"),
+                 *map(func, ("atMost", "capInfo", "capSet", "lagInfo", "lagSet", "lagSpan", "topIndex", "startQuality", "slowLine")), CASES])
 r = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=30)
 print(r.stdout + r.stderr[-1500:])
 print("PASS" if r.returncode == 0 else "FAIL")

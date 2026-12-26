@@ -342,7 +342,8 @@
           // smaller size – let it go and fetch it again bigger (the line
           // has just proved it can), or the better picture waits 30 s
           const list = this.o.rungs();
-          if (list.indexOf(r) < list.indexOf(this.rung)) {
+          // (or a step down for a slow computer: the same, at once)
+          if (list.indexOf(r) < list.indexOf(this.rung) || this.o.soon?.()) {
             const cut = h.t0[Feed.at(h, this.v.currentTime + UP_KEEP) + 1];
             if (cut !== undefined && this.nextT > cut + 1) {
               await this.remove(cut, Math.max(this.ms.duration || 0, this.nextT) + 1);
