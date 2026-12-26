@@ -60,7 +60,7 @@ fi
 # Check if this is a git repository
 if [ ! -d ".git" ]; then
     echo "ERROR: This does not appear to be a Git repository."
-    echo "Please run this script from the root of the pytvProject directory."
+    echo "PyTV is copied with: git clone (see README.MD)"
     exit 1
 fi
 

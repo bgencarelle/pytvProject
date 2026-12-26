@@ -27,6 +27,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "utilities"))
+import pytv_clone  # noqa: E402
 TOOL = [sys.executable, os.path.join(ROOT, "utilities", "pytv_clone.py")]
 fails = 0
 
@@ -509,9 +511,10 @@ def main() -> int:
         check("… another install's services don't count",
               r.stdout.strip() and json.loads(r.stdout.strip().splitlines()[-1])[1] == "config.py", r.stdout[-200:])
 
+        there = pytv_clone.default_remote_repo()[2:]     # (called as this folder is)
         h3 = os.path.join(t, "h3")
         os.makedirs(h3)
-        fresh = os.path.join(h3, "pytvProject")
+        fresh = os.path.join(h3, there)
         code, out = run("push", os.path.join(t, "f2"), "local", env="HOME=" + h3, repo=None)
         check("push to a machine without PyTV: exit 3, says --install", code == 3 and "PyTV isn't on user@box" in out
               and "--install" in out, out[-300:])
@@ -597,7 +600,7 @@ def main() -> int:
         code, out, calls = wizard(os.path.join(t, "f3"), "push\nbox\n22\nweb\n\n\nnone\n\nno\n", "--remote-repo", "")
         check("the wizard: PyTV not there – offers to install it; no: nothing changed",
               code == 0 and "PyTV isn't on box. Install it there?" in out and "nothing changed" in out
-              and not os.path.exists(os.path.join(home, "pytvProject")), out[-400:])
+              and not os.path.exists(os.path.join(home, there)), out[-400:])
 
         print("another disk: staged as links, moved into place; the space checked first")
         nl = os.path.join(t, "nolink")

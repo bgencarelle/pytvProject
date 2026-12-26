@@ -49,7 +49,8 @@ SHOW_OVERLAYS = False
 
 # Path to directory containing video channel files
 # (env PYTV_MOVIES_PATH overrides, e.g. to point at generated test media)
-MOVIES_PATH = os.environ.get("PYTV_MOVIES_PATH", "movies")
+# in PyTV's own folder, wherever that is and wherever it is started from
+MOVIES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.environ.get("PYTV_MOVIES_PATH", "movies"))
 
 # Headless mode for servers/VPS: no window, no sound card needed.
 # Video is rendered off-screen at WINDOWED_SIZE, audio goes to a fakesink

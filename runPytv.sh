@@ -4,6 +4,7 @@
 # Activates venv and runs PyTV.
 # Assumes bootstrap.sh has already been run.
 #
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1      # its own folder, wherever that is
 echo "Starting PyTV..."
 VENV_NAME=".venv"
 
@@ -22,7 +23,7 @@ source $VENV_NAME/bin/activate
 
 # Check if main.py exists
 if [ ! -f "main.py" ]; then
-    echo "main.py not found. Make sure you are in the pytvProject directory."
+    echo "main.py not found. This folder isn't a whole PyTV."
     exit 1
 fi
 
