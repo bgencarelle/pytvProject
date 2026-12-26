@@ -341,9 +341,9 @@ boxes.
 | `utilities/bench.py` | headless CPU, frames, drift, frame error, main-loop CPU, GPU uploads |
 | `utilities/make_test_media.py --audio-sync [--hd]` | noise-audio test channels (`--hd`: 1080p25, for copies) |
 | `utilities/channels_sync.py ids` | timeline ids, to compare machines |
-| `utilities/pytv_clone.py pull/push user@host --preset web/local [--quality 480]/full` (or the menus of `utilities/clone_wizard.sh`) | clone channels (and videos) machine to machine over SSH; checks the reference time matches |
-| `utilities/channels_sync.py compare A B` | two playlists (or channel folders, with their shift): the first entry where they differ – which video, length or card |
+| `sync.sh` | a kiosk or another web server fetches the channels (and videos) over SSH; checks the reference time matches |
+| `utilities/channels_sync.py compare A B` | two `channels.json` (or movies folders): the first entry of each channel where they differ – which video, length or card |
 | `utilities/test_schedule_conformance.py`, `test_guide_conformance.py` | Python and browser schedulers / guides agree |
 | `utilities/test_rate_glide.py` | the browser player's rate trim (`glide()` from `web/player.js`, in node) lands on time against a drifting model clock |
-| `utilities/test_channel_entries.py`, `test_channel_fallback.py` | per-entry tracking; a folder without playlist.json loads as the built channel |
-| `utilities/test_bundle_import.py`, `test_channels_missing.py`, `test_compare_playlists.py` | channel import; `missing`; `compare` |
+| `utilities/test_channel_entries.py`, `test_channels_file.py` | per-entry tracking; `channels.json`, and the channel folders of before read into it |
+| `utilities/test_bundle_import.py`, `test_channels_missing.py`, `test_backup.py`, `test_intake.py` | channel import; `missing`; `backup.sh`; new videos into the library |

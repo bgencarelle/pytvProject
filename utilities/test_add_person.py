@@ -19,6 +19,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import channels_file  # noqa: E402
+import configure  # noqa: E402
 import people  # noqa: E402
 from ordering import natural_sorted  # noqa: E402
 
@@ -70,17 +72,18 @@ def project(top):
 
 def rules(mov, new):
     print("where everyone goes (people.py)")
-    dirs = {1: os.path.join(mov, "chan_01"), 2: os.path.join(mov, "chan_02"), 3: os.path.join(mov, "chan_03")}
-    P = people.look(new, dirs)
+    chans = configure._by_name(channels_file.load(mov))
+    names = {k: [n for n, _ in v] for k, v in chans.items()}
+    P = people.look(new, chans)
     check("who, number, place", (P["who"].lower(), P["number"], P["after"]) == ("petra", "04", "03"), str(P)[:200])
     check("the kinds of channel", P["channels"] == {"1": "question", "2": "person"}, str(P["channels"]))
     check("the missing question", P["missing"] == [2], str(P["missing"]))
     check("captions go along", any(a.endswith(".srt") and "/subs/04_" in b for a, b in P["moves"]), str(P["moves"]))
     for after, place in (("03", 3), ("02", 2), ("01", 1)):
-        P = people.look(new, dirs, "", after)
-        q = natural_sorted(os.listdir(dirs[1]) + [f["names"]["question"] for f in P["files"]])
+        P = people.look(new, chans, "", after)
+        q = natural_sorted(names["1"] + [f["names"]["question"] for f in P["files"]])
         at = [n.split(" - ")[1].split("_")[1].lower() for n in q if n.startswith("Marker 01")]
-        i = [n for n in natural_sorted(os.listdir(dirs[2]) + [f["names"]["person"] for f in P["files"]]) if n[0].isdigit()]
+        i = [n for n in natural_sorted(names["2"] + [f["names"]["person"] for f in P["files"]]) if n[0].isdigit()]
         folk = list(dict.fromkeys(re.search(r"\d\w?_([^_]+)", n)[1].lower() for n in i))
         check(f"after {after}: in place in both", at.index("petra") == place and folk.index("petra") == place, f"{at} {folk}")
     check("room between, twice", people.between("10", "11") == "10m" and people.between("10", "10m") == "10f"
@@ -159,7 +162,7 @@ def main() -> int:
             tv.wait_for_selector("#notice", state="hidden", timeout=8000)
             check("gone by itself when its time is up", True)
             late.close()
-            page.wait_for_function("document.querySelectorAll('#wpls tr').length === 1", timeout=25000)   # (noticed at the next keep-alive)
+            page.wait_for_function("document.querySelectorAll('#wpls tr').length === 1", timeout=40000)   # (noticed at the second keep-alive at the latest: 30 s)
 
             print("add a person")
             page.click("#tabch")
@@ -189,14 +192,15 @@ def main() -> int:
             check("the files are sorted in", os.listdir(new) == [] and
                   os.path.isfile(os.path.join(lib, "all/Marker 01/04_Petra_H264_Marker 1.mp4")) and
                   os.path.isfile(os.path.join(lib, "all/Marker 01/subs/04_Petra_H264_Marker 1.srt")), str(os.listdir(new)))
-            pl = {c: json.load(open(os.path.join(mov, c, "playlist.json")))["files"] for c in ("chan_01", "chan_02", "hidden/Petra")}
-            who = lambda c: [re.search(r"\d\w?_([^_]+)", f)[1].lower() for f in pl[c] if f != "__PAUSE__"]  # noqa: E731
-            check("Questions: after stan at each question", who("chan_01") == "hugo molly stan petra hugo molly stan hugo molly stan petra".split(), str(who("chan_01")))
-            check("Interviews: at the end, in question order", who("chan_02") == ["hugo"] * 3 + ["molly"] * 3 + ["stan"] * 3 + ["petra"] * 2, str(who("chan_02")))
-            st = json.load(open(os.path.join(mov, "hidden/Petra/channel.json")))
-            check("a hidden channel, looks as the one before, a number of its own", len(who("hidden/Petra")) == 2 and st["badge"]["size"] == 5 and st["number"] not in (None, 89), str(st)[:200])
-            check("the real name", json.load(open(os.path.join(mov, "chan_01/channel.json")))["meta"]["names"].get("petra") == "Petra Example")
-            check("all links lead to a file", all(os.path.exists(os.path.join(mov, c, f)) for c in pl for f in pl[c] if f != "__PAUSE__"))
+            store = channels_file.load(mov)
+            pl = {c: [e for e in store.get(c)["play"] if "file" in e] for c in ("1", "2", "~Petra")}
+            who = lambda c: [re.search(r"\d\w?_([^_]+)", e["name"])[1].lower() for e in pl[c]]  # noqa: E731
+            check("Questions: after stan at each question", who("1") == "hugo molly stan petra hugo molly stan hugo molly stan petra".split(), str(who("1")))
+            check("Interviews: at the end, in question order", who("2") == ["hugo"] * 3 + ["molly"] * 3 + ["stan"] * 3 + ["petra"] * 2, str(who("2")))
+            st = store.get("~Petra")
+            check("a hidden channel, looks as the one before, a number of its own", len(who("~Petra")) == 2 and st["badge"]["size"] == 5 and st["number"] not in (None, 89), str(st)[:200])
+            check("the real name", store.get("1")["meta"]["names"].get("petra") == "Petra Example")
+            check("every video leads to a file", all(os.path.exists(store.at(e["file"])) for c in pl for e in pl[c]))
 
             print("the warning only when it matters")
             page.fill("#findq", "zzz")

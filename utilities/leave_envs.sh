@@ -1,5 +1,4 @@
-# leave_envs.sh – sourced by PyTV's scripts (bootstrap.sh, runPytv.sh,
-# utilities/clone_wizard.sh): an active conda environment or another venv
+# leave_envs.sh – sourced by PyTV's scripts (bootstrap.sh, runPytv.sh): an active conda environment or another venv
 # is left out for the script's run, so PyTV uses its own .venv (built from
 # the system's Python, which has GStreamer's bindings) – never conda's
 # python3, or a venv's.  The shell it was started from is not changed.

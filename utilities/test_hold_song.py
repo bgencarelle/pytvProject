@@ -70,9 +70,9 @@ def main() -> int:
     lib = configure.Library(mov, [])
     st = configure.state(lib)
     check("the page shows it, not the empty folder", list(st["channels"]) == ["1"] and st["settings"]["1"]["hold"] == "Hold", str(list(st["channels"])))
-    configure._write_settings(lib, d, st["settings"]["1"])
-    with open(os.path.join(d, "channel.json")) as f:
-        check("saved again: still so", json.load(f).get("hold") == "Hold")
+    with contextlib.redirect_stdout(io.StringIO()):
+        configure.apply(lib, {"channels": {"1": []}, "settings": {"1": st["settings"]["1"]}}, wait_player=False)
+    check("saved again: still so", lib.store().get("1").get("hold") == "Hold" and timeline_id(ChannelManager(mov).channels[1]) == timeline_id(c))
     there = os.path.join(top, "there")
     os.makedirs(there)
     with contextlib.redirect_stdout(io.StringIO()):

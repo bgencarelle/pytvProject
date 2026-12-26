@@ -31,6 +31,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+import channels_file  # noqa: E402
 fails = 0
 VIDS = sorted(n for n in os.listdir(os.path.join(ROOT, "test_movies", "chan_02")) if n.endswith(".mp4"))
 
@@ -188,12 +189,10 @@ def main() -> int:
                 cp.evaluate("[...document.querySelectorAll('button')].find(b => /^save/i.test(b.textContent.trim())).click()")
                 return until(cp, "!S.dirty", 30)
             check("Save", save())
-            hd = os.path.join(m, "hidden", "tucked-away")
-            check("… its folder is hidden/tucked-away, number 2",
-                  os.path.isdir(hd) and not os.path.exists(os.path.join(m, "chan_02"))
-                  and json.load(open(os.path.join(hd, "channel.json"))).get("number") == 2)
+            now = lambda k: channels_file.load(m).get(k)      # noqa: E731
+            check("… it is hidden, number 2", now("~tucked-away") and not now("2") and now("~tucked-away").get("number") == 2)
             check("… and the numbered-less one's number saved",
-                  json.load(open(os.path.join(m, "hidden", "legacy", "channel.json"))).get("number") is not None)
+                  now("~legacy").get("number") is not None)
             other.goto(base + "/player?ch=1")
             check("a viewer who never opened it: 2 is gone", tuned(other, 1) and 2 not in other.evaluate("chanList()"),
                   str(other.evaluate("chanList()")))
@@ -204,7 +203,7 @@ def main() -> int:
             cp.wait_for_timeout(200)
             check("show it again: channel 2", cp.evaluate("'2' in S.plan && !('~tucked-away' in S.plan)"))
             check("Save", save())
-            check("… chan_02 again", os.path.isdir(os.path.join(m, "chan_02")) and not os.path.exists(hd))
+            check("… channel 2 again", now("2") and not now("~tucked-away"))
             other.goto(base + "/player?ch=1")
             check("… everyone's again", tuned(other, 1) and 2 in other.evaluate("chanList()"))
             print("the setup page: web page channels on the Channels tab")

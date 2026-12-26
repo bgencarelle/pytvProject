@@ -76,7 +76,7 @@ def names(items) -> set[str]:
 
 
 def setup(t: str) -> dict:
-    lib = os.path.join(t, "library", "shows")
+    lib = os.path.join(t, "disk", "my", "shows")
     movies = os.path.join(t, "movies")
     os.makedirs(lib)
     for d in ("chan_01", "hidden/EMC"):
@@ -121,7 +121,7 @@ def main() -> int:
         check("complete → exit 0", code == 0 and r and r["complete"], f"exit {code}")
         check("every original found, nothing else asked for",
               r and names(r["found"]) == orig_names and all(n["kind"] == "original" for n in r["found"]))
-        check("both channels, the hidden one too", r and set(r["channels"]) == {"chan_01", "hidden/EMC"})
+        check("both channels, the hidden one too", r and set(r["channels"]) == {"channel 1", "hidden EMC"})
         code, r = js(copies_usb, "--movies", movies, "--quality", "source")
         check("copies don't stand in for originals → exit 1", code == 1 and r and names(r["missing"]) == orig_names,
               f"exit {code}")
@@ -162,7 +162,7 @@ def main() -> int:
         code, r = js(gone, "--movies", movies, "--quality", "source")
         b = next((n for n in (r or {}).get("missing", []) if n["want"].endswith("b.mp4")), None)
         check("one missing → exit 1, named with size and channel",
-              code == 1 and b is not None and b["size"] and b["channels"] == ["chan_01"], f"exit {code}")
+              code == 1 and b is not None and b["size"] and b["channels"] == ["channel 1"], f"exit {code}")
         code, text = run(gone, "--movies", movies, "--quality", "source")
         check("the text report names it", "missing" in text and "b.mp4" in text and text.strip().endswith("incomplete"))
 
@@ -175,8 +175,8 @@ def main() -> int:
         check("two of the same name and size → ambiguous, not found",
               a is not None and len(a["candidates"]) == 2 and "a.mp4" not in names(r["found"]))
         check("ambiguous is not complete → exit 1", code == 1 and r and not r["complete"], f"exit {code}")
-        os.makedirs(os.path.join(amb, "library", "shows"))
-        shutil.copy(os.path.join(lib, "a.mp4"), os.path.join(amb, "library", "shows", "a.mp4"))
+        os.makedirs(os.path.join(amb, "my", "shows"))
+        shutil.copy(os.path.join(lib, "a.mp4"), os.path.join(amb, "my", "shows", "a.mp4"))
         code, r = js(amb, "--movies", movies, "--quality", "source", "--channels", "1")
         check("a third one with the original's path tail → found, not ambiguous",
               r and "a.mp4" in names(r["found"]) and not any(n["want"].endswith("a.mp4") for n in r["ambiguous"]))
@@ -207,11 +207,11 @@ def main() -> int:
         changed = [c for c in changed if not any(c == m or c.startswith(m + os.sep) for m in made)]
         check("movies folder, searched folders and export untouched", not changed, ", ".join(changed[:5]))
 
-        pl = os.path.join(movies, "chan_01", "playlist.json")
+        pl = os.path.join(movies, "channels.json")
         os.remove(pl)
         before = tree(movies)
         code, r = js(usb, "--movies", movies, "--quality", "source")
-        check("a channel without playlist.json: still nothing written",
+        check("the folders of before, no channels.json: still nothing written",
               not os.path.exists(pl) and tree(movies) == before)
         check("… and its videos still counted", code == 0 and r and names(r["found"]) == orig_names, f"exit {code}")
     finally:

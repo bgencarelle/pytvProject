@@ -385,7 +385,7 @@ StartLimitIntervalSec=0
 User=$RUN_USER
 WorkingDirectory=$PROJECT_DIR
 Environment=PYTHONUNBUFFERED=1
-ExecStart=$VENV_PY web_player.py --host $LISTEN_HOST --port $PORT --movies $MOVIES_DIR --build
+ExecStart=$VENV_PY web_player.py --host $LISTEN_HOST --port $PORT --movies $MOVIES_DIR
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOG_FILE

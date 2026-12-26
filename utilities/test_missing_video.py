@@ -21,6 +21,8 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "utilities"))
+from channels_bed import edit  # noqa: E402
 os.environ.update(PYTV_HEADLESS="1", SDL_AUDIODRIVER="dummy")
 import config  # noqa: E402
 from channel_manager import CHANGED_STAMP, ChannelManager, timeline_id  # noqa: E402
@@ -62,8 +64,8 @@ def main() -> int:
     m = build(mov)
     c = m.channels[1]
     st = {"shift": int((c.start_us[1] / 1e6 + 2 - (time.time() - ref)) % (c.total_us / 1e6))}
-    with open(os.path.join(d, "channel.json"), "w") as f:
-        json.dump(st, f)
+    with edit(mov) as store:
+        store.get("1").update(st)
     whole = build(mov).channels[1]
     stan = os.path.join(lib, "02_stan_Marker 1.mp4")
 
@@ -72,13 +74,14 @@ def main() -> int:
     for again in ("the next build", "the one after"):
         got = build(mov).channels[1]
         check(f"{again}: the same schedule, ids and all", got.start_us == whole.start_us and timeline_id(got) == timeline_id(whole)
-              and [os.path.basename(f) for f in got.files] == [*names, "x.mp4"], str(got.files))
-    link = os.path.join(d, names[2])
-    to = os.readlink(link)
-    os.remove(link)
-    check("its link taken out: out of the schedule", len(build(mov).channels[1].files) == 3)
-    os.symlink(to, link)
-    # (its length is measured again)
+              and got.names == [*names, "Marker 2/x.mp4"], str(got.names))
+    with edit(mov) as store:
+        play = store.get("1")["play"]
+        third = play.pop(2)
+    check("taken out of the channel: out of the schedule", len(build(mov).channels[1].files) == 3)
+    with edit(mov) as store:
+        store.data["videos"][third["file"]] = {"us": 0, "size": None}       # (its length is measured again)
+        store.get("1")["play"].insert(2, third)
     check("and put back: in it again", build(mov).channels[1].start_us == whole.start_us)
 
     print("the website")
@@ -137,7 +140,7 @@ def main() -> int:
     print("the local player")
     check("shows the card", bool(shown) and shown[0][1] and shown[0][1][3]["name"] == "Missing video" and
           shown[0][1][0].card_texts[1] == ["Please stand by", "Stanley\nWhat is home?"], str(shown[:1])[:300])
-    check("back: plays it, in step", web.get("local2") == os.path.join(d, names[1]) and abs(web["pos"]) < 0.05, f"{web.get('local2')} {web.get('pos')}")
+    check("back: plays it, in step", os.path.realpath(web.get("local2") or "") == stan and abs(web["pos"]) < 0.05, f"{web.get('local2')} {web.get('pos')}")
     shutil.rmtree(top, ignore_errors=True)
     print("PASS" if not fails else f"{fails} FAILED")
     return 1 if fails else 0

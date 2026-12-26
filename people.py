@@ -8,9 +8,9 @@ play every question in turn ("Marker 01 - 23_karla_…") or every person in turn
 (petra_H264_Marker 1.mov).  look() works out who that is, their number, where
 each file goes and what it is called in each kind of channel; nothing is
 touched.  move() sorts the files in, as part of a Save, and undo() takes that
-back if the Save fails.  A link's name decides its place (ordering.py), so
+back if the Save fails.  A video's name in a channel decides its place, so
 someone put after person 10 of 23 is "10m" in the channels – nobody else's
-links change – while the files keep the next free number.
+names change – while the files keep the next free number.
 """
 from __future__ import annotations
 
@@ -25,19 +25,12 @@ BY_PERSON_RE = re.compile(r"^(\d+[a-z]?) - (.+?) - \d+[a-z]?_([^_\s]+)", re.I)
 MARKER_RE = re.compile(r"marker[\s_-]*0*(\d+)", re.I)
 
 
-def _links(d: str) -> list[str]:
-    try:
-        return [n for n in os.listdir(d) if VIDEO_RE.search(n) and os.path.islink(os.path.join(d, n))]
-    except OSError:
-        return []
-
-
-def channels(dirs: dict) -> tuple[dict, dict, dict]:
+def channels(chans: dict) -> tuple[dict, dict, dict]:
     """({channel: "question" | "person"}, {place key: word}, {question: its folder})
-    of the channel folders *dirs* made of people and questions."""
+    of the *chans* ({channel: [(a video's name in it, its path)]}) made of people and questions."""
     kinds, folk, folders = {}, {}, {}
-    for ch, d in dirs.items():
-        names = _links(d)
+    for ch, videos in chans.items():
+        names = [n for n, _ in videos]
         per = [m for m in map(BY_PERSON_RE.match, names) if m]
         que = [] if per else [m for m in map(BY_QUESTION_RE.match, names) if m]
         if not names or len(per or que) < 0.9 * len(names):
@@ -45,8 +38,8 @@ def channels(dirs: dict) -> tuple[dict, dict, dict]:
         kinds[str(ch)] = "person" if per else "question"
         for m in per or que:
             folk.setdefault((m[1] if per else m[2]).lower(), m[3])
-        for n in names:
-            real = os.path.dirname(os.path.realpath(os.path.join(d, n)))
+        for _, fp in videos:
+            real = os.path.dirname(fp)
             mk = MARKER_RE.search(os.path.basename(real))
             if mk:
                 folders.setdefault(int(mk[1]), real)
@@ -63,9 +56,9 @@ def between(key: str, nxt: str | None) -> str:
     return num + chr((a + b) // 2)
 
 
-def look(folder: str, dirs: dict, who: str = "", after: str = "") -> dict:
+def look(folder: str, chans: dict, who: str = "", after: str = "") -> dict:
     """What adding the person in *folder* means; see the top."""
-    kinds, folk, folders = channels(dirs)
+    kinds, folk, folders = channels(chans)
     if not kinds:
         raise ValueError("no channel here is made of people and questions "
                          "(“Marker 01 - 23_karla_…”) – make those first")

@@ -14,7 +14,6 @@ FPS   = 50
 VIDEO_FPS = 25               # the videos' rate (PAL): the timecode's frames
 
 SINGLE_VID_PAUSE = True
-RUN_PLAYLIST_BUILDER = True
 
 # ── This machine ────────────────────────────────────────────────────────────
 
@@ -169,7 +168,7 @@ OVERLAY_DURATION      = 4.0   # seconds to show overlay after channel change
 # movies/pytv.json {"captions_default": …} (set in configure.py) wins.
 CAPTIONS_DEFAULT      = True
 # Cards between videos for channels that don't choose their own (their
-# channel.json "cards", set on the setup page, wins; so does movies/pytv.json
+# "cards", set on the setup page, wins; so does movies/pytv.json
 # "pause_cards" from older versions).  Off: videos play back to back.
 PAUSE_CARDS           = False
 

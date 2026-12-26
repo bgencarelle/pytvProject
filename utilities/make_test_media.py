@@ -7,7 +7,7 @@ Creates a movies-style folder (default: test_movies/) with
   chan_02   720p24 H.264, two clips
   chan_03   480p30 H.264, 8:9 pixel aspect (4:3 SD, tests aspect handling)
   static_video.mp4  low-res noise + hiss, like utilities/make_static.py
-and writes playlist.json for each channel (with pause cards).
+and channels.json (with pause cards).
 
 Needs the ffmpeg CLI (with libx264).  Your real movies/ folder is never
 touched unless you pass it explicitly as --out.
@@ -84,6 +84,22 @@ def make_static(out: str, secs: float) -> None:
     ])
 
 
+def channels(out: str) -> None:
+    """The folders made here as channels; other channels there stay."""
+    import channels_file
+    from playlist_builder import build
+    store, made = channels_file.load(out), channels_file.from_folders(out)
+    store.new.update(made.new)
+    for key, c in made.items():
+        if store.get(key) is None:
+            store.put(key, c)
+            for e in c.get("play", []):
+                if "file" in e:
+                    store.data["videos"].setdefault(e["file"], made.data["videos"][e["file"]])
+    build(store)
+    store.save()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -117,8 +133,7 @@ def main() -> None:
         sfp = os.path.join(out, "static_video.mp4")
         if a.force or not os.path.exists(sfp):
             make_static(sfp, 30)
-        from playlist_builder import build_all_playlists
-        build_all_playlists(out)
+        channels(out)
         return
 
     chans = dict(CHANNELS, **(UHD if a.uhd else {}))
@@ -137,8 +152,7 @@ def main() -> None:
         print("static_video.mp4")
         make_static(sfp, 30)
 
-    from playlist_builder import build_all_playlists
-    build_all_playlists(a.out)
+    channels(a.out)
     print(f"\nDone.  Run with:  PYTV_MOVIES_PATH={a.out} …")
 
 

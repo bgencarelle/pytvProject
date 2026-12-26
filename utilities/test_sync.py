@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -27,7 +28,8 @@ import sync_client as ku  # noqa: E402
 import sync_server  # noqa: E402
 import web_player  # noqa: E402
 from channel_manager import ChannelManager, timeline_id  # noqa: E402
-from playlist_builder import build_all_playlists  # noqa: E402
+from channels_bed import channel  # noqa: E402
+from channels_file import load  # noqa: E402
 from sync_bed import Bed  # noqa: E402
 
 fails = 0
@@ -52,13 +54,11 @@ def quiet(f, *a, **k):
 def main() -> int:
     top = tempfile.mkdtemp(prefix="pytv-kiosk-")
     lib, mov, there = (os.path.join(top, x) for x in ("lib", "movies", "kiosk"))
-    for d in (lib, os.path.join(mov, "chan_01"), os.path.join(mov, "hidden", "secret")):
+    for d in (lib, mov):
         os.makedirs(d)
     for i, n in enumerate(("a", "b", "c", "x")):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=320x240:r=25:d={4 + i}", "-c:v", "libx264", "-preset", "ultrafast",
                         "-pix_fmt", "yuv420p", os.path.join(lib, n + ".mp4")], check=True)
-    link = lambda n, d="chan_01": os.symlink(os.path.join(lib, n), os.path.join(mov, d, n))     # noqa: E731
-    link("a.mp4"), link("b.mp4"), link("x.mp4", "hidden/secret")
     with open(os.path.join(mov, "pytv.json"), "w") as f:
         json.dump({"remote_key": "do-not-give-away"}, f)
     # lighter copies of a and b, as web_copies.py leaves them (the hidden one's too)
@@ -75,7 +75,9 @@ def main() -> int:
         index[real] = {"src": {"size": so.st_size, "mtime_ns": so.st_mtime_ns}, "orig": {"height": 1080, "kbps": 9000}, "rungs": rungs}
     with open(os.path.join(mov, ".web", "index.json"), "w") as f:
         json.dump(index, f)
-    quiet(build_all_playlists, mov)
+    plays_ = lambda *ns: channel(mov, 1, *(os.path.join(lib, n + ".mp4") for n in ns))     # noqa: E731
+    plays_("a", "b")
+    channel(mov, "~secret", os.path.join(lib, "x.mp4"))
 
     print("the main server lets a machine in")
     # making the account needs root, so it isn't run here: its line is checked
@@ -108,7 +110,7 @@ def main() -> int:
     def ssh(*cmd, opts=()):
         r = subprocess.run([*ku.ssh({"port": bed.port}), *opts, f"{bed.user}@127.0.0.1", *cmd], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
         return r.returncode, r.stdout, r.stderr.decode()
-    rc, raw, err = ssh("pytv-list all")
+    rc, raw, err = ssh("pytv-channels all")
     ls = json.loads(raw)
     names = [f[1] for f in ls["files"]]
     check("with it: the list, without the hidden channel's video", rc == 0 and sum(n.endswith(("a.mp4", "b.mp4")) for n in names) == 2
@@ -120,7 +122,7 @@ def main() -> int:
     secret = os.path.join(top, "secret.txt")
     with open(secret, "w") as f:
         f.write("private")
-    for bad in ("", "sh", "id", "cat " + secret, "pytv-list all; id", "pytv-list all\nid", "pytv-list $(id)", "pytv-list 999", "scp -f " + secret, "/usr/lib/openssh/sftp-server",
+    for bad in ("", "sh", "id", "cat " + secret, "pytv-channels all; id", "pytv-channels all\nid", "pytv-channels $(id)", "pytv-channels 999", "scp -f " + secret, "/usr/lib/openssh/sftp-server",
                 base + secret, base + "../../pytv.json", base + f"all/f/{some}/../../../../pytv.json", base + "all/f/", base + f"all/f/{some} /etc/passwd",
                 f"rsync --server -tLe.LsfxCIvu . all/f/{some}", f"rsync --server --sender --daemon . all/f/{some}", f"rsync --server --sender -tL --rsh=id . all/f/{some}",
                 f"rsync --server --sender -rtL . all/f/{some}", f"rsync --server --sender -tL --log-file=/tmp/x . all/f/{some}", f"rsync --server --sender -tL --files-from=/etc/passwd . all/f/{some}",
@@ -135,13 +137,10 @@ def main() -> int:
     check("no way through to other ports", b"SSH-2.0" not in p.stdout, p)
 
     print("the kiosk")
-    # (it is on this machine too, but mustn't find the website's own files here)
-    same, away = ku.cb._Finder._same, os.path.realpath(lib) + os.sep
-    ku.cb._Finder._same = staticmethod(lambda e, p: not os.path.realpath(p).startswith(away) and same(e, p))
     c, out = quiet(ku.setup, want)
     check("set up", c is None and "lets this machine" in out, (c, out))
     c = json.load(open(ku.CONF))
-    check("a look: something new, nothing fetched", quiet(ku.update, c, there, True)[0] == 10 and not os.path.exists(os.path.join(there, "chan_01")))
+    check("a look: something new, nothing fetched", quiet(ku.update, c, there, True)[0] == 10 and not os.path.exists(os.path.join(there, "channels.json")))
     # cut off in the middle of a video
     cut = next(f for f in ls["files"] if f[1].endswith("a.mp4"))
     coming = os.path.join(os.path.realpath(there), ku.COMING)
@@ -211,20 +210,16 @@ def main() -> int:
     os.remove(os.path.join(top, "broken"))
     check("off: only ours goes", "off" in quiet(ku.nightly, "off", there)[1] and read() == "5 5 * * * backup\n", read())
 
-    link("c.mp4")
-    quiet(build_all_playlists, mov)
+    plays_("a", "b", "c")
     came.clear()
     rc, out = quiet(ku.update, c, there, False)
     check("a video more: only that one comes", rc == 0 and len(came) == 1 and came[0][0].endswith("c.mp4"), (rc, out, came))
     check("in step again", timeline_id(ChannelManager(there).channels[1]) == timeline_id(ChannelManager(mov).channels[1]))
 
     print("broken off, and changed meanwhile")
-    os.remove(os.path.join(mov, "chan_01", "a.mp4"))
-    quiet(build_all_playlists, mov)
-    link("a.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=25:d=9", "-c:v", "libx264", "-preset", "ultrafast",
                     "-pix_fmt", "yuv420p", os.path.join(lib, "c.mp4")], check=True)        # c: another video by the same name
-    quiet(build_all_playlists, mov)
+    plays_("b", "a", "c")
 
     def broken(c, files, movies, arrived):
         """The line goes down once the schedule is here."""
@@ -235,8 +230,8 @@ def main() -> int:
     ku.time = types.SimpleNamespace(**{**vars(time), "sleep": lambda s: time.sleep(min(s, .3))})
     rc, out = quiet(ku.update, c, there, False)
     m = ChannelManager(there)
-    check("no video comes: in step all the same, a card in its place", rc == 1 and timeline_id(m.channels[1]) == timeline_id(ChannelManager(mov).channels[1])
-          and [os.path.basename(f) for f in m.channels[1].files if m.missing(f)] == ["c.mp4"], (rc, out))
+    check("no video comes: in step all the same, with the one it had", rc == 1 and timeline_id(m.channels[1]) == timeline_id(ChannelManager(mov).channels[1])
+          and [os.path.basename(f) for f in m.channels[1].files if m.missing(f)] == [], (rc, out))
     check("… and what was wrong", "no line" in out, out)
     got = quiet(ku.update, c, there, False)[0]
     check("no line at all: said, it plays on", isinstance(got, ku.Stop) and "no line" in str(got) and 1 in ChannelManager(there).channels, got)
@@ -247,6 +242,62 @@ def main() -> int:
     check("run again: the rest, and no new schedule", rc == 0 and "schedule" not in out and not any(m.missing(f) for f in m.channels[1].files), (rc, out))
     check("a file lost here comes again", (os.remove(os.path.join(there, ".web", "b-480.mp4")), quiet(ku.update, c, there, False)[0])[1] == 0
           and os.path.isfile(os.path.join(there, ".web", "b-480.mp4")))
+
+    print("a kiosk from before channels.json")
+    old, away = os.path.join(top, "old"), os.path.realpath(lib)[1:]
+    os.makedirs(os.path.join(old, "chan_01")), os.makedirs(os.path.join(old, "library", away)), os.makedirs(os.path.join(old, ".web"))
+    now = load(mov)
+    pl = [(e["name"], now.length(e)) for e in now.get("1")["play"]]
+    for n, _ in pl:                              # its originals where they came to then; b's only as a copy, its link leads nowhere
+        at = os.path.join(old, "library", away, n)
+        if n != "b.mp4":
+            shutil.copy2(os.path.join(lib, n), at)
+        os.symlink(at if n != "b.mp4" else "/nowhere/" + n, os.path.join(old, "chan_01", n))
+    with open(os.path.join(old, "chan_01", "playlist.json"), "w") as f:
+        json.dump({"files": [n for n, _ in pl], "durations_us": [us for _, us in pl], "cards": ["", "", ""]}, f)
+    m = ChannelManager(old)
+    check("updated, not synced yet: plays the same as ever", timeline_id(m.channels[1]) == timeline_id(ChannelManager(mov).channels[1])
+          and [m.missing(f) for f in m.channels[1].files] == [n == "b.mp4" for n in m.channels[1].names], m.channels[1].files)
+    ls = quiet(ku.ask, c)[0]["files"]
+    for _, rel, size, ns in ls:
+        if rel.startswith("pytv-copies/"):
+            shutil.copy2(os.path.join(mov, ".web", rel.split("/", 1)[1]), os.path.join(old, ".web"))
+    came.clear()
+    ku.fetch = look
+    was, there = there, old
+    rc, out = quiet(ku.update, c, old, False)
+    there, ku.fetch = was, fetch
+    m = ChannelManager(old)
+    check("synced: only the video it never had comes, the others are taken over", rc == 0 and [n for n, _ in came] == [f[1] for f in ls if f[1].endswith("/b.mp4")], (rc, came, out))
+    check("in step, all here", timeline_id(m.channels[1]) == timeline_id(ChannelManager(mov).channels[1]) and not any(m.missing(f) for f in m.channels[1].files))
+    r_ = subprocess.run([*ku.ssh({"port": bed.port}), f"{bed.user}@127.0.0.1", "pytv-list 480"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    check("one that wasn't updated is told so, and gets nothing", r_.returncode == 1 and not r_.stdout and "update it here" in r_.stderr, r_)
+    own = os.path.join(top, "own")               # a server with the originals in a folder of its own
+    os.makedirs(os.path.join(own, "library"))
+    shutil.copytree(lib, os.path.join(top, "ours"))
+    os.symlink(os.path.join(top, "ours"), os.path.join(own, "library", "lib"))
+    with open(os.path.join(top, "ours", "a.mp4"), "ab") as f:
+        f.write(b"!")
+    mine = {n: os.stat(os.path.join(top, "ours", n)).st_mtime_ns for n in os.listdir(os.path.join(top, "ours"))}
+    came.clear()
+    ku.fetch, there = look, own
+    rc, out = quiet(ku.update, c, own, False)
+    ku.fetch, there = fetch, was
+    check("originals in a folder of its own: used, not fetched, nothing there replaced", rc == 0 and not any(n.endswith((".mp4")) and n.startswith("originals/") for n, _ in came)
+          and "left as it is" in out and mine == {n: os.stat(os.path.join(top, "ours", n)).st_mtime_ns for n in mine}, (rc, came, out))
+
+    disk, whole = os.path.join(top, "disk"), os.path.join(top, "whole")     # … and one whose library is a link to a disk
+    os.makedirs(os.path.join(disk, "mine")), os.makedirs(whole)
+    shutil.copy2(os.path.join(lib, "a.mp4"), os.path.join(disk, "mine"))
+    os.symlink(disk, os.path.join(whole, "library"))
+    rc, out = quiet(ku.update, c, whole, False)
+    m = ChannelManager(whole)
+    check("a library that is a link to a disk: the videos go there, its own stay", rc == 0 and not any(m.missing(f) for f in m.channels[1].files)
+          and os.path.isfile(os.path.join(disk, "mine", "a.mp4")) and os.path.islink(os.path.join(whole, "library")), (rc, out))
+
+    asks = set(re.findall(r'SSH_ORIGINAL_COMMAND="([^"$]+)"', open(os.path.join(ROOT, "machines.sh")).read()))
+    check("what machines.sh tries out when it is set up is answered", len(asks) == 1 and all(subprocess.run(
+        [*ku.ssh({"port": bed.port}), f"{bed.user}@127.0.0.1", x], capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.startswith('{"version"') for x in asks), asks)
 
     print("another web server")
     other = os.path.join(top, "server")
@@ -273,7 +324,7 @@ def main() -> int:
     check("the schedule first here too, then a video at a time", seen and len(seen[0][1]) == 3 and len(seen[-1][1]) < 2 and len({t for t, _ in seen}) == 1, (seen, out))
     m, have = ChannelManager(other), web_player.web_copies(os.path.realpath(other))["map"]
     check("in step, the hidden channel too, every video here", rc == 0 and timeline_id(m.channels[1]) == timeline_id(ChannelManager(mov).channels[1])
-          and not os.path.exists(os.path.join(other, "library")) and "secret" in m.hidden and not web_player._missing_now(m), (rc, out))
+          and not os.listdir(os.path.join(other, "library")) and "secret" in m.hidden and not web_player._missing_now(m), (rc, out))
     check("every size for its viewers", sorted(len(v) for v in have.values()) == [1, 1, 1, 2], have)
     room = ku.shutil.disk_usage
     ku.shutil.disk_usage = lambda p: types.SimpleNamespace(free=1000)

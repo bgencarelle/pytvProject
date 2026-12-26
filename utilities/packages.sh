@@ -20,7 +20,7 @@ PYTV_PACKAGES=(
     chrony
     # lighter copies, test videos
     ffmpeg
-    # clones, updates, "every night by itself"
+    # updates, "every night by itself"
     rsync openssh-client openssl cron
 )
 

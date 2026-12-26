@@ -181,7 +181,7 @@ class TVEmulator:
         self._dirty = True
 
         # core state ------------------------------------------------------
-        self.ch_mgr    = ChannelManager(config.MOVIES_PATH)
+        self.ch_mgr    = ChannelManager(config.MOVIES_PATH, start=True)
         self.display.set_shape(self.ch_mgr.screen)   # the site's screen shape, as the browser's
         self.ref_time  = config.REFERENCE_START_TIME
         # the start channel if it is one here (as the browser player), else the first

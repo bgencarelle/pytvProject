@@ -115,7 +115,7 @@ def main() -> int:
               code == 0 and "The code is up to date" in out and "PyTV is up to date" in out
               and "apt-get install" in calls and "pip install -r requirements.txt" in calls
               and "systemctl restart" not in calls, out)
-        check("… an existing movies/: left as it is (no chan_NN folders made)",
+        check("… an existing movies/: left as it is",
               not os.path.exists(os.path.join(w, "movies", "chan_01"))
               and os.path.isdir(os.path.join(w, "movies", "my channel")), out)
 
@@ -194,9 +194,8 @@ def main() -> int:
         env = {"HOME": home, "PATH": f"{stubs}:/usr/bin:/bin", "LOG": log, "LANG": "C.UTF-8"}
         r = subprocess.run(["bash", "-c", "set -e; eval \"$(sed -n '/^# --- 3/,/^# --- 4/p' bootstrap.sh)\""],
                            cwd=f, capture_output=True, text=True, env=env)
-        check("a fresh install: movies/ with chan_01 … chan_57", r.returncode == 0
-              and os.path.isdir(os.path.join(f, "movies", "chan_01"))
-              and os.path.isdir(os.path.join(f, "movies", "chan_57")), r.stdout + r.stderr)
+        check("a fresh install: an empty movies/", r.returncode == 0
+              and os.listdir(os.path.join(f, "movies")) == [], r.stdout + r.stderr)
     finally:
         shutil.rmtree(t, ignore_errors=True)
     print("PASS" if not fails else f"{fails} FAILED")

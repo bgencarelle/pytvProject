@@ -21,9 +21,6 @@ t "nothing active: says nothing, PATH unchanged" '[[ "$out" == "PATH=/usr/local/
 # bash 3.2-ish: set -u in the sourcing script, an empty PATH entry
 out=$(env -i HOME=$HOME PATH="$F/myvenv/bin::/usr/bin:/bin" VIRTUAL_ENV=$F/myvenv bash -uc ". $R/utilities/leave_envs.sh; echo PATH=\$PATH")
 t "set -u, an empty PATH entry: fine" '[[ "$out" == *"PATH=/usr/bin:/bin"* ]]'
-# the wizard with conda active picks the .venv / system python, not conda's
-out=$(env -i HOME=$HOME PATH="$F/miniconda3/bin:/usr/bin:/bin" CONDA_PREFIX=$F/miniconda3 CONDA_EXE=$F/miniconda3/bin/conda CONDA_DEFAULT_ENV=base bash $R/utilities/clone_wizard.sh --help 2>&1 | head -3)
-t "the wizard: says conda is left out" '[[ "$out" == *"left out for this run: conda (base)"* ]]'
 # PyTV's own .venv activated by hand: left too, without a word
 mkdir -p $F/repo/.venv/bin && touch $F/repo/main.py
 out=$(env -i HOME=$HOME PATH="$F/repo/.venv/bin:/usr/bin:/bin" VIRTUAL_ENV=$F/repo/.venv bash -c ". $R/utilities/leave_envs.sh; echo PATH=\$PATH")

@@ -8,7 +8,7 @@ card image, a sound (a file in movies/sounds) and blocks of words placed
 like a channel's title.  The words can say what just played and what
 comes next (CARD_WORDS); both players draw the same card.
 
-Each channel picks its templates with *rules* (channel.json "cards"):
+Each channel picks its templates with *rules* (channels.json "cards"):
 
     {"every": "Classic",            between any two videos ("" = none)
      "folder": "Black",             when the next video is in another
@@ -24,7 +24,7 @@ none when pause cards are off for the site.
 
 playlist_builder.py puts a card (PAUSE_SENTINEL, as long as its template)
 into the timeline wherever one is due and writes its template's name next
-to it (playlist.json "cards").
+to it (channels.json "card").
 """
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ BUILTIN = [
     {"name": "Missing video", "sec": 10.0, "image": True,
      "texts": [{"text": "Please stand by", "size": 9.0, "pos": "c"},
                {"text": "{next_person}\n{next_phrase}", "size": 4.5, "pos": "b3"}]},
-    # a channel that has no videos on purpose (channel.json "hold"), all the time
+    # a channel that has no videos on purpose (channels.json "hold"), all the time
     {"name": "Hold", "sec": 10.0, "image": True,
      "texts": [{"text": "{name}", "size": 9.0, "pos": "c"}]},
 ]
@@ -92,7 +92,7 @@ HOLD_SEC = 3600                          # about how long a hold channel's one c
 
 
 def hold_name(st: dict) -> str | None:
-    """The template a channel without videos shows (channel.json "hold":
+    """The template a channel without videos shows (channels.json "hold":
     true, or a template's name); None: it isn't one."""
     h = st.get("hold") if isinstance(st, dict) else None
     return h if isinstance(h, str) and h else HOLD if h is True else None
@@ -185,7 +185,7 @@ def templates(site: dict, positions) -> dict:
 
 
 def normalize_rules(r, names=None) -> dict:
-    """channel.json "cards" with every key present; templates not in
+    """channels.json "cards" with every key present; templates not in
     *names* (when given) fall back to the default one."""
     r = r if isinstance(r, dict) else {}
     out = dict(RULES_DEFAULT)

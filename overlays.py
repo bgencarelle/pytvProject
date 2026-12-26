@@ -78,12 +78,12 @@ def draw_notice(display, n: dict, font_path) -> None:
 
 
 def draw_no_channels(display, ch_mgr) -> None:
-    """No channels in the movies folder (a fresh install, a clone not done
+    """No channels in the movies folder (a fresh install, nothing fetched
     yet): says so, mid-screen; they play by themselves once they come."""
     sw, sh = display.size
     pt = max(12, sh // 30)
     lines = ["No channels yet", f"in {ch_mgr.root_dir}", "",
-             "configure.py makes them, utilities/clone_wizard.sh brings them –",
+             "configure.py makes them, sync.sh brings them –",
              "they start here by themselves."]
     key = ("no-channels", tuple(lines), pt)
     make = lambda: text_image(lines, get_font(pt), WHITE, BG, pad=(pt, pt // 2), line_gap=4)  # noqa: E731

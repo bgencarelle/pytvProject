@@ -89,7 +89,7 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import config                                   # noqa: E402
-from ordering import channel_videos             # noqa: E402
+import channels_file             # noqa: E402
 import captions                                 # noqa: E402
 from copy_length import set_length              # noqa: E402
 try:                                            # the playlist builder's own measure
@@ -115,7 +115,6 @@ PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "sl
 # copies made before these were kept with each copy
 OLD_CRF = 23
 OLD_MAX = {"1080": 5000, "720": 2500, "480": 1000}
-CHAN_RE = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
 # audio a browser plays inside MP4 – copied as it is; anything else is
 # re-encoded to AAC (which can move it by a few ms, so it is reported)
 COPY_AUDIO = {"aac", "mp3", "opus"}
@@ -159,23 +158,10 @@ def set_colr(fp: str, trc: int = SRGB) -> bool:
 
 
 # ── what the channels play ──────────────────────────────────────────────────
-def channel_dirs(movies: str) -> list[str]:
-    out = [e.path for e in os.scandir(movies)
-           if e.is_dir() and CHAN_RE.match(e.name)]
-    hidden = os.path.join(movies, "hidden")
-    if os.path.isdir(hidden):
-        out += [e.path for e in os.scandir(hidden)
-                if e.is_dir() and not e.name.startswith(".")]
-    return sorted(out)
-
-
 def played_videos(movies: str) -> list[str]:
     """Real paths of every video some channel plays, each once."""
-    seen: dict[str, None] = {}
-    for d in channel_dirs(movies):
-        for rel in channel_videos(d):
-            seen.setdefault(os.path.realpath(os.path.join(d, rel)))
-    return list(seen)
+    store = channels_file.load(movies)
+    return list(dict.fromkeys(os.path.realpath(store.at(e["file"])) for _, c in store.items() for e in c.get("play", []) if "file" in e))
 
 
 COPIES = "pytv-copies"              # the copies' folder (movies/.web leads there)

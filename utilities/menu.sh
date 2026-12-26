@@ -1,5 +1,5 @@
-# menu.sh – questions for the scripts here (sourced: clone_wizard.sh,
-# sync.sh, which define stopped()).  bash 3.2 and up.
+# menu.sh – questions for the scripts here (sourced: sync.sh,
+# which defines stopped()).  bash 3.2 and up.
 
 # menu RESULT "question" default key1 "label1" key2 "label2" …
 # sets the variable RESULT to the key picked

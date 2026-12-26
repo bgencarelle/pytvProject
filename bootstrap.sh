@@ -11,8 +11,8 @@
 # 2. Installs or updates the system dependencies – macOS (Homebrew) or
 #    Linux (APT): GStreamer, OpenGL, chrony (the clock in sync across
 #    devices), ffmpeg.
-# 3. A fresh install: movies/ with the 57 channel folders (chan_01 … chan_57);
-#    an existing one's movies are left as they are.
+# 3. A fresh install: an empty movies/ (the setup page fills it); an existing
+#    one is left as it is.
 # 4. The Python environment (.venv, from the system's Python, which has
 #    GStreamer's bindings; rebuilt if it can't load them) and its packages.
 # 5. After an update, what runs the old code is brought onto the new: the
@@ -22,7 +22,7 @@
 #    Then what changed, old commit → new.
 #
 #   bash bootstrap.sh              # set up, or update
-#   bash bootstrap.sh --no-pull    # this code as it is (the clone: both machines the same commit)
+#   bash bootstrap.sh --no-pull    # this code as it is
 
 # Exit immediately if any command fails
 set -e
@@ -147,7 +147,7 @@ case "$(uname -s)" in
      echo "Installing chrony (keeps the clock in sync across devices)..."
      brew install chrony
 
-     echo "Installing ffmpeg (lighter copies, test videos) and rsync (clones)..."
+     echo "Installing ffmpeg (lighter copies, test videos) and rsync (updates)..."
      brew install ffmpeg rsync
 
      # pygobject3 (the 'gi' module) is built for Homebrew's own Python, so
@@ -185,19 +185,13 @@ esac
 echo "System dependencies installed."
 
 
-# --- 3. Channel Directories (01-57): a fresh install only ---
+# --- 3. The movies folder: a fresh install only ---
 
 if [ -d movies ]; then
     echo "movies/ is there: its channels are left as they are."
 else
-    echo "Creating 57 channel directories (movies/chan_01 to movies/chan_57)..."
     mkdir -p movies
-    for i in $(seq 1 57); do
-        CHAN_DIR=$(printf "chan_%02d" $i)      # chan_01 … chan_57
-        mkdir -p "movies/$CHAN_DIR"
-        touch "movies/$CHAN_DIR/.gitkeep"      # so the empty folder can be kept by Git
-    done
-    echo "Channel directories created."
+    echo "movies/ made."
 fi
 
 
@@ -306,7 +300,8 @@ if [ "$FRESH" = true ]; then
     echo "-------------------------------------"
     echo ""
     echo "To run the application:"
-    echo "1. Add your video files to the 'movies/chan_NN' folders."
+    echo "1. Choose your videos:   .venv/bin/python configure.py"
+    echo "   (or fetch channels from another PyTV server:   bash sync.sh)"
     echo "2. Run:   bash runPytv.sh"
 else
     echo " PyTV is up to date"

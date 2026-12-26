@@ -29,5 +29,4 @@ fi
 
 # Run the main application
 echo "Launching main.py..."
-# The main.py script will automatically run the playlist_builder
 python main.py

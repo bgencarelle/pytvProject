@@ -44,6 +44,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import channel_bundle as cb  # noqa: E402
+import channels_file  # noqa: E402
 import config  # noqa: E402
 from sync_server import QUALITIES  # noqa: E402
 
@@ -77,7 +78,7 @@ def ssh(c: dict, batch: bool = True) -> list[str]:
 def ask(c: dict, batch: bool = True) -> dict:
     """The list of what this machine should have."""
     for again in (True, False):
-        r = subprocess.run([*ssh(c, batch), f"{ACCOUNT}@{c['host']}", f"pytv-list {c['quality']}"], stdout=subprocess.PIPE,
+        r = subprocess.run([*ssh(c, batch), f"{ACCOUNT}@{c['host']}", f"pytv-channels {c['quality']}"], stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, stdin=subprocess.DEVNULL if batch else None, text=True)
         # after a few keys it didn't know, an SSH server hangs up on that address for some seconds
         if not (again and r.returncode == 255 and re.search(r"Connection (closed|reset) by|banner exchange", r.stderr or "")):
@@ -91,13 +92,15 @@ def ask(c: dict, batch: bool = True) -> dict:
         return ls
     except (ValueError, KeyError, TypeError):
         why = ((r.stderr or "").strip().splitlines() or [f"exit {r.returncode}"])[-1]
+        if "only fetches the channels" in why:
+            why = "PyTV is older there: update it on that server first (git pull)"
         raise Stop(f"{c['host']}: {why} – nothing changed, this machine plays on as it is") from None
 
 
 def here(movies: str, rel: str) -> str | None:
     """Where an import puts the file *rel* of an export (None: only read)."""
     top, _, rest = rel.partition("/")
-    base = {cb.COPIES_DIR: os.path.join(movies, cb.WEB_DIR), cb.ORIGINALS_DIR: os.path.join(movies, "library"),
+    base = {cb.COPIES_DIR: os.path.join(movies, cb.WEB_DIR), cb.ORIGINALS_DIR: os.path.join(movies, channels_file.LIBRARY),
             cb.STATIC_DIR: movies}.get(top)
     return cb._in(base, rest) if base and rest else None
 
@@ -108,6 +111,32 @@ def _same(fp: str | None, size: int, mtime_ns: int) -> bool:
     except OSError:
         return False
     return bool(st) and st.st_size == size and abs(st.st_mtime_ns - mtime_ns) < 2_000_000_000
+
+
+def own(movies: str, rel: str) -> bool:
+    """Is the original *rel* in a folder of this machine's own – the library,
+    or its folder there, is a link?"""
+    lib = os.path.join(movies, channels_file.LIBRARY)
+    return os.path.islink(lib) or os.path.islink(os.path.join(lib, rel.split("/")[1]))
+
+
+def moved(movies: str, lack: list) -> list:
+    """The originals of *lack* that are in the library under another name (as
+    before a folder was renamed there) are put in place; the rest."""
+    if os.path.islink(os.path.join(movies, channels_file.LIBRARY)):
+        return lack                              # (nothing is moved in a folder of this machine's own)
+    want = {(os.path.basename(f[1]), f[2]): f for f in lack if f[1].startswith(cb.ORIGINALS_DIR + "/")}
+    used = {os.path.realpath(channels_file.Store(movies).at(x)) for x in channels_file.load(movies).data["videos"]} if want else set()
+    got = set()
+    for top, _, names in os.walk(os.path.join(movies, channels_file.LIBRARY)) if want else ():
+        for n in names:
+            fp = os.path.join(top, n)
+            f = want.get((n, os.path.getsize(fp))) if os.path.isfile(fp) and not os.path.islink(fp) else None
+            if f and f[0] not in got and os.path.realpath(fp) not in used and _same(fp, f[2], f[3]):
+                os.makedirs(os.path.dirname(f[4]), exist_ok=True)
+                os.replace(fp, f[4])
+                got.add(f[0])
+    return [f for f in lack if f[0] not in got]
 
 
 def fetch(c: dict, files: list, movies: str, arrived) -> list:
@@ -186,8 +215,13 @@ def update(c: dict, movies: str, check: bool) -> int:
         dst = here(movies, rel)
         if not dst:
             raise Stop(f"{site} names a file outside its folder: {rel!r}")
-        if not _same(dst, size, mtime_ns):
-            lack.append((*f, dst))
+        if _same(dst, size, mtime_ns):
+            continue
+        if rel.startswith(cb.ORIGINALS_DIR + "/") and os.path.isfile(dst) and own(movies, rel):
+            if os.path.getsize(dst) != size:     # a folder of this machine's own: nothing in it is replaced
+                print(f"⚠ another file is here, left as it is: {dst}")
+            continue
+        lack.append((*f, dst))
     if not new and not lack:
         print(f"up to date ({site})")
         return 0
@@ -204,13 +238,21 @@ def update(c: dict, movies: str, check: bool) -> int:
     # the schedule
     if fetch(c, [f for f in papers if not _same(f[4], f[2], f[3])], movies, lambda f: None):
         return 3
+    data, _, cj = cb.read_source(stage)
+    (man, z), vids = cb.read_bundle(data), (cj or {}).get("videos") or {}
     ok = True
     if new:
-        for _, rel, _, _, dst in lack:       # another original of that name: its length would be the old one's
-            if rel.startswith(cb.ORIGINALS_DIR + "/") and os.path.isfile(dst):
-                os.remove(dst)
-        plan = cb.import_folder(movies, stage, apply=True, later=True)
-        off = [x["dir"] for x in plan["channels"] if not x.get("same")]
+        lib = os.path.join(movies, channels_file.LIBRARY)
+        for top in {f.split("/")[0] for f in man["channels"]["videos"]}:
+            at = os.path.join(lib, top)
+            if os.path.islink(at) and not os.path.exists(at):
+                os.remove(at)                    # a link that leads nowhere: the videos come here
+        cb.install(movies, man, z)
+        lack = moved(movies, lack)
+        cb.index_copies(movies, vids, only=True)
+        cb.changed(movies)
+        ids = cb.timeline_ids(movies)
+        off = [cb.say(k) for k, tl in man["tl"].items() if ids.get(k) != tl]
         ok = not off
         print("the schedule is in: " + ("in step with the website" if ok else "⚠ not the same here: " + ", ".join(off)), flush=True)
         with open(st_fp + ".tmp", "w", encoding="utf-8") as f:
@@ -218,16 +260,13 @@ def update(c: dict, movies: str, check: bool) -> int:
         os.replace(st_fp + ".tmp", st_fp)
 
     # the videos, the smallest first; each plays once it is here
-    data, _, cj = cb.read_source(stage)
-    man, vids = cb.read_bundle(data)[0], (cj or {}).get("videos") or {}
-
     done, told, said, wrong, gone = 0, 0.0, time.monotonic(), "", []
 
     def arrived(f):
         nonlocal done, told, said
         done += f[2]
         if f[1].startswith(cb.COPIES_DIR + "/") and time.monotonic() - told > TELL:
-            cb.index_copies(movies, man, vids)
+            cb.index_copies(movies, vids)
             told = time.monotonic()
         if time.monotonic() - said > 10:
             said = time.monotonic()
@@ -237,17 +276,12 @@ def update(c: dict, movies: str, check: bool) -> int:
     except Stop as e:
         wrong = str(e)
     if lack:
-        cb.index_copies(movies, man, vids)
+        cb.index_copies(movies, vids)
     if wrong:
         print(f"⚠ {wrong}\nthe rest: run it again, it goes on from here; until then a card holds their time")
         return 1
     if gone:
         return 3
-    # a channel's link to a whole folder of originals: put in place once they are all here
-    if any(e["dir"] and not os.path.exists(os.path.join(movies, *x["dir"].split("/"), e["name"]))
-           for x in man["channels"] for e in x["entries"]):
-        plan = cb.import_folder(movies, stage, apply=True)
-        ok = all(x.get("same") for x in plan["channels"])
     shutil.rmtree(stage, ignore_errors=True)
     shutil.rmtree(os.path.join(movies, COMING), ignore_errors=True)
     print("ready: every video is here" if ok else "⚠ every video is here, but not every channel is in step")

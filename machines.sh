@@ -75,9 +75,9 @@ SUDO
         echo "⚠ this server's SSH only lets certain accounts in (AllowUsers / AllowGroups): add $ACCOUNT there"
     fi
     # does it work, all the way, as that account?
-    if ! runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-list 480" "$GATE" self-test 2>/dev/null | head -c 12 | grep -q '^{"version"'; then
+    if ! runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-channels 480" "$GATE" self-test 2>/dev/null | head -c 12 | grep -q '^{"version"'; then
         echo "⚠ the account is there, but fetching the list doesn't work yet:"
-        runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-list 480" "$GATE" self-test 2>&1 >/dev/null | head -5
+        runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-channels 480" "$GATE" self-test 2>&1 >/dev/null | head -5
         exit 1
     fi
 }

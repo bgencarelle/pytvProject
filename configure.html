@@ -316,7 +316,7 @@ function usedNumbers(except, pages = true) {
   return s;
 }
 const freeNumber = (except) => { const u = usedNumbers(except); let n = Math.max(0, ...u) + 1; while (u.has(n)) n++; return Math.min(999, n); };
-// hide a channel (it moves to movies/hidden/<name>, keeping its number) or
+// hide a channel (it keeps its number) or
 // show it again (back to its number); the folder moves when it is saved
 function toggleHidden(k) {
   const st = settingsOf(k);
@@ -739,7 +739,7 @@ function titleEditor(st) {
     ...(t.on ? rows : t.under ? rows.slice(1, 6) : []), ...under);
 }
 
-// ── a channel's metadata block (channel.json "meta"): its own names and phrases,
+// ── a channel's metadata block (channels.json "meta"): its own names and phrases,
 // each video's own line; saved with the channel, as a preset, or as a file
 const csvCell = v => /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
 function csvRows(text) {
@@ -1525,7 +1525,7 @@ function renderFiles() {
       (L.gone_dirs || []).includes(d) ? el('span', { className: 'tag', textContent: 'copies only', title: 'This folder was deleted; the copies of its videos are kept' }) : null,
       used.length ? el('span', { className: 'tag on', textContent: used.map(label).join(', '), title: 'This folder is in these channels' }) : null,
       el('button', { textContent: here ? '✓ folder' : '+ folder', disabled: !canAdd || here || !real,
-                     title: canAdd ? `Add this folder to channel ${to}: it plays every video in it, sub-folders too, in natural order (2 before 10) – videos added to the folder later join in` : 'Pick or create a channel first',
+                     title: canAdd ? `Add this folder to channel ${to}: it plays every video in it, sub-folders too, in natural order (2 before 10) – as it is now` : 'Pick or create a channel first',
                      onclick: () => addFile({ name: d, real, dir: true, src: { root: S.root, rel } }) }),
       el('button', { textContent: '+ each video', disabled: !canAdd, title: canAdd ? `Add the videos directly in this folder to channel ${to} one by one, so you can leave some out` : 'Pick or create a channel first',
                      onclick: () => addFolder(rel) })));
@@ -1812,7 +1812,7 @@ async function addFolder(rel) {
 }
 // ── channels that follow another (a clone that inherits updated settings) ──
 // It has no videos or looks of its own: it plays its source's, with its own
-// time shift (and name).  channel.json {"follow": "1", "shift": …}
+// time shift (and name).  channels.json {"follow": "1", "shift": …}
 const follows = k => (S.settings[k] && S.settings[k].follow) || '';
 function rootOf(k) {                        // what it really plays (null: its source is gone)
   const seen = new Set();
@@ -1856,7 +1856,7 @@ function renderFollower(bar) {
     ...items.map(e => el('div', { className: 'row', style: 'opacity:.7' }, el('span', { className: 'name', textContent: (e.dir ? '📁 ' : '') + e.name }))));
 }
 
-// ── cards between videos: which template when (channel.json "cards") ───
+// ── cards between videos: which template when (channels.json "cards") ───
 const RULE_OFF = '\u0001off';
 function tplSelect(value, none, put, off) {
   const sel = el('select', { onchange: e => { put(e.target.value === RULE_OFF ? null : e.target.value); } },
@@ -2427,11 +2427,16 @@ function planBody() {
 }
 async function save(finish) {
   if (finish && !confirm('Save and close the configuration page?\nTo change channels later, run configure.py again.')) return;
-  if (!await askWatchers()) return;
+  const body = planBody();
+  $('save').disabled = $('finish').disabled = true;
+  try { body.bring = await bringIn(body); }
+  catch (e) { status('⚠ ' + e.message); body.bring = null; }
+  $('save').disabled = $('finish').disabled = false;
+  if (body.bring === null || !await askWatchers()) return;
   $('save').disabled = $('finish').disabled = true;
   status(finish ? 'Saving and closing…' : 'Saving (rebuilding playlists)…');
   try {
-    const r = await api(finish ? 'api/finish' : 'api/save', planBody());
+    const r = await api(finish ? 'api/finish' : 'api/save', body);
     if (finish) {
       $('app').style.display = 'none'; document.querySelector('header').style.display = 'none';
       $('done').style.display = 'block';
@@ -2444,6 +2449,33 @@ async function save(finish) {
     status('Saved.' + (r.notes.length ? '\n' + r.notes.join('\n') : ''));
   } catch (e) { status('⚠ ' + e.message); }
   $('save').disabled = $('finish').disabled = false;
+}
+// new videos from outside the library: copied into it, or used where they are?
+// → true, false, or null (not now)
+async function bringIn(body) {
+  const o = await api('api/outside', body);
+  if (!o.n) return false;
+  const size = b => b < 1e9 ? `${Math.max(1, Math.round(b / 1e6))} MB` : `${(b / 1e9).toFixed(1)} GB`;
+  const yes = await new Promise(done => {
+    const d = $('ask'), end = v => { d.onclose = null; d.close(); done(v); };
+    fill(d, el('h2', { textContent: `${o.n === 1 ? 'A new video isn’t' : `${o.n} new videos aren’t`} in the library` }),
+      el('p', { textContent: `Copy ${o.n === 1 ? 'it' : 'them'} there (${size(o.bytes)}), so everything is in one place? ${o.n === 1 ? 'The file stays where it is' : 'The files stay where they are'}, too.` }),
+      el('pre', { textContent: o.folders.slice(0, 12).join('\n') + (o.folders.length > 12 ? `\n… and ${o.folders.length - 12} more folders` : '') }),
+      el('div', { className: 'crow' }, el('button', { id: 'bringno', textContent: 'Not now', onclick: () => end(null) }),
+        el('button', { id: 'bringlink', textContent: o.n === 1 ? 'Use it where it is' : 'Use them where they are', title: 'If its folder is moved or deleted, it is gone from the channels', onclick: () => end(false) }),
+        el('button', { id: 'bringyes', className: 'primary', textContent: 'Copy into the library', onclick: () => end(true) })));
+    d.onclose = () => done(null);
+    d.showModal();
+  });
+  if (!yes) return yes;
+  let b = await api('api/bring', body);
+  while (b.on) {
+    status(`Copying into the library: ${size(b.done)} of ${size(b.all)}…`);
+    await new Promise(r => setTimeout(r, 700));
+    b = await api('api/bring');
+  }
+  if (b.error) throw new Error(b.error);
+  return true;
 }
 // ── who is watching (the website's /api/status, for this signed-in browser) ──
 const ago = s => s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;

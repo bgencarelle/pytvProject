@@ -16,8 +16,9 @@ from typing import Dict, List, Optional
 
 import captions
 import cards
+import channels_file
 import config
-from ordering import channel_videos, local_file
+from ordering import local_file
 
 # ── timing ────────────────────────────────────────────────────────────────
 TICK_HZ = 1_000_000                    # µ-seconds / second
@@ -25,15 +26,12 @@ TICK_HZ = 1_000_000                    # µ-seconds / second
 # ── sentinels & constants ─────────────────────────────────────────────────
 PAUSE_SENTINEL = "__PAUSE__"
 
-# ── regex helpers ────────────────────────────────────────────────────────
-_CHAN_RE  = re.compile(r"^chan_(\d+)$", re.IGNORECASE)
-# hidden channels: movies/hidden/<name>/ – reachable only by name (a direct
+# hidden channels: reachable only by name (a direct
 # link in the browser player), never by channel up/down
-HIDDEN_DIR = "hidden"
 HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
-# per-channel settings: chan folder/channel.json
+# per-channel settings: beside "play" in movies/channels.json (channels_file.py)
 #   {"up_next": false}        older: the "Card only" card between videos ("cards" wins)
-#   {"card": "card.png"}      pause cards show this image (file in the folder)
+#   {"card": "card.png"}      pause cards show this image (in movies/cards)
 #   {"captions": {"on": false}}               no .srt captions
 #   {"captions": {"font": "X.ttf", "size": 5}} caption font (in movies/fonts)
 #   {"badge": {"text": "CH {n} · Questions", "font": "X.ttf", "size": 6.6,
@@ -64,7 +62,6 @@ HIDDEN_RE  = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 #                             as they are now ("~name": a hidden channel),
 #                             with its own time shift (and name, if set);
 #                             the folder holds no videos
-SETTINGS_FILE = "channel.json"
 # the channel badge: what both players show on a channel change (and,
 # with "always", the whole time); these defaults are the classic green box
 BADGE_DEFAULT = {"text": "CH {n}", "font": None, "size": 6.6,
@@ -75,7 +72,7 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def normalize_badge(b) -> dict:
-    """A channel.json "badge" with every key present and sane."""
+    """A channel's "badge" with every key present and sane."""
     b = b if isinstance(b, dict) else {}
     out = dict(BADGE_DEFAULT)
     if isinstance(b.get("text"), str):
@@ -129,7 +126,7 @@ TITLE_FADE = 0.4                    # s, in and out
 
 
 def normalize_title(t) -> dict:
-    """A channel.json "title" with every key present and sane."""
+    """A channel's "title" with every key present and sane."""
     t = t if isinstance(t, dict) else {}
     out = dict(TITLE_DEFAULT)
     if isinstance(t.get("text"), str):
@@ -209,7 +206,7 @@ SHIFT_MAX = 30 * 86400
 
 
 def normalize_shift(v) -> int:
-    """channel.json "shift" → whole seconds in ±SHIFT_MAX (0: none)."""
+    """A channel's "shift" → whole seconds in ±SHIFT_MAX (0: none)."""
     try:
         v = round(float(v))
     except (TypeError, ValueError, OverflowError):
@@ -218,7 +215,7 @@ def normalize_shift(v) -> int:
 
 
 def normalize_meta(d) -> dict:
-    """A channel's metadata block (channel.json "meta"): its own names and
+    """A channel's metadata block ("meta"): its own names and
     phrases (over the site's), and each video's own line ("" = from the
     file name), by video_key."""
     d = d if isinstance(d, dict) else {}
@@ -405,7 +402,7 @@ def badge_text(badge: dict, label: str, name: str | None = None) -> str:
 # Drawn live in the browser (web/static.js), so nothing has to load while
 # the next channel does.  The defaults are config.py's STATIC_* look; the
 # setup page changes it for the site (movies/pytv.json "transition") or
-# per channel (channel.json, used when tuning *to* that channel).  Sizes
+# per channel (its own settings, used when tuning *to* that channel).  Sizes
 # in px are for a 1080-line screen and scale with it.  The local player
 # plays movies/static_video.mp4, rendered by utilities/make_static.py from
 # the same site look (not the per-channel ones).
@@ -622,16 +619,6 @@ LOADED_STAMP  = ".pytv-loaded"         # web_player.py: "I have that Save" (for 
 CARD_RE       = re.compile(r"\.(png|jpe?g|webp)$", re.IGNORECASE)
 
 
-def _read_settings(dir_path: str) -> dict:
-    """A channel folder's channel.json ({} if none)."""
-    try:
-        with open(os.path.join(dir_path, SETTINGS_FILE), encoding="utf-8") as f:
-            st = json.load(f)
-        return st if isinstance(st, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def _real_near(files: list, i: int, step: int) -> int:
     """The video before (step -1) or after (+1) entry *i*, round the loop."""
     n = len(files)
@@ -656,7 +643,7 @@ def timeline_id(chan) -> str:
     if got and got[0] == key:                 # the overlay asks every frame
         return got[1]
     names = [f if f == PAUSE_SENTINEL else unicodedata.normalize("NFC", os.path.basename(f))
-             for f in chan.files]
+             for f in (chan.names or chan.files)]
     blob = json.dumps([int(chan.total_us), int(getattr(chan, "shift_us", 0) or 0),
                        [int(d) for d in chan.durations_us], names,
                        list(getattr(chan, "cards", None) or [])], separators=(",", ":"))
@@ -673,7 +660,7 @@ class Channel:
     start_us:     List[int] = field(default_factory=list)   # cumulative
     total_us:     int      = 0
 
-    # per-channel settings (channel.json)
+    # per-channel settings
     up_next:      bool          = True
     card:         Optional[str] = None      # image shown on pause cards
     captions:     bool          = True      # show .srt captions if found
@@ -693,9 +680,9 @@ class Channel:
     cards:        List[str]     = field(default_factory=list)  # per entry: its card's template ("" video)
     card_texts:   List[Optional[list]] = field(default_factory=list)  # per card: its words, filled in
     follow:       Optional[str] = None      # plays this channel's ("1", "~name")
-    number:       Optional[int] = None      # a hidden channel's number (channel.json "number")
+    number:       Optional[int] = None      # a hidden channel's number
 
-    dir:          Optional[str] = None      # the channel folder
+    names:        List[str]     = field(default_factory=list)  # per entry: a video's name in this channel
     # its files by their URL name (web_player.py builds it on first use;
     # a reload makes new channels, so it is never stale)
     media:        Optional[dict] = None
@@ -713,44 +700,39 @@ def _abs_us(chan, now: float, ref: float) -> int:
     return int((now - ref) * TICK_HZ) + chan.shift_us
 
 
-def _read_json(fp: str):
-    try:
-        with open(fp, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
-def _channel_of(dir_path: str, data) -> Channel | None:
-    """The Channel a playlist.json's contents describe (None: not one)."""
-    try:
-        files = [PAUSE_SENTINEL if fn == PAUSE_SENTINEL else os.path.join(dir_path, fn)
-                 for fn in data["files"]]
-        cs = data.get("cards")
-        return Channel(files=files, durations_us=data["durations_us"], start_us=data["start_us"],
-                       total_us=data["total_us"],
-                       cards=([str(c or "") for c in cs]
-                              if isinstance(cs, list) and len(cs) == len(files) else []))
-    except Exception:
-        return None
+def _channel_of(store: channels_file.Store, st: dict) -> Channel:
+    """The Channel an entry of channels.json describes."""
+    c, at = Channel(), 0
+    for e in st.get("play", []):
+        video = "file" in e
+        us = store.length(e) if video else int(e["us"])
+        c.files.append(store.at(e["file"]) if video else PAUSE_SENTINEL)
+        c.names.append(e["name"] if video else PAUSE_SENTINEL)
+        c.cards.append("" if video else e["card"])
+        c.durations_us.append(us)
+        c.start_us.append(at)
+        at += us
+    c.total_us = at
+    return c
 
 
 # ── manager ──────────────────────────────────────────────────────────────
 class ChannelManager:
     """
-    Discovers chan_<n> folders and maps wall-clock → (file, intra-offset).
+    Loads the channels (channels_file.py) and maps wall-clock → (file, intra-offset).
     Handles the PAUSE_SENTINEL as a synthetic clip.
     """
 
     # ---------------------------------------------------------------- init
-    def __init__(self, root_dir: str | None = None, write: bool = True) -> None:
-        """*write*: a channel folder without playlist.json gets one built
-        and written (as playlist_builder.py does); False: worked out the
-        same way but nothing written (for tools that only read)."""
+    def __init__(self, root_dir: str | None = None, write: bool = True, start: bool = False) -> None:
+        """*write* False: a movies folder with the channel folders of before
+        and no channels.json is read, but none is written.  *start*: a player
+        that starts – a damaged channels.json doesn't keep it from playing."""
         self.root_dir = os.path.abspath(root_dir or config.MOVIES_PATH)
         self.write = write
+        self.load = channels_file.load_to_start if start else channels_file.load
         self.channels: Dict[int, Channel] = {}
-        self.hidden:   Dict[str, Channel] = {}     # folder name → channel
+        self.hidden:   Dict[str, Channel] = {}     # name → channel
         # site-wide settings: movies/pytv.json (written by configure.py)
         try:
             with open(os.path.join(self.root_dir, GLOBAL_SETTINGS),
@@ -811,42 +793,27 @@ class ChannelManager:
     def _discover(self) -> None:
         if not os.path.isdir(self.root_dir):
             return
-        follows: list = []                      # (key, folder, settings) to resolve
-        for ent in os.scandir(self.root_dir):
-            m = _CHAN_RE.match(ent.name) if ent.is_dir() else None
-            if m:
-                ch_num = int(m.group(1))
-                st = _read_settings(ent.path)
-                if st.get("follow"):
-                    follows.append((ch_num, ent.path, st))
-                    continue
-                chan   = self._load_channel(ent.path, st)
-                if chan.files:
-                    self.channels[ch_num] = chan
-        hidden_root = os.path.join(self.root_dir, HIDDEN_DIR)
-        if os.path.isdir(hidden_root):
-            for ent in sorted(os.scandir(hidden_root), key=lambda e: e.name):
-                if ent.is_dir() and HIDDEN_RE.match(ent.name):
-                    st = _read_settings(ent.path)
-                    if st.get("follow"):
-                        follows.append(("~" + ent.name, ent.path, st))
-                        continue
-                    chan = self._load_channel(ent.path, st)
-                    if chan.files:
-                        self.hidden[ent.name] = chan
+        store = self.load(self.root_dir, self.write)
+        follows: list = []                      # (key, settings) to resolve
+        for key, st in store.items():
+            if st.get("follow"):
+                follows.append((key, st))
+                continue
+            chan = self._load_channel(store, st)
+            if chan.files:
+                if key.startswith("~"):
+                    self.hidden[key[1:]] = chan
+                else:
+                    self.channels[int(key)] = chan
         self._resolve_follows(follows)
-        if os.path.isdir(hidden_root):              # hidden channels' numbers (followers too)
-            for name, chan in self.hidden.items():
-                chan.number = normalize_number(_read_settings(os.path.join(hidden_root, name)).get("number"))
+        for name, chan in self.hidden.items():      # hidden channels' numbers (followers too)
+            chan.number = normalize_number(store.get("~" + name).get("number"))
         for ch, chan in self.channels.items():
             self._card_words(chan, f"{ch:02d}")
         for name, chan in self.hidden.items():
             self._card_words(chan, name)
 
-    def _source(self, key) -> Channel | None:
-        if isinstance(key, int):
-            return self.channels.get(key)
-        key = str(key)
+    def _source(self, key: str) -> Channel | None:
         if key.startswith("~"):
             found = self.find_hidden(key[1:])
             return found[1] if found else None
@@ -856,10 +823,10 @@ class ChannelManager:
         """Channels that follow another: its timeline and looks, their own
         time shift (and name).  A follower of a follower follows its source;
         a loop, or a source that is gone, leaves the channel out."""
-        pending = {k: (d, st) for k, d, st in follows}
+        pending = dict(follows)
         for _ in range(len(pending) + 1):       # sources first, however deep
             done = []
-            for k, (d, st) in pending.items():
+            for k, st in pending.items():
                 src = self._source(str(st["follow"]))
                 if src is None:
                     continue
@@ -867,10 +834,10 @@ class ChannelManager:
                                            shift_us=normalize_shift(st.get("shift")) * TICK_HZ)
                 if isinstance(st.get("name"), str) and st["name"].strip():
                     chan.name = st["name"].strip()[:40]
-                if isinstance(k, int):
-                    self.channels[k] = chan
-                else:
+                if k.startswith("~"):
                     self.hidden[k[1:]] = chan
+                else:
+                    self.channels[int(k)] = chan
                 done.append(k)
             for k in done:
                 del pending[k]
@@ -953,17 +920,12 @@ class ChannelManager:
         return None
 
     # ----------------------------------------------------------- load one
-    def _load_channel(self, dir_path: str, st: dict | None = None) -> Channel:
-        chan = self._load_playlist(dir_path)
-        chan.dir = dir_path
-        st = _read_settings(dir_path) if st is None else st
+    def _load_channel(self, store: channels_file.Store, st: dict) -> Channel:
+        chan = _channel_of(store, st)
         chan.up_next = bool(st.get("up_next", True))
-        if len(chan.cards) != len(chan.files):     # a playlist from before templates
-            every = cards.channel_rules(st, True)["every"] or cards.DEFAULT_TEMPLATE
-            chan.cards = [every if fp == PAUSE_SENTINEL else "" for fp in chan.files]
         card = st.get("card")
         if isinstance(card, str) and CARD_RE.search(card):
-            fp = os.path.join(dir_path, os.path.basename(card))
+            fp = store.picture(card)
             if os.path.isfile(fp):
                 chan.card = fp
         cap = st.get("captions") if isinstance(st.get("captions"), dict) else {}
@@ -997,25 +959,6 @@ class ChannelManager:
                                 [listing_text(today["text"], fp, table, chan.meta["videos"])
                                  for fp in chan.files])
         return chan
-
-    def _load_playlist(self, dir_path: str) -> Channel:
-        cache_fp = os.path.join(dir_path, "playlist.json")
-
-        # 1. cached JSON
-        chan = _channel_of(dir_path, _read_json(cache_fp))
-        if chan is not None:
-            return chan
-
-        # 2. none yet (or broken): built by the playlist builder itself – the
-        # same rules (pause cards, their templates, lengths) as every other
-        # machine's build, never a simpler local version of them
-        if not channel_videos(dir_path):           # an empty channel folder
-            return Channel()
-        from playlist_builder import build_channel_playlist, channel_playlist
-        if not self.write:                         # worked out, not written
-            return _channel_of(dir_path, channel_playlist(dir_path, self.root_dir)) or Channel()
-        build_channel_playlist(dir_path, self.root_dir)
-        return _channel_of(dir_path, _read_json(cache_fp)) or Channel()
 
     # ---------------------------------------------------------------- locate
     def locate(self, ch: int, now: float, ref: float) -> tuple[int, int]:

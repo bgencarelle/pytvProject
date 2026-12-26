@@ -4,7 +4,7 @@
  * Follows the same rules as the local (pygame/GStreamer) player so the two
  * stay in sync:
  *   1. One schedule, from the Python server (/api/schedule): the same
- *      playlist.json µs timeline and the resolved REFERENCE_START_TIME.
+ *      channels.json µs timeline and the resolved REFERENCE_START_TIME.
  *   2. One clock: this page measures its offset to the server (/api/time).
  *   3. One rule: locate() below is a line-for-line port of
  *      ChannelManager.locate(); utilities/test_schedule_conformance.py

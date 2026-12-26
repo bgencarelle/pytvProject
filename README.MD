@@ -20,12 +20,13 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 ## Features
 
 * **Deterministic sync** – playback is fully derived from the wall clock.  
-* **Multi-channel playlists** – auto-loads `movies/chan_NN` directories.  
-* **Pause-aware playlists** – `playlist_builder.py` inserts `__PAUSE__` sentinels.  
-  It only opens videos that are new or changed since the last build (their
-  lengths are kept in each `playlist.json`), and leaves a playlist that
-  comes out the same untouched – so a Save that only changes looks is
-  quick.  `playlist_builder.py --fresh` measures every video again.
+* **All channels in one file** – `movies/channels.json`: every channel, what
+  it plays in which order, the cards between, and each video's length.  The
+  setup page makes it; both players follow it.
+* **Lengths measured once** – at a Save, on the machine whose setup page
+  makes the channels, and only for videos that are new or changed.  Other
+  machines take them as they are.  `playlist_builder.py --fresh` measures
+  every video again.
 * **Cards between videos** – templates made in the setup page (length,
   fades, sound, words such as who is next), picked per channel: between
   videos, at the end of a sub-folder, when the person or question changes.
@@ -81,9 +82,8 @@ installation still lacks.)
 bash bootstrap.sh
 ```
 
-Creates `movies/` with empty channel folders (`chan_01` … `chan_57`); add
-your video files to them, or use the setup page below.  Empty folders are
-not channels.
+Creates an empty `movies/`; choose what the channels play on the setup page
+below, or fetch them from another PyTV server with `bash sync.sh`.
 
 **Updating:** run `bash bootstrap.sh` again, from anywhere.  It brings
 the code up to date (a fast-forward from the branch's upstream), updates
@@ -95,15 +95,32 @@ autostart launcher rewritten if `setup_autostart.sh` changed – and if
 with what changed (old commit → new).  Local changes in the update's
 way, or local commits that went another way: it stops, says what to do,
 and changes nothing.  No network: it says so and sets up the code that
-is there.  An existing `movies/` is left as it is (the 57 empty channel
-folders are made on a fresh install only).  `--no-pull`: the code as it
-is (the clone uses it, so both machines run the same commit).
+is there.  An existing `movies/` is left as it is.  `--no-pull`: the code
+as it is.
 
 An active conda environment (`(base)` in the prompt) or another venv
-doesn't matter: `bootstrap.sh`, `runPytv.sh` and the clone wizard leave
+doesn't matter: `bootstrap.sh` and `runPytv.sh` leave
 it out for their own run (`utilities/leave_envs.sh` – they say so) and
 use PyTV's `.venv`, built from the system's Python, which has
 GStreamer's bindings.  Your shell stays as it was.
+
+#### One place for the videos
+
+`movies/library` is where the videos belong.  It can be a link to a folder on
+a bigger disk – make it before the first channels:
+
+```bash
+ln -s /mnt/disk/videos movies/library
+```
+
+Put new files into a folder there (`rsync -a --progress "My show" you@server:/mnt/disk/videos/`),
+then choose them on the setup page.  A video added from anywhere else: Save
+asks whether to **copy it into the library** (its captions come along, the
+original stays, nothing is written over; on the same disk it takes no more
+room) or to **use it where it is** – the library then has a link to its folder,
+and if that folder is moved or deleted the video is gone from the channels.
+
+Don't rename folders in the library: the channels name the videos by them.
 
 #### Choosing channels in a web page (optional)
 
@@ -122,14 +139,13 @@ press **Finish & close**: changes are saved, playlists rebuilt, and the
 page shuts down (the program exits; nothing keeps listening).  Run it again
 to change channels.  It closes itself after 30 idle minutes too.
 
-* Channels stay `movies/chan_NN` folders; an added video is a link
-  (symlink) to the library file, so nothing is copied and both players work
-  as before.  Files really stored in a channel folder are shown but never
-  deleted or moved.
-* **+ folder** adds a whole folder as one entry: it plays every video in it,
-  sub-folders included, and videos you put in it later join in (after the
-  next Save, or a restart of the player).  **+ each video** adds the
-  videos one by one instead, so some can be left out.
+* The channels are in `movies/channels.json`.  A video there is named by its
+  place in `movies/library` (see *One place for the videos* below).  The last 20 versions of the file are kept in
+  `movies/.channels/`.  Channel folders of older versions (`movies/chan_01` …)
+  are read into it once, when it isn't there yet, and left as they are.
+* **+ folder** adds every video in a folder, sub-folders included, as they are
+  now; videos put in it later are added the same way.  **+ each video** lists
+  them one by one instead, so some can be left out.
 * **Add a person…** (shown in a folder of loose answers named like
   `petra_H264_Marker 1.mov` or `…_Question 1.mov`) adds someone to an
   interview project in one go.  Pick after whom they come (the last one,
@@ -190,7 +206,7 @@ to change channels.  It closes itself after 30 idle minutes too.
     interviewee – the pattern is editable);
   * a **hidden channel** per interviewee, named after the word after the
     number (`hugo`).  Every video is still stored once.
-* **Hidden channels** (`movies/hidden/<name>/`) have a name and a number.
+* **Hidden channels** have a name and a number.
   Nobody finds one by channel up/down, by typing its number or by
   `?ch=<number>` – the browser player opens it only by its link,
   `/player?ch=<name>` (e.g. `https://itow.example.com/player?ch=hugo`; the
@@ -198,11 +214,9 @@ to change channels.  It closes itself after 30 idle minutes too.
   it is theirs**: that browser remembers it, and from then on finds it at
   its number in channel up/down, by its number and in the guides – other
   viewers still don't.  **Any channel can be hidden and shown again**: the
-  **hidden** box beside its number moves it to `movies/hidden/<name>/`
-  (asking for the name in its link; it keeps its number) and back to
-  `chan_<number>` – its videos, looks and card go with it, on Save.  A
-  hidden channel's number is in its `channel.json` (`"number"`); one from
-  before numbers gets the next free one when the page opens (Save keeps
+  **hidden** box beside its number hides it (asking for the name in its
+  link; it keeps its number) and shows it again – its videos, looks and
+  card go with it, on Save.  One from before numbers gets the next free one when the page opens (Save keeps
   it) and until then is reachable only by its link, as before.  Rename
   them in the page.  The local player doesn't show hidden channels.
 * **Four tabs.** **Channels** is the content: the library, which videos
@@ -238,7 +252,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   undoes it), and **+ new template** starts from the one open.  Both
   players draw the same card.
 * **Cards between videos** (per channel, Channel looks tab; `"cards"` in
-  its `channel.json`): which template shows **between videos** (or none –
+  `channels.json`): which template shows **between videos** (or none –
   back to back), **at the end of a sub-folder** (the next video is in
   another folder), **when the person changes**, **when the question
   changes** (the marker number) and **after every Nth video**.  The first
@@ -250,12 +264,12 @@ to change channels.  It closes itself after 30 idle minutes too.
   png/jpg/webp found in the library list (browse to it, or type part of
   its name in **Find**) and set with its **card** or **card for all**
   button.  Copy new images to the server first, e.g. into `movies/`.
-  Stored as `channel.json` plus a `card.<ext>` link in the channel folder.
+  Kept in `movies/cards/`.
 * **Channel name** (per channel): shown in the channel buttons, in the
   player's info (`i`) and wherever its badge says `{name}`.
 * **Time shift** (per channel, on the Channels tab next to its name):
   hours and minutes **ahead** of the clock or **behind** it, up to 30 days
-  (`"shift"` in seconds in its `channel.json`).  A channel 6 h ahead shows
+  (`"shift"` in seconds in `channels.json`).  A channel 6 h ahead shows
   now what it would show in 6 hours; every player – both kinds, and the
   guide's row for it – adds the same shift, so they still agree to the
   frame.  Its button shows ⏱ and the shift; the player's info (`i`) shows
@@ -266,8 +280,8 @@ to change channels.  It closes itself after 30 idle minutes too.
   running a given time ahead of or behind the original, e.g. a second
   channel 6 hours ahead of it.  Press **Save** to make it.  With
   **inherit updated settings** (on by default) the copy keeps following
-  the original: its folder holds only `channel.json`
-  (`{"follow": "1", "shift": 21600}`) and it plays the original's videos
+  the original: `channels.json` has only
+  `{"follow": "1", "shift": 21600}` for it and it plays the original's videos
   with its looks, so whatever is changed there later shows on the copy too
   – no need to clone again.  It keeps its own time shift and name; its
   button shows ↪ and the channel it follows.  **Stop following…** gives it
@@ -324,7 +338,7 @@ to change channels.  It closes itself after 30 idle minutes too.
   Choose one to give a channel all of it at once, or apply it to a whole
   group; deleting a preset leaves channels as they are.  A card image outside the library is
   left out of a preset.
-* **Metadata** (per channel, saved in its `channel.json` as `"meta"`): the
+* **Metadata** (per channel, saved in `channels.json` as `"meta"`): the
   channel's own names and phrases, used before the site's table, and each
   video's own line under the title (empty: the channel's line; `{person}`
   and the rest work in it too).  **re-import from file names** adds the
@@ -344,23 +358,21 @@ to change channels.  It closes itself after 30 idle minutes too.
   channel change to every member.  Your groups
   are kept in `movies/pytv.json` and follow channels you renumber or rename.
 * **A channel's number**: the box beside *Channel* above its videos –
-  type another number and the channel moves there (Save moves its folder,
-  `chan_01` → `chan_04`, with its links, card, settings, groups and the
-  clones that follow it).  A number another channel has offers to swap
+  type another number and the channel moves there on Save, with its videos,
+  card, settings, groups and the clones that follow it.  A number another channel has offers to swap
   the two.  For many at once, *select… → Renumber…* below.
 * **Several channels at once:** **select…** (next to *+ hidden*) turns
   the channel buttons into tick boxes – pick channels one by one, or
   *all*, *none* or the open group – then:
-  * **Remove…** – the picked channels go (real files stored in their
-    folders stay where they are).
+  * **Remove…** – the picked channels go (their videos stay).
   * **Name…** – one pattern for all of them: `{n}` the number, `{i}`
     1, 2, 3 … in channel order, `{first}` the first video's name, `{name}`
     the name now; e.g. `Interview {i}`.  Empty clears the names.
   * **Renumber…** – new numbers for the picked numbered channels, in
     their order: `11` gives 11, 12, 13 …, `10 10` gives 10, 20, 30 ….
     Numbers taken by channels you did not pick are refused; shifting a run
-    (1, 2, 3 → 2, 3, 4) works.  On Save each folder is moved whole
-    (`chan_01` → `chan_02`), its links, card and settings with it.
+    (1, 2, 3 → 2, 3, 4) works.  On Save each moves whole, with its videos, card and
+    settings.
   * **Rename hidden…** – new link names for the picked hidden channels,
     with the same pattern words, e.g. `guest-{i}`.
   Nothing changes on disk until **Save**.
@@ -458,7 +470,7 @@ them on all of them or none.  Other useful settings: `MOVIES_PATH` (env
 bash runPytv.sh
 ```
 
-The script sets up a virtual environment, installs dependencies, runs `playlist_builder.py`, and starts the application.
+The script sets up a virtual environment, installs dependencies, and starts the application.
 
 ### 5. Start by itself (an installation: a kiosk, a Pi)
 
@@ -477,8 +489,7 @@ quit (exit 0) it stays off until the next start.  `touch
 ~/.pytv-autostart-off` keeps it off without removing anything.  `--login`
 uses `raspi-config` on a Raspberry Pi (sudo asks); elsewhere it says
 where your desktop's automatic login is.  Nothing outside your home is
-changed except by `--login`.  The clone (`pytv_clone.py --autostart`,
-or the wizard's last question) sets it up on the receiving machine.
+changed except by `--login`.
 
 ### 6. A kiosk, start to finish
 
@@ -557,7 +568,7 @@ The same channels can be watched in a web browser – on the TV itself
 rules** as the local player, so instances stay in sync with each other:
 
 * the Python server publishes its schedule (`/api/schedule`: the
-  `playlist.json` µs timelines and the resolved `REFERENCE_START_TIME`);
+  `channels.json` µs timelines and the resolved `REFERENCE_START_TIME`);
 * each browser measures its clock offset to the server (`/api/time`);
 * `web/player.js` computes positions with a line-for-line port of
   `ChannelManager.locate()` (checked by `utilities/test_schedule_conformance.py`);
@@ -1121,17 +1132,16 @@ to try for tighter sync are in [docs/SYNC.md](docs/SYNC.md).
 
 #### A video that isn't there
 
-A video of the schedule that this machine doesn't have – left out of a
-clone, on a disk that isn't plugged in – **keeps its place and its length**:
+A video of the schedule that this machine doesn't have – not fetched
+yet, on a disk that isn't plugged in – **keeps its place and its length**:
 for that time both players show the card “Missing video” (“Please stand by”,
 with the person and the question; change it on the setup page's *Cards* tab,
 where “next” means the missing video), and everything after it plays when it
 plays everywhere else.  The channel's timeline id stays the same.  Once the
 file is there it plays again by itself (the local player within seconds, the
-website within a minute).  It holds what the last playlist knew: an import
-links the videos it can't find to where they were, with the other machine's
-lengths.  Taking a video out on the setup page (or its link out of the
-folder) takes its time out too, as ever.  The setup page marks the ones that
+website within a minute).  Its length is in
+`channels.json`, so it holds on any machine.  Taking a video out on the setup
+page takes its time out too, as ever.  The setup page marks the ones that
 aren't there; `channels_sync.py missing` lists them.
 
 #### A channel without videos, and hold songs
@@ -1141,7 +1151,7 @@ and tick **no videos on purpose – show the card**.  It then shows that card
 (“Hold”, or another template) all the time.  Give the card a sound on the
 *Cards* tab and tick **repeat**: a **hold song**, round and round.  Its place
 comes from the schedule, so every screen, local or web, plays the same moment
-of it.  The card “Missing video” can have one too.  In `channel.json`:
+of it.  The card “Missing video” can have one too.  In `channels.json`:
 `"hold": true`, or a template's name; in a template: `"loop": true`.
 
 #### Kiosks and other web servers: the latest channels from the main server
@@ -1195,18 +1205,17 @@ settings, each video's length, cards, the site's settings (not the remote
 key), the fonts and sounds they use – but not the videos: copy those to the
 other machine yourself (rsync, a disk).  **Import** the zip there: each
 video is found again in the library folders (at the same path, or the same
-path under another folder, or by name and size), linked in as the setup
-page would, and every channel is checked – "same timeline" means it plays
+path under another folder, or by name and size), and every channel is checked – "same timeline" means it plays
 in step with the machine it came from.  The import shows what it found
-first and changes nothing until you press *Import these channels*; real
-files in a channel folder are never removed.  Without a browser (a Pi):
+first and changes nothing until you press *Import these channels*; no video
+is ever removed.  Without a browser (a Pi):
 
 ```bash
 python3 utilities/channels_sync.py export channels.zip                    # on the server
 python3 utilities/channels_sync.py import channels.zip --library /media/videos          # a look
 python3 utilities/channels_sync.py import channels.zip --library /media/videos --apply
 python3 utilities/channels_sync.py ids          # each channel's timeline id, to compare
-python3 utilities/channels_sync.py compare A B  # two playlist.json (or channel folders): the first difference
+python3 utilities/channels_sync.py compare A B  # two channels.json (or movies folders): the first differences
 ```
 
 **With the videos** – some channels, some sizes (a Pi that has none of the
@@ -1217,7 +1226,7 @@ folder, not a zip, since the files are big; put it on a USB disk, or
 ```bash
 python3 utilities/channels_sync.py sizes                     # what each choice weighs
 python3 utilities/channels_sync.py export /media/usb/pytv --videos 480
-python3 utilities/channels_sync.py export /media/usb/pytv --videos 720,480 --channels 1,2,hidden/EMC
+python3 utilities/channels_sync.py export /media/usb/pytv --videos 720,480 --channels 1,2,EMC
 python3 utilities/channels_sync.py export /media/usb/pytv --videos source --channels 3
 # on the other machine
 python3 utilities/channels_sync.py import /media/usb/pytv            # a look
@@ -1225,148 +1234,15 @@ python3 utilities/channels_sync.py import /media/usb/pytv --apply
 python3 utilities/channels_sync.py diff /media/usb/pytv              # what plays differently here
 ```
 
-**Step by step:** `utilities/clone_wizard.sh` (bash; macOS's too).
-Every question is a menu: ↑/↓ (or j/k, or the option's number) and
-Enter, nothing to type.  It asks which way (this machine receives or
-sends), the other machine (from `~/.ssh/config`), its ssh port, what to
-bring (a web server; a machine for the local player, with its **max
-quality**: all, 1080p … 180p; the originals; or the settings alone) and
-where the originals go.  PyTV is found on the other machine by itself.
-It then checks both machines and offers what the receiving one is
-missing: PyTV itself (copied there and its `bootstrap.sh` run) or the
-`bootstrap.sh` setup.  With the other questions, before anything runs, it asks what to set up
-on the receiving machine after the clone so it runs by itself: the web
-server (`setup_server.sh`, with a domain – asked there and then – or by
-its address), autostart of the local player (`setup_autostart.sh`, and
-the desktop logging in by itself on a Raspberry Pi), both, or nothing.
-It shows the plan and asks "Is this right?" – or change the machine (and
-its port), what it brings, or what is set up after, and see the plan
-again.  Then it logs in; if that fails (a mistyped machine, the wrong
-port) it shows ssh's error and asks what now – change the machine or the
-port (the likely one first), or try again – instead of starting over.
-Then it checks, shows the look, asks before cloning for real and about
-removing the staging folders; after the clone it sets up what was picked.  ssh logs in
-once for the whole wizard; `sudo` on the other machine asks for its
-password at its own prompt.  Only a machine, port or folder no menu has is typed,
-after picking "other…".  The same clone without questions:
+**Machine to machine**: `bash sync.sh` does all of this over SSH, for a kiosk
+or another web server – see *Kiosks and other web servers* above.
 
-**Machine to machine over SSH** (`utilities/pytv_clone.py`) does the
-export, the copy (rsync, resumable) and the import in one go: `pull` on
-the machine that receives, `push` on the one that sends.
-
-It finds where PyTV is on the other machine: `--remote-repo` if it is
-one, else the folder its `pytv-web` / `pytv-setup` services run in,
-`~/pytvProject`, or a search of its home.  On each machine it finds the
-movies folder its services play (their `--movies`, e.g. `/srv/films` from
-`setup_server.sh --movies`), else `config.py`'s.  Before cloning it shows
-both machines and checks the receiving one:
-
-- its Python environment (`.venv`, made by `bootstrap.sh`);
-- rsync on both;
-- the clock (chrony);
-- the web player's service (`web`) or GStreamer (`local`);
-- both run the same PyTV commit (a newer scheduler can play another
-  timeline).
-
-It says what to fix.  `--check` only does that (exit 0 ready, 3 no PyTV
-there, 4 not set up, 5 no web player service).  `--install` sets the
-receiving machine up first.  A `push` to a machine without PyTV copies
-this repository there (a git bundle at this commit, its `origin` as
-here, so its `bootstrap.sh` can `git pull`) and runs its `bootstrap.sh`,
-whose `sudo` asks for its password there.  On the receiving machine, with or without `--install`:
-
-- `--server` runs `setup_server.sh --setup-always`: the web player and the
-  setup page as services, behind nginx (`--domain NAME`, else reached by its
-  address).
-- `--autostart` runs `setup_autostart.sh`: the local player starts with
-  the desktop, at the local preset's `--quality` (`--login`: the desktop
-  logs in by itself, on a Raspberry Pi).
-
-The wizard asks this with its other questions (the web server's domain
-too) and does it after the clone.  A clone to
-a machine that isn't set up stops and says `--install`.  ssh logs in **once** per run, with a key or the password
-typed at ssh's own prompt (the tool never sees or keeps it).  Every later
-ssh and rsync step goes over that one connection, and it is closed at the
-end (`--no-share`: a fresh login each step).  When it finishes, the
-receiving machine plays in step at once: its players pick the channels up
-by themselves.  Every preset brings the channels, hidden ones included,
-and the site's settings (pages, guides), fonts and sounds:
-
-- **`web`** (the default) – a web server: what the browser player sends.
-  That is each video's copies up to the site's best picture (setup page,
-  `max_quality`; none that small: its lightest), and its original only
-  where the player sends it (best picture `source`, or a video with no
-  copies).  Captions too.  No static video: the browser draws its own.
-- **`local`** – a machine for the local player (a kiosk, a Pi), with the
-  local player's `movies/static_video.mp4` (and its `static_video.json`)
-  and the captions.  `--quality all` (the default): everything, every
-  original and every copy, so the machine can play any size.
-  `--quality 480` (or `1080`, `720`, `360`, `180`): one quality only –
-  one file a video, the one a player set to that size plays: its copy of
-  that size, else the next smaller (none that small: its lightest), or
-  its original where that is no bigger – far less to send.  (The wizard:
-  "Which quality to bring?" – every size, or one.)  Then set `LOCAL_QUALITY = "480"` in that machine's `config.py`
-  (the clone says so; it never edits it).
-- **`everything`** – all of it, for an exact copy of this machine: every
-  original, every copy (every size, past the site's best picture too), the
-  static video and captions – as `local --quality all`, but it doesn't
-  expect the receiving machine to be a web server or a kiosk (it says what
-  each would need; `--server` / `--autostart` set them up).  The wizard:
-  "everything – … an exact copy".
-- `full` – the originals only.
-- `--originals` (with `web`, or `local` up to a size): every original
-  too, besides the copies.  That machine can then serve the originals,
-  make its own copies, or keep them as a backup.  The wizard asks
-  "Bring the original files as well?" for those two.
-- `--no-media` – the channels and settings alone: the receiver finds its
-  own videos with `--library`.
-
-Originals go to `--originals-to DIR` on the receiving machine (default:
-where the last clone put them, else `movies/library`); copies always into
-its `movies/.web`, where its players look.  The receiving machine keeps
-the folders its originals went to (`movies/.pytv-clone.json`): a later
-clone counts what is in any of them as there already and finds it there –
-a `web` clone first, `everything` later, sends only what the first didn't
-bring, wherever its originals were put.  Without `--apply` it only looks: what the export brings by
-kind (copies of each size, originals, captions, static) and in all,
-every file with `--list`, each video the source can't bring (no original
-and no copy there), and the import's plan.  It stops when the two
-`config.py` have a different `REFERENCE_START_TIME` / `REFERENCE_TZ`,
-never sends the remote key and never edits `config.py`.  It ends with
-**`ready: plays in step`** or what isn't ready: a channel on another
-timeline, a video missing, or the receiving machine's clock not synced
-(chrony).  It stages in `movies/.pytv-clone/` on both sides, mirroring each run (an
-older run's files don't come along); `--clean` removes it afterwards.
-Staging takes no space: a file is hard-linked, or – on another disk (a
-`movies/.web` linked to a bigger drive) – staged as a symlink that rsync
-sends as the file.  On the receiving side a file staged on another disk
-than its place is moved there, not copied, so there are never two copies
-at once.  Before anything is sent it checks every disk it writes to on
-the receiving machine (the staging folder, `movies/.web`, the originals'
-folder) has room for what comes, with 0.5 GB to spare, and stops if not;
-the look shows it.  A clone again sends only what changed: rsync
-compares with where the files are now on the receiving machine
-(`--compare-dest`: `movies/.web`, the originals' folder, `movies`), not
-just the staging folder – which the import empties and `--clean`
-removes – so a file the same there (size and time) isn't sent again.
-
-```bash
-python3 utilities/pytv_clone.py pull user@server                          # a web server: a look
-python3 utilities/pytv_clone.py pull user@server --apply                  # … for real
-python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --apply --originals-to /mnt/disk/videos
-python3 utilities/pytv_clone.py pull user@server --preset local --quality 480 --apply  # a Pi: 480p only, one file a video
-python3 utilities/pytv_clone.py pull user@server --ssh "ssh -p 2222"      # another port, key …
-python3 utilities/pytv_clone.py push pi@kiosk.local --check               # is it set up?
-python3 utilities/pytv_clone.py push me@new-vps --install --server --domain tv.example.com --apply
-python3 utilities/pytv_clone.py push pi@kiosk.local --preset local --quality 480 --apply --autostart --login
-```
-
-- `--channels`: all (the default), some or one – `1` or `01`, `chan_01`,
-  `hidden/EMC`, or just `EMC` for a hidden channel.
+- `--channels`: all (the default), some or one – `1`, or `EMC` for a hidden
+  channel (`~EMC` too).
 - `--videos`: `none` (the default: the zip alone), `source` (the
   originals), one or more copy sizes (`480`, `720,480`), `copies` (every
   size there is), `all` (every size and the originals) or `web` (what the
-  browser player sends, as the clone's `web` preset).  `--static` adds the
+  browser player sends).  `--static` adds the
   local player's static video, `--list` lists every file.
 
 The folder holds `channels.zip` (as above), `copies.json` (each video's
@@ -1381,8 +1257,7 @@ no 1080p copy`), not made up.
 The import puts the copies into this machine's `movies/.web` and adds
 them to its index, keyed by where each video is here; the originals go
 into `--originals-to` (default `movies/library`) and are found there.  A
-video whose original is nowhere here becomes **copy only**: it is linked
-where its original was (a link to nothing) and plays from its copies,
+video whose original is nowhere here becomes **copy only**: it plays from its copies,
 with the exported length and captions – as an original deleted after its
 copies were made (see *Deleting the originals*).  Its channel still has
 the same timeline id.  Copies this machine made itself are kept; a copy
@@ -1435,7 +1310,7 @@ machine next to what it plays on the one it came from, and the videos
 missing here or of another length, e.g. on a Pi with `LOCAL_QUALITY = "480"`:
 
 ```
-hidden/Jasper            25 × 480p copy here (original there)  ✓ same timeline
+hidden Jasper            25 × 480p copy here (original there)  ✓ same timeline
 ```
 
 The setup page's *Copy channels* exports and imports the zip alone; under
@@ -1445,8 +1320,7 @@ The timeline id is also in each player's info (**i**): the local player's
 overlay shows `timeline …` next to the total length, the browser's info
 panel too.  Same id, same reference time (`config.py`) and clocks kept
 together (chrony, below) = the same frame on both.  File names sort the
-same way on every machine (Unicode-normalised), and a channel folder
-without a `playlist.json` is built with the same rules as the web server's.
+same way on every machine (Unicode-normalised).
 
 ```bash
 sudo apt install pulseaudio pulseaudio-utils gstreamer1.0-pulseaudio
@@ -1705,15 +1579,13 @@ what to do:
 
 1. **Back up the settings** – a small
    `pytv-settings-<computer>-<date>.tar.gz`: `movies/pytv.json` (looks,
-   guide, presets, names and phrases, groups, card templates …), every
-   channel and hidden channel folder (its `channel.json`, its links to the
-   videos – their order is their names – and its cards), fonts and sounds.
-   Also the small files those links lead to outside the library: the
-   videos' captions (`.srt`, beside them or in `subs/`) and card pictures.
-   No videos.
+   guide, presets, names and phrases, groups, card templates …),
+   `movies/channels.json` (every channel, hidden ones too), the library's
+   links to the videos' folders, card pictures, fonts and sounds, and the
+   videos' captions (`.srt`, beside them or in `subs/`).  No videos.
 2. **Back up the settings and the videos** – the same, and
    `pytv-videos-<computer>-<date>.tar` beside it: every video the channels
-   play (stored in their folders, or where their links lead) and
+   play (stored in the library, or where its links lead) and
    `movies/static_video.mp4`.  It says how big that will be and how much
    room there is first.  The lighter copies are asked about: they can be
    made again with `utilities/web_copies.py`.
@@ -1722,9 +1594,10 @@ what to do:
    channels.  The settings there now are backed up first
    (`pytv-settings-before-import-…`, which is the way back).  Each channel
    in the backup ends up as it was then; channels here that the backup
-   doesn't have are kept unless you say to clear them.  Videos stored in a
-   folder are never touched.  It tells the player, as a Save does, and
-   says which links lead to videos that aren't on this computer.
+   doesn't have are kept unless you say to clear them.  Videos are never touched.
+   It tells the player, as a Save does, and says which videos aren't on
+   this computer.  Backups from before `channels.json` (with channel
+   folders) work too.
 4. **Put the videos back** from a videos backup, each to where it was (the
    library's own into the library); a file already there is kept.
 

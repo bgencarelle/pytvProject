@@ -260,21 +260,11 @@ def _media_table(chan) -> dict:
     t = chan.media
     if t is None:
         t = {}
-        for fp in chan.files + ([chan.card] if chan.card else []):
+        for name, fp in [*zip(chan.names, chan.files), *([(os.path.basename(chan.card), chan.card)] if chan.card else [])]:
             if fp != PAUSE_SENTINEL:
-                t.setdefault(_media_name(chan, fp), fp)
+                t.setdefault(name, fp)
         chan.media = t
     return t
-
-
-def _media_name(chan, fp: str) -> str:
-    """A file's name in its channel's URLs: its path inside the channel
-    folder ("Marker 01/01_hugo.mov" for a video in a linked folder)."""
-    if chan.dir:
-        rel = os.path.relpath(fp, chan.dir)
-        if not rel.startswith(".."):
-            return rel.replace(os.sep, "/")
-    return os.path.basename(fp)
 
 
 def _real(fp: str, memo: dict, hops: int = 0) -> str:
@@ -299,7 +289,7 @@ def _chan_json(chan, media_prefix: str, memo: dict | None = None) -> dict:
     has its real path and captions looked up once."""
     memo = {} if memo is None else memo
     files, names, subs = [], [], []
-    for fp in chan.files:
+    for name, fp in zip(chan.names, chan.files):
         if fp == PAUSE_SENTINEL:
             files.append(None)
             names.append(None)
@@ -313,7 +303,6 @@ def _chan_json(chan, media_prefix: str, memo: dict | None = None) -> dict:
                 srt = captions.find_srt(fp, real)
                 memo[fp] = (real, srt)
             has = chan.captions and srt is not None
-            name = _media_name(chan, fp)          # folder/…/file inside a channel
             subs.append(1 if has else None)      # cue URL: /api/subs + the file's, past /media
             files.append(f"{media_prefix}/{urllib.parse.quote(name)}")
             # shown on cards: the video's own name, not a link's sort prefix
@@ -1386,12 +1375,9 @@ def _cli() -> None:
     ap.add_argument("--remote", action="store_true",
                     help="let /action?cmd=… control connected browsers")
     ap.add_argument("--build", action="store_true",
-                    help="rebuild playlist.json files first")
+                    help="nothing any more (services set up earlier still say it): a start leaves the channels as they are")
     a = ap.parse_args()
-    if a.build:
-        from playlist_builder import build_all_playlists
-        build_all_playlists(a.movies)
-    serve(a.port, ChannelManager(a.movies), a.remote, a.host)
+    serve(a.port, ChannelManager(a.movies, start=True), a.remote, a.host)
 
 
 if __name__ == "__main__":

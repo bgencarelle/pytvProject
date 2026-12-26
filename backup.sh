@@ -11,18 +11,17 @@
 #
 #   1  Settings only – a small pytv-settings-<computer>-<date>.tar.gz:
 #      movies/pytv.json (looks, guide, presets, names and phrases, groups,
-#      card templates …), every channel and hidden channel folder (its
-#      channel.json, its links to the videos – their order is their names –
-#      and its cards), fonts and sounds.  Also the small files the links
-#      lead to outside the library: the videos' captions (.srt) and card
-#      pictures.  No videos.
+#      card templates …), movies/channels.json (every channel, hidden ones
+#      too), the library's links to the videos' folders, card pictures,
+#      fonts and sounds, and the videos' captions (.srt).  No videos.
 #   2  Settings and the videos – the same, and pytv-videos-<…>.tar beside
-#      it: every video the channels play (stored in their folders, or where
-#      their links lead), and movies/static_video.mp4.  Optionally the
+#      it: every video the channels play (stored in the library, or where
+#      its links lead), and movies/static_video.mp4.  Optionally the
 #      lighter copies too (utilities/web_copies.py can make them again).
 #   3  Import settings – from a settings backup, into this library: all of
 #      it, only the site settings (pytv.json, fonts, sounds) or only the
-#      channels.  The settings there now are backed up first.
+#      channels.  The settings there now are backed up first.  Backups
+#      from before channels.json (with channel folders) work too.
 #   4  Put the videos back – from a videos backup, each to where it was;
 #      a file already there is kept.
 #
@@ -73,6 +72,8 @@ case "$MOVIES" in /*) ;; *) MOVIES="$PROJECT_DIR/$MOVIES" ;; esac
 [ -d "$MOVIES" ] || die "no library at $MOVIES (give it with --movies DIR)"
 M="$(cd "$MOVIES" && pwd -P)"                 # its real path: links are resolved against it
 [ "$M" != / ] || die "the library can't be / itself"
+PY="$PROJECT_DIR/.venv/bin/python"; [ -x "$PY" ] || PY=python3
+channels() { "$PY" -B "$PROJECT_DIR/utilities/channels_backup.py" "$@"; }
 OWNER="$(stat -c %u:%g "$M")"
 
 
@@ -98,14 +99,16 @@ done
 # (a folder it may not read is said and passed over)
 lib_find() {
     find "$M" \( -path "$M/pytv-copies" -o -path "$M/.pytv-copies" -o -name '.pytv-moving-*' \
-                 -o -name '.pytv-changed' -o -name '.pytv-loaded' \) -prune -o "$@" || true
+                 -o -name '.pytv-changed' -o -name '.pytv-loaded' -o -path "$M/.channels" \) -prune -o "$@" || true
 }
-# the links in the library and where they lead, when that is outside it
+# the channels' videos outside the library, and where its other links lead (the
+# library's own lead to whole folders: only what is played counts there)
 outside_targets() {
-    lib_find -type l ! -path "$M/.web" -print0 | while IFS= read -r -d '' l; do
+    while IFS= read -r -d '' t; do inside "$t" || printf '%s\0' "$t"; done < "$PLAYED"
+    lib_find -type l ! -path "$M/.web" ! -path "$M/library/*" ! -path "$M/chan_*" ! -path "$M/hidden/*" -print0 | while IFS= read -r -d '' l; do
         t="$(readlink -f -- "$l" 2>/dev/null)" || continue
         if [ -e "$t" ] && ! inside "$t"; then printf '%s\0' "$t"; fi
-    done | sort -zu
+    done
 }
 # a video's captions: name.srt, name.<lang>.srt, beside it or in subs/
 srts_of() {
@@ -118,8 +121,20 @@ srts_of() {
 }
 
 # ── the lists: absolute paths, NUL-separated ────────────────────────────────
+old_cards() {        # card pictures the channel folders of before link to
+    lib_find -type l \( -path "$M/chan_*" -o -path "$M/hidden/*" \) -print0 | while IFS= read -r -d '' l; do
+        t="$(readlink -f -- "$l" 2>/dev/null)" || continue
+        if [ -f "$t" ] && ! inside "$t" && ! is_video "$t"; then printf '%s\0' "$t"; fi
+    done
+}
 settings_list() {    # the library without its videos, and small files outside it
-    lib_find \( -type l -o -type d -o \( -type f ! -iregex "$VID" \) \) -print0
+    if [ -f "$M/channels.json" ]; then      # (the channel folders of before: only captions stored in them)
+        lib_find \( -path "$M/chan_*" -o -path "$M/hidden" -o -path "$M/hidden/*" \) \( -type f \( -iname '*.srt' -o -iname '*.vtt' \) -print0 -o -true \) \
+            -o \( -type l -o -type d -o \( -type f ! -iregex "$VID" \) \) -print0
+    else
+        lib_find \( -type l -o -type d -o \( -type f ! -iregex "$VID" \) \) -print0
+        old_cards
+    fi
     outside_targets | while IFS= read -r -d '' t; do
         if [ -d "$t" ]; then find "$t" -type f -iregex "$SMALL" -print0 || true
         elif is_video "$t"; then srts_of "$t"
@@ -218,7 +233,7 @@ do_backup() {   # $1 = videos too
     local inner
     inner="$(lib_find -type f -iregex "$VID" -print0 | tr -cd '\0' | wc -c)"
     if [ "$1" != yes ] && [ "$inner" -gt 0 ]; then
-        say "Note: $inner video(s) are stored in the library's folders themselves – a settings"
+        say "Note: $inner video(s) are stored in the library itself – a settings"
         say "backup doesn't have them (choose 2 for the videos too)."
     fi
 }
@@ -242,6 +257,12 @@ pick_backup() {   # pick_backup pattern → prints a file
     printf '%s' "$(cd "$(dirname -- "$f")" && pwd -P)/$(basename -- "$f")"
 }
 
+own_channels() {      # what channels_backup.py wrote
+    [ "$(id -u)" -eq 0 ] || return 0
+    own "$M/channels.json"; own "$M/library"
+    find "$M/library" -type l -exec chown -h "$OWNER" {} + 2>/dev/null || true
+    for d in "$M/cards" "$M/.channels"; do [ ! -d "$d" ] || chown -hR "$OWNER" "$d" 2>/dev/null || true; done
+}
 own() { if [ "$(id -u)" -eq 0 ]; then chown -h "$OWNER" -- "$1" 2>/dev/null || true; fi; }
 # one thing from the backup (relative to library/) into the library: links
 # are made again, files copied; a real file or folder here is never replaced
@@ -264,15 +285,6 @@ put() {
         cp -p -- "$s" "$d" && own "$d"
     fi
 }
-# a channel folder here: its links and settings go (videos stored in it stay)
-clear_channel() {
-    local d="$M/$1"
-    [ -d "$d" ] && [ ! -L "$d" ] || return 0
-    find "$d" -type l -delete
-    rm -f -- "$d/channel.json" "$d/playlist.json"
-    rmdir -- "$d" 2>/dev/null || true
-}
-
 do_import() {
     local f; f="$(pick_backup 'pytv-settings-*.tar.gz')"
     X="$TMP/x"; mkdir -p "$X"
@@ -285,6 +297,8 @@ do_import() {
         while IFS= read -r -d '' lp && IFS= read -r -d '' lt; do
             case "/$lp/" in */../*|*/./*|//) continue ;; esac
             LINK["$lp"]="$lt"
+            mkdir -p -- "$X/library/$(dirname -- "$lp")"
+            if [ -L "$X/library/$lp" ] || [ ! -e "$X/library/$lp" ]; then ln -sfn -- "$lt" "$X/library/$lp"; fi
         done < "$X/pytv-links"
     fi
     say ""
@@ -294,21 +308,15 @@ do_import() {
     say "  3) only the channels (and hidden channels)"
     local scope; scope="$(ask "Which? [1]" 1)"
     case "$scope" in 1|2|3) ;; *) die "1, 2 or 3" ;; esac
-    # what is in the backup, per kind
-    local chans=() site=() e
+    # the site settings in the backup
+    local site=() e
     while IFS= read -r -d '' e; do
         e="${e#"$X/library/"}"
-        case "$e" in chan_*|hidden) chans+=("$e") ;; *) site+=("$e") ;; esac
+        case "$e" in chan_*|hidden|library|cards|channels.json|.channels) ;; *) site+=("$e") ;; esac
     done < <(find "$X/library" -mindepth 1 -maxdepth 1 -print0 | sort -z)
     # channels here the backup doesn't have
-    local extra=()
-    if [ "$scope" != 2 ]; then
-        while IFS= read -r -d '' e; do
-            e="${e#"$M/"}"
-            [ -e "$X/library/$e" ] || [ -L "$X/library/$e" ] || extra+=("$e")
-        done < <(find "$M" -mindepth 1 -maxdepth 1 -name 'chan_*' -print0
-                 if [ -d "$M/hidden" ]; then find "$M/hidden" -mindepth 1 -maxdepth 1 -print0; fi)
-    fi
+    local extra=""
+    if [ "$scope" != 2 ]; then extra="$(channels extra "$M" "$X/library")" || die "can't read the backup's channels – nothing changed"; fi
     say "The page's settings are replaced by the backup's: close the setup page now (or reload it afterwards)."
     yes_no "Go ahead?" y || { say "Nothing changed."; return; }
     mkdir -p "$OUT" && own "$OUT"
@@ -316,23 +324,17 @@ do_import() {
     local before; before="$(backup_settings pytv-settings-before-import "not in this backup")"
     say "  $before"
 
-    local tops=()
-    case "$scope" in 1) tops=("${chans[@]}" "${site[@]}") ;; 2) tops=("${site[@]}") ;; 3) tops=("${chans[@]}") ;; esac
-    if [ "$scope" != 2 ]; then          # the backup's channels as they were: no links of today's left over
-        while IFS= read -r -d '' e; do clear_channel "${e#"$X/library/"}"; done \
-            < <(find "$X/library" -mindepth 1 -maxdepth 1 -name 'chan_*' -print0
-                if [ -d "$X/library/hidden" ]; then find "$X/library/hidden" -mindepth 1 -maxdepth 1 -print0; fi)
-        if [ "${#extra[@]}" -gt 0 ]; then
-            say "Here, not in the backup: ${extra[*]}"
-            if yes_no "Clear them? (their links and settings go; videos stored in them stay)" n; then
-                for e in "${extra[@]}"; do clear_channel "$e"; done
-            fi
-        fi
+    local n=0 t p drop=""
+    if [ "$scope" != 3 ]; then
+        for t in "${site[@]}"; do
+            while IFS= read -r -d '' p; do put "${p#"$X/library/"}"; n=$((n + 1)); done < <(find "$X/library/$t" -print0)
+        done
     fi
-    local n=0 t p
-    for t in "${tops[@]}"; do
-        while IFS= read -r -d '' p; do put "${p#"$X/library/"}"; n=$((n + 1)); done < <(find "$X/library/$t" -print0)
-    done
+    if [ "$scope" != 2 ] && [ -n "$extra" ]; then
+        say "Here, not in the backup:"
+        printf '%s\n' "$extra" | sed 's/^/  /'
+        if yes_no "Clear them? (their videos stay)" n; then drop=--drop; fi
+    fi
     say "  $n item(s) put in place."
     # the small files outside the library (captions, card pictures) that are missing here
     if [ -d "$X/outside" ] && [ "$scope" != 2 ]; then
@@ -348,15 +350,20 @@ do_import() {
             done
         fi
     fi
+    if [ "$scope" != 2 ]; then
+        # card pictures and what is stored in the library beside the videos, then the channels
+        while IFS= read -r -d '' p; do
+            t="${p#"$X/library/"}"
+            mkdir -p -- "$(dirname -- "$M/$t")" && own "$(dirname -- "$M/$t")"
+            put "$t"
+        done < <(for t in cards library; do [ ! -d "$X/library/$t" ] || find "$X/library/$t" -type f -print0; done
+                 find "$X/library" \( -path "$X/library/chan_*" -o -path "$X/library/hidden/*" \) -type f \( -iname '*.srt' -o -iname '*.vtt' \) -print0)
+        channels put "$M" "$X/library" $drop || die "the channels could not be put in place; those there are as they were (undo the rest: import $(basename "$before"))"
+        own_channels
+    fi
     touch "$M/.pytv-changed" && own "$M/.pytv-changed"     # the player picks it up, as after a Save
-    local broken; broken="$(lib_find -xtype l -print | wc -l)"
     say ""
     say "Imported."
-    if [ "$broken" -gt 0 ]; then
-        say "$broken link(s) lead to videos that aren't on this computer, e.g.:"
-        lib_find -xtype l -print | head -3 | while IFS= read -r p; do say "  ${p#"$M/"} → $(readlink -- "$p")"; done
-        say "Put the videos back (4, from its videos backup) or fix those channels on the setup page."
-    fi
     say "If a player doesn't follow:  sudo systemctl restart pytv-web"
     say "Undo:  import $(basename "$before")"
 }
@@ -377,6 +384,10 @@ do_videos() {
     touch "$M/.pytv-changed" && own "$M/.pytv-changed"
     say "Done."
 }
+
+# the videos the channels play, wherever they are
+PLAYED="$TMP/played"
+channels files "$M" > "$PLAYED" || warn "the channels can't be read: their videos and captions outside the library are left out"
 
 # where backups go: --to, or pytv-backups beside the media – in the parent of
 # the folder the videos are in (where the links lead), on their disk, as

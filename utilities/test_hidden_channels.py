@@ -23,6 +23,9 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "utilities"))
+from channels_bed import channel, edit  # noqa: E402
+from channels_file import load  # noqa: E402
 fails = 0
 
 
@@ -75,7 +78,7 @@ def main() -> int:
 
         print("numbers")
         hn = cm.hidden_numbers()
-        check("a hidden channel's number (channel.json)", hn.get(5) == "secret", str(hn))
+        check("a hidden channel's number", hn.get(5) == "secret", str(hn))
         check("a follower keeps its own number", hn.get(8) == "follower")
         check("at a channel's or the guide's number: none", "clashes" not in hn.values() and "onguide" not in hn.values())
         check("two at one number: the first by name", hn.get(6) == "aa" and "bb" not in hn.values())
@@ -101,8 +104,8 @@ def main() -> int:
               three.get("6", {}).get("label") == "aa" and three.get("8", {}).get("label") == "follower"
               and three.get("-1", {}).get("label") == "clashes", str({k: c.get("label") for k, c in three.items()}))
         v1 = web_player.site_version(cm)
-        with open(os.path.join(m, "hidden", "secret", "channel.json"), "w") as f:
-            json.dump({"number": 7, "name": "Secret"}, f)
+        with edit(m) as s:
+            s.get("~secret")["number"] = 7
         cm2 = manager(m)
         check("a new number: a new version (open players fetch the schedule again)",
               web_player.site_version(cm2) != v1 and get.__call__ and
@@ -111,19 +114,15 @@ def main() -> int:
         print("the setup page: hide and show again")
         import configure
         lib = configure.Library(m, [])
-        # a channel with a card and a link into the movies folder (relative)
-        os.makedirs(os.path.join(m, "library"))
-        shutil.copy(os.path.join(ROOT, "test_movies", "chan_02", VIDS[1]), os.path.join(m, "library", VIDS[1]))
-        c3 = chan(m, "chan_03")
-        os.symlink(os.path.relpath(os.path.join(m, "library", VIDS[1]), c3), os.path.join(c3, VIDS[1]))
         card = os.path.join(t, "card.png")
         from PIL import Image
         Image.new("RGB", (8, 8), "red").save(card)
-        os.symlink(card, os.path.join(c3, "card.png"))
-        with open(os.path.join(c3, "channel.json"), "w") as f:
-            json.dump({"name": "Three", "card": "card.png"}, f)
-        manager(m)
-        keep = [{"keep": n} for n in sorted(os.listdir(c3)) if n.endswith(".mp4")]
+        channel(m, 3, *(os.path.join(ROOT, "test_movies", "chan_02", v) for v in VIDS[:2]), name="Three")
+        with edit(m) as s:
+            s.get("3")["card"] = s.add_picture(card)
+        get3 = lambda k: load(m).get(k) or {}      # noqa: E731
+        plays = lambda c: [os.path.isfile(load(m).at(e["file"])) for e in c.get("play", []) if "file" in e]      # noqa: E731
+        keep = [{"keep": e["name"]} for e in get3("3")["play"] if "file" in e]
         base = {"channels": {"1": [{"keep": VIDS[0]}], "2": [{"keep": VIDS[0]}]},
                 "hidden": {n: [{"keep": VIDS[0]}] for n in ("secret", "legacy", "clashes", "onguide", "aa", "bb")},
                 "settings": {"~secret": {"number": 7, "name": "Secret"}, "~aa": {"number": 6}, "~bb": {"number": 6},
@@ -136,17 +135,13 @@ def main() -> int:
         plan["moves"] = [{"from": "3", "to": "~three"}]
         with contextlib.redirect_stdout(io.StringIO()):
             notes = configure.apply(lib, plan, wait_player=False)
-        h3 = os.path.join(m, "hidden", "three")
-        st = json.load(open(os.path.join(h3, "channel.json")))
-        check("hidden: the folder moved", os.path.isdir(h3) and not os.path.exists(c3), "; ".join(notes))
-        check("… its number and name kept", st.get("number") == 3 and st.get("name") == "Three", str(st))
-        check("… its links play (the relative one re-pointed)",
-              all(os.path.isfile(os.path.join(h3, e["keep"])) for e in keep), str(os.listdir(h3)))
-        check("… its card kept", os.path.isfile(os.path.join(h3, "card.png")))
-        check("… a hidden channel without a number got one (Save)", json.load(open(os.path.join(
-            m, "hidden", "legacy", "channel.json"))).get("number") == 11)
-        check("… a follower keeps its number", json.load(open(os.path.join(
-            m, "hidden", "follower", "channel.json"))).get("number") == 8)
+        st = get3("~three")
+        check("hidden: moved", st and not get3("3"), "; ".join(notes))
+        check("… its number and name kept", st.get("number") == 3 and st.get("name") == "Three", str(st)[:200])
+        check("… its videos play", plays(st) == [True] * len(keep), str(st)[:200])
+        check("… its card kept", os.path.isfile(load(m).picture(st["card"])))
+        check("… a hidden channel without a number got one (Save)", get3("~legacy").get("number") == 11)
+        check("… a follower keeps its number", get3("~follower").get("number") == 8)
         cm3 = manager(m)
         check("… out of the local lineup, at 3 for viewers who open it",
               3 not in cm3.all_numbers() and cm3.hidden_numbers().get(3) == "three")
@@ -157,10 +152,9 @@ def main() -> int:
         plan["moves"] = [{"from": "~three", "to": "3"}]
         with contextlib.redirect_stdout(io.StringIO()):
             configure.apply(lib, plan, wait_player=False)
-        st = json.load(open(os.path.join(c3, "channel.json")))
-        check("shown again: back at 3, links and card", os.path.isdir(c3) and not os.path.exists(h3)
-              and all(os.path.isfile(os.path.join(c3, e["keep"])) for e in keep)
-              and os.path.isfile(os.path.join(c3, "card.png")), str(os.listdir(c3)))
+        st = get3("3")
+        check("shown again: back at 3, videos and card", st and not get3("~three") and plays(st) == [True] * len(keep)
+              and os.path.isfile(load(m).picture(st["card"])), str(st)[:200])
         check("… no hidden number left in it", "number" not in st and st.get("name") == "Three", str(st))
         check("… in the local lineup again", 3 in manager(m).all_numbers())
 
@@ -172,8 +166,8 @@ def main() -> int:
                 configure.apply(lib, plan, wait_player=False)
             check("hiding onto a hidden channel that exists: refused", False)
         except ValueError as e:
-            check("hiding onto a hidden channel that exists: refused", "taken" in str(e), str(e))
-        check("… nothing moved", os.path.isdir(c3) and os.path.isdir(os.path.join(m, "hidden", "secret")))
+            check("hiding onto a hidden channel that exists: refused", "there already" in str(e), str(e))
+        check("… nothing moved", get3("3") and get3("~secret").get("name") == "Secret")
     finally:
         shutil.rmtree(t)
     print("PASS" if not fails else f"{fails} FAILED")

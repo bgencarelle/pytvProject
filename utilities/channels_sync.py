@@ -7,7 +7,7 @@ offline (the export goes over on a USB disk, rsync …).
 
     python3 utilities/channels_sync.py export channels.zip                 # the channels, no videos
     python3 utilities/channels_sync.py export /media/usb/pytv --videos 480 # … and their 480p copies
-    python3 utilities/channels_sync.py export DIR --videos 720,480 --channels 1,2,hidden/EMC
+    python3 utilities/channels_sync.py export DIR --videos 720,480 --channels 1,2,EMC
     python3 utilities/channels_sync.py export DIR --videos source          # … and the originals
     python3 utilities/channels_sync.py import DIR|ZIP [--library DIR …]    # dry run
     python3 utilities/channels_sync.py import DIR|ZIP [--library DIR …] --apply
@@ -17,10 +17,10 @@ offline (the export goes over on a USB disk, rsync …).
     python3 utilities/channels_sync.py missing /media/a /media/b --quality source --json
     python3 utilities/channels_sync.py sizes [--channels …]   # what each --videos choice weighs
     python3 utilities/channels_sync.py ids [--movies movies]  # timeline ids, to compare by eye
-    python3 utilities/channels_sync.py compare A B   # two playlist.json (or channel folders): the first difference
+    python3 utilities/channels_sync.py compare A B   # two channels.json (or movies folders): where they differ
 
---channels: all (the default), some or one: numbers (1 or 01), folder
-names (chan_01, hidden/EMC) or a hidden channel's name (EMC).
+--channels: all (the default), some or one: numbers, or a hidden channel's
+name (EMC).
 
 --videos: none (the default: the zip alone), source (the originals), one
 or more copy sizes (480, or 720,480: utilities/web_copies.py's copies),
@@ -58,8 +58,8 @@ nothing.  Exit 0 complete, 1 missing or ambiguous, 2 bad input.
 --library: where this machine keeps the videos (as configure.py --library),
 searched for each video by the tail of its old path, then by name and size.
 --no-site keeps this machine's site settings (movies/pytv.json); the remote
-key is never carried over.  --remove-others empties channels here that the
-export doesn't have (their links and settings; real files stay).
+key is never carried over.  --remove-others takes channels off here that the
+export doesn't have (no video is deleted).
 
 After an import every channel says "same timeline" or "timeline differs":
 a difference means a video is missing or is not the same file (another
@@ -87,7 +87,7 @@ def main() -> int:
     ap.add_argument("what", choices=["export", "import", "diff", "sizes", "ids", "missing", "compare"])
     ap.add_argument("paths", nargs="*", help="the export (a .zip, or a folder); missing: the folders to search")
     ap.add_argument("--movies", default=os.path.join(ROOT, getattr(config, "MOVIES_PATH", "movies")))
-    ap.add_argument("--channels", action="append", help="only these channels (1,2,hidden/EMC; repeatable)")
+    ap.add_argument("--channels", action="append", help="only these channels (1,2,EMC; repeatable)")
     ap.add_argument("--videos", default="none", help="none, source, 480 / 720,480, copies, all, web")
     ap.add_argument("--static", action="store_true", help="export: the local player's static video too")
     ap.add_argument("--list", action="store_true", help="export: list every file")
@@ -105,7 +105,7 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="missing, compare: the result as JSON")
     ap.add_argument("--apply", action="store_true", help="import for real (else: show what it would do)")
     ap.add_argument("--no-site", action="store_true", help="keep this machine's site settings")
-    ap.add_argument("--remove-others", action="store_true", help="empty channels the export doesn't have")
+    ap.add_argument("--remove-others", action="store_true", help="take off channels the export doesn't have")
     a = ap.parse_args()
     movies = os.path.abspath(a.movies)
     if a.what == "missing":
@@ -125,7 +125,7 @@ def main() -> int:
 
     if a.what == "ids":
         for k, v in cb.timeline_ids(movies).items():
-            print(f"{k:<24} {v}")
+            print(f"{cb.say(k):<24} {v}")
         return 0
     if a.what == "sizes":
         for k, (n, b) in sorted(cb.export_sizes(movies, chans).items(),
@@ -166,7 +166,7 @@ def main() -> int:
         ids = cb.timeline_ids(movies)
         for k in (chans or ids):
             if k in ids:
-                print(f"  {k:<24} {ids[k]}")
+                print(f"  {cb.say(k):<24} {ids[k]}")
         return 0
     try:
         if a.what == "diff":
@@ -192,18 +192,18 @@ def main() -> int:
 
 
 def compare(a) -> int:
-    """The compare command: 0 the same timeline, 1 different, 2 bad input."""
+    """The compare command: 0 the same schedule, 1 different, 2 bad input."""
     import json
     if len(a.paths) != 2:
-        print("⚠ give two playlists (playlist.json files or channel folders)", file=sys.stderr)
+        print("⚠ give two channels.json files or movies folders", file=sys.stderr)
         return 2
     try:
-        r = cb.compare_playlists(*a.paths)
+        r = cb.compare(*a.paths)
     except (ValueError, OSError) as e:
         print(f"⚠ {e}", file=sys.stderr)
         return 2
     print(json.dumps(r, indent=1) if a.json else cb.compare_report(r))
-    return 0 if r["same"] else 1
+    return 1 if r else 0
 
 
 def missing(a, movies: str) -> int:

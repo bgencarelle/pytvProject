@@ -8,7 +8,7 @@ a machine) are all tied to a small script of root's that runs this, as the
 user PyTV runs as – whatever the other machine asked for is only the last
 argument here, never a command:
 
-    sync_server.py <movies> <machine> "pytv-list web"
+    sync_server.py <movies> <machine> "pytv-channels web"
     sync_server.py <movies> <machine> "rsync --server --sender -tLe.LsfxCIvu --partial . web/f/<id> …"
 
 Anything else is refused.  A file is asked for by its <id> alone (its size,
@@ -33,24 +33,23 @@ STAGE = ".pytv-sync"                     # in movies: per size, a folder of link
 LOG = os.path.join(HERE, "pytv-sync.log")      # who asked when (machines.sh shows it)
 QUALITIES = ("180", "360", "480", "720", "1080", "web", "all")
 _Q = "|".join(QUALITIES)
-LIST_RE = re.compile(rf"pytv-list ({_Q})")
+LIST_RE = re.compile(rf"pytv-channels ({_Q})")
 # what our rsync asks (sync_client.py), its letters after "e." being what that version can do
 RSYNC_RE = re.compile(rf"rsync --server --sender -[tLvz]+(?:e[0-9.]*[A-Za-z]*)?((?: --(?:partial|timeout=\d{{1,5}}))*) \.((?: (?:{_Q})/f/[0-9a-f]{{28}})+)")
 FLAGS_RE = re.compile(r" (-[tLvz]+(?:e[0-9.]*[A-Za-z]*)?) ")
 
 
-def _dirs(movies: str, quality: str) -> dict:
+def _channels(movies: str, quality: str) -> list[str]:
     """The channels sent (the local player leaves hidden ones out)."""
-    import channel_bundle as cb
-    return {k: d for k, d in cb.channel_dirs(movies).items() if quality == "web" or not k.startswith("hidden")}
+    import channels_file
+    return [k for k, _ in channels_file.load(movies).items() if quality == "web" or not k.startswith("~")]
 
 
 def _stamp(movies: str, quality: str) -> str:
     """Changes when what a machine would get does."""
     import channel_bundle as cb
     out = [quality]
-    for fp in [os.path.join(movies, "pytv.json"), os.path.join(movies, cb.WEB_DIR, cb.WEB_INDEX),
-               *(os.path.join(d, n) for _, d in sorted(_dirs(movies, quality).items()) for n in ("playlist.json", "channel.json"))]:
+    for fp in [os.path.join(movies, n) for n in (cb.channels_file.FILE, "pytv.json", os.path.join(cb.WEB_DIR, cb.WEB_INDEX))]:
         try:
             st = os.stat(fp)
             out.append((fp, st.st_size, st.st_mtime_ns))
@@ -78,7 +77,7 @@ def listing(movies: str, quality: str) -> dict:
         if got and got.get("version") == stamp:
             return got
         out = os.path.join(top, quality, "export")
-        s = cb.export_folder(movies, out, list(_dirs(movies, quality)), quality if quality in ("all", "web") else f"plays:{quality}",
+        s = cb.export_folder(movies, out, _channels(movies, quality), quality if quality in ("all", "web") else f"plays:{quality}",
                              static=quality != "web", links=True)
         os.makedirs(ids, exist_ok=True)
         files, made = [], 0
@@ -129,6 +128,9 @@ def main() -> int:
     if args:
         os.chdir(os.path.join(movies, STAGE))
         os.execv("/usr/bin/rsync", args)
+    if asked.startswith("pytv-list "):       # (before channels.json)
+        print("PyTV is newer there: update it here (git pull), then bash sync.sh", file=sys.stderr)
+        return 1
     print("PyTV: this key only fetches the channels (bash sync.sh)", file=sys.stderr)
     return 1
 
