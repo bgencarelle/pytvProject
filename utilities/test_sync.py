@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -77,6 +78,11 @@ def main() -> int:
     quiet(build_all_playlists, mov)
 
     print("the main server lets a machine in")
+    # making the account needs root, so it isn't run here: its line is checked
+    # (useradd refuses a ":" in a comment, and stops the first login there)
+    line = [x for x in open(os.path.join(ROOT, "machines.sh"), encoding="utf-8") if x.strip().startswith("useradd ")]
+    words = shlex.split(line[0].split("||")[0]) if len(line) == 1 else []
+    check("the account's line: nothing useradd refuses", "--comment" in words and not any(":" in w or "\n" in w for w in words), line)
     bed = Bed(top, mov)
     os.environ["PATH"] = bed.bin + os.pathsep + os.environ["PATH"]
     ku.ACCOUNT = bed.user

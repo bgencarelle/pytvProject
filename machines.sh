@@ -46,7 +46,7 @@ setup() {                 # the account, its gate and what the gate may do; agai
         # shellcheck disable=SC2086
         [ -z "$need" ] || packages_install $need || exit 1
         if ! getent passwd "$ACCOUNT" >/dev/null; then
-            useradd --system --home-dir "$HOME_DIR" --no-create-home --shell /bin/sh --comment "PyTV: machines fetching the channels" "$ACCOUNT" || exit 1
+            useradd --system --home-dir "$HOME_DIR" --no-create-home --shell /bin/sh --comment "PyTV machines" "$ACCOUNT" || exit 1
             usermod -p '*' "$ACCOUNT"                 # no password at all: keys only
         fi
     fi
@@ -75,7 +75,7 @@ SUDO
         echo "⚠ this server's SSH only lets certain accounts in (AllowUsers / AllowGroups): add $ACCOUNT there"
     fi
     # does it work, all the way, as that account?
-    if ! runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-list 480" "$GATE" self-test 2>&1 | head -c 12 | grep -q '^{"version"'; then
+    if ! runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-list 480" "$GATE" self-test 2>/dev/null | head -c 12 | grep -q '^{"version"'; then
         echo "⚠ the account is there, but fetching the list doesn't work yet:"
         runuser -u "$ACCOUNT" -- env SSH_ORIGINAL_COMMAND="pytv-list 480" "$GATE" self-test 2>&1 >/dev/null | head -5
         exit 1
