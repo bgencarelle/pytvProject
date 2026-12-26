@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-test_get_updates.py – get_updates.sh asks for everything: a new backup web
+test_sync_setup.py – sync.sh asks for everything: a new backup web
 server and a kiosk set up by answering its questions, let in by a login on
 the main server or a line pasted there, the next run, changing one's mind.
 Its own clone, home, crontab, services and main server (sync_bed.py).
 
-    .venv/bin/python utilities/test_get_updates.py      Exit code 0 = all pass.
+    .venv/bin/python utilities/test_sync_setup.py      Exit code 0 = all pass.
 """
 import json
 import os
@@ -59,7 +59,7 @@ def main() -> int:
         env = {**os.environ, "HOME": os.path.join(top, home), "PATH": bin_ + os.pathsep + os.environ["PATH"],
                "PYTV_UNITS": units, "PYTV_MOVIES_PATH": os.path.join(top, home, "movies")}
         os.makedirs(env["HOME"], exist_ok=True)
-        r = subprocess.run(["bash", os.path.join(repo, "get_updates.sh"), *args], input="".join(a + "\n" for a in answers),
+        r = subprocess.run(["bash", os.path.join(repo, "sync.sh"), *args], input="".join(a + "\n" for a in answers),
                            capture_output=True, text=True, env=env, timeout=70)
         return r.returncode, r.stdout + r.stderr
 
@@ -90,7 +90,7 @@ def main() -> int:
     rc, out = run("srv", args=("--now",))
     check("--now: no question", rc == 0 and "up to date" in out and "What would" not in out, out)
     rc, out = run("srv", "night", "no")
-    check("every night: off again", rc == 0 and "every night: off" in out and "get_updates" not in open(tab).read(), out)
+    check("every night: off again", rc == 0 and "every night: off" in out and "sync_client" not in open(tab).read(), out)
 
     print("programs missing here")
     os.remove(os.path.join(top, "sudo"))
@@ -109,7 +109,7 @@ def main() -> int:
     rc, out = run("kio", "kiosk", "all", "127.0.0.1", port, "backup", "", "", "login", "", "no", "foyer", "")
     check("set up by answering, in step", rc == 0 and plays("kio") == want, out)
     check("a name in use stays with its machine", " pytv-backup" in bed.keys() and " pytv-foyer" in bed.keys() and bed.keys().count("\n") == 2, (out, bed.keys()))
-    check("no web server offered, nothing every night unless asked", "setup_server" not in open(os.path.join(top, "sudo")).read() and "get_updates" not in open(tab).read(), out)
+    check("no web server offered, nothing every night unless asked", "setup_server" not in open(os.path.join(top, "sudo")).read() and "sync_client" not in open(tab).read(), out)
     cf = os.path.join(top, "kio", ".config", "pytv", "update.json")
     rc, out = run("kio", "change", "", "480", "", "", "", "yes", "")
     check("settings changed: no login asked for again", rc == 0 and "Logging in" not in out and "let this machine in" not in out

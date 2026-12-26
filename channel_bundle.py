@@ -899,7 +899,7 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
     the original where it is no bigger (needs()).  *move*: a file that can't
     be hard-linked (another disk) is moved out of the export folder, not
     copied – a staging folder (pytv_clone.py), never two copies at once.
-    *later*: the videos come after the schedule (get_updates.py) – every
+    *later*: the videos come after the schedule (sync_client.py) – every
     channel gets its timeline, a card holds the time of each video not here
     yet, and it is linked to where it will be."""
     root = os.path.realpath(root)
@@ -979,7 +979,7 @@ def import_folder(root: str, src: str, libraries: list[str] = (), apply: bool = 
 def index_copies(root: str, man: dict, vids: dict, notes: list | None = None) -> int:
     """The copies of *vids* (copies.json's "videos") that are in movies/.web
     into its index, keyed by where each video is here; how many videos.  A
-    copy that isn't here (yet: get_updates.py) is left out."""
+    copy that isn't here (yet: sync_client.py) is left out."""
     notes = [] if notes is None else notes
     web = os.path.join(root, WEB_DIR)
     os.makedirs(web, exist_ok=True)

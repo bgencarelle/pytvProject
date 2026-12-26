@@ -71,4 +71,4 @@ if [ -f "$LAUNCHER" ] && [ ! -f "$HOME/.pytv-autostart-off" ] && grep -q '^expor
 fi
 echo
 echo "Restart the machine for all of it:  sudo reboot"
-echo "If the ${size}p videos aren't here yet:  bash get_updates.sh → change the settings"
+echo "If the ${size}p videos aren't here yet:  bash sync.sh → change the settings"

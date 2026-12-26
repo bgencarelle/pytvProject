@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# get_updates.sh – this machine (a backup web server, or a kiosk) gets its
+# sync.sh – this machine (a backup web server, or a kiosk) gets its
 # channels from the main site.
 #
-#   bash get_updates.sh          # asks everything it needs to know
-#   bash get_updates.sh --now    # no questions: get the latest (once it is set up)
+#   bash sync.sh          # asks everything it needs to know
+#   bash sync.sh --now    # no questions: get the latest (once it is set up)
 #
 # The first time: what this machine is, the main server's address, and one
 # login there (yours, with ssh) so it lets this machine's own key in – a key
@@ -18,7 +18,7 @@ trap stopped INT
 . utilities/menu.sh
 [ -f utilities/packages.sh ] && . utilities/packages.sh
 
-PY=.venv/bin/python TOOL=utilities/get_updates.py CONF="$HOME/.config/pytv/update.json"
+PY=.venv/bin/python TOOL=utilities/sync_client.py CONF="$HOME/.config/pytv/update.json"
 UNITS="${PYTV_UNITS:-/etc/systemd/system}"        # (another folder: the tests)
 kind="" site="" port="" name="" user="" quality="" night="" go="" out="" movies=()
 
@@ -116,7 +116,7 @@ lacking() {                      # programs this version uses that aren't instal
     . utilities/packages.sh      # (as just updated)
     list="$(packages_missing | tr '\n' ' ')"; list="${list% }"
     [ -n "$list" ] || return 0
-    if [ "$1" = --now ]; then echo "⚠ not installed: $list – bash get_updates.sh installs them"; return 0; fi
+    if [ "$1" = --now ]; then echo "⚠ not installed: $list – bash sync.sh installs them"; return 0; fi
     menu go "Some programs PyTV uses are missing here: $list. Install them now? (asks for sudo)" yes yes "yes" no "not now"
     [ "$go" = yes ] || return 0
     sudo apt-get update -qq
@@ -156,7 +156,7 @@ main() {
         night) menu night "Get the latest by itself every night?" no no "no" yes "yes, at 04:00"
                tool --nightly "$([ "$night" = yes ] && echo 04:00 || echo off)"; exit ;;
         change)
-            [ "${1:-}" = --now ] && { echo "⚠ not set up yet: bash get_updates.sh"; exit 1; }
+            [ "${1:-}" = --now ] && { echo "⚠ not set up yet: bash sync.sh"; exit 1; }
             questions
             let_in
             [ "$kind" = web ] && server

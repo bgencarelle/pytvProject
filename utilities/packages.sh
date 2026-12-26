@@ -1,5 +1,5 @@
 # packages.sh – every Debian / Ubuntu / Raspberry Pi OS package PyTV uses, in
-# this one list (sourced by bootstrap.sh, setup_server.sh, get_updates.sh).
+# this one list (sourced by bootstrap.sh, setup_server.sh, sync.sh).
 # What only a web server needs (nginx, certbot, fail2ban, ufw) setup_server.sh
 # adds itself.  Not here: what only the developer tests use (playwright, pygame,
 # sounddevice, pulseaudio-utils).

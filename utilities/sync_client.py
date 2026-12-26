@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-get_updates.py – the latest channels for this kiosk, or this web server, from
-the main server: rsync over SSH.  bash get_updates.sh asks everything and runs
+sync_client.py – the latest channels for this kiosk, or this web server, from
+the main server: rsync over SSH.  bash sync.sh asks everything and runs
 this; without questions, for scripts:
 
-    .venv/bin/python utilities/get_updates.py            # fetch what is new
-    .venv/bin/python utilities/get_updates.py --check    # only say (exit 0 up to date, 10 something new)
-    .venv/bin/python utilities/get_updates.py --nightly 04:00    # by itself every night (off: --nightly off)
-    .venv/bin/python utilities/get_updates.py --key      # this machine's key, for machines.sh there
-    .venv/bin/python utilities/get_updates.py --setup --host tv.example.org --port 22 --name foyer --quality 480
+    .venv/bin/python utilities/sync_client.py            # fetch what is new
+    .venv/bin/python utilities/sync_client.py --check    # only say (exit 0 up to date, 10 something new)
+    .venv/bin/python utilities/sync_client.py --nightly 04:00    # by itself every night (off: --nightly off)
+    .venv/bin/python utilities/sync_client.py --key      # this machine's key, for machines.sh there
+    .venv/bin/python utilities/sync_client.py --setup --host tv.example.org --port 22 --name foyer --quality 480
 
 This machine has a key of its own (~/.config/pytv/sync_key; it never leaves
 here).  On the main server it opens the account pytv-sync, where it can fetch
@@ -275,9 +275,9 @@ def nightly(at: str, movies: str) -> None:
             if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
                 raise Stop("a time as 04:00, or off")
             if not (cb._read_json(CONF) or {}).get("host"):
-                raise Stop("not set up yet: bash get_updates.sh")
+                raise Stop("not set up yet: bash sync.sh")
             h, m = map(int, at.split(":"))
-            cmd = " ".join(map(shlex.quote, [os.path.join(ROOT, ".venv", "bin", "python"), os.path.join(ROOT, "utilities", "get_updates.py"),
+            cmd = " ".join(map(shlex.quote, [os.path.join(ROOT, ".venv", "bin", "python"), os.path.join(ROOT, "utilities", "sync_client.py"),
                                              "--movies", os.path.abspath(movies)]))
             cmd += f" > {shlex.quote(os.path.join(ROOT, 'pytv-update.log'))} 2>&1"
             rest.append(f"{m} {h} * * * {cmd.replace('%', chr(92) + '%')} {MARK}")
@@ -334,7 +334,7 @@ def main() -> int:
             return 0
         c = cb._read_json(CONF)
         if not (c and c.get("host")):           # (none, or one of the web download before)
-            raise Stop("not set up yet: bash get_updates.sh")
+            raise Stop("not set up yet: bash sync.sh")
         os.makedirs(a.movies, exist_ok=True)
         with open(os.path.join(a.movies, ".pytv-update.lock"), "w") as lock:
             try:

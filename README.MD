@@ -72,7 +72,7 @@ brew install gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-lib
 ```
 
 (Every package, in one list: `utilities/packages.sh`.  `bootstrap.sh`, below,
-does this by itself; `setup_server.sh` and `get_updates.sh` add what an older
+does this by itself; `setup_server.sh` and `sync.sh` add what an older
 installation still lacks.)
 
 ### 2. Bootstrap
@@ -499,7 +499,7 @@ cd ~/pytvProject
 **2. Install it and fetch the channels.**
 
 ```bash
-bash get_updates.sh
+bash sync.sh
 ```
 
 It asks:
@@ -544,7 +544,7 @@ environment variables (`PYTV_LOCAL_QUALITY`, `PYTV_VIDEO_DECODER`,
 desktop can't be measured, so it asks how the test picture looked.
 
 After the reboot the TV comes up by itself.  `i` shows what is playing:
-`(480p copy)`.  To get new channels later: `bash get_updates.sh`, and Enter.
+`(480p copy)`.  To get new channels later: `bash sync.sh`, and Enter.
 More: [autostart](#5-start-by-itself-an-installation-a-kiosk-a-pi),
 [updates](#kiosks-and-other-web-servers-the-latest-channels-from-the-main-server).
 
@@ -1151,7 +1151,7 @@ and to fetch changed channels.  Another PyTV web server can fetch them the
 same way: rsync over SSH, nothing on the website.
 Setting a kiosk up from nothing: [step by step](#6-a-kiosk-start-to-finish).
 
-On the kiosk or backup server: `bash get_updates.sh`.  It asks everything it
+On the kiosk or backup server: `bash sync.sh`.  It asks everything it
 needs: a web server or a kiosk (and its picture size), the main server's
 address and SSH port, a name for this machine, and whether to get the latest
 every night at 04:00 (**off** unless you say yes).  Then it logs in to the main
@@ -1159,8 +1159,8 @@ server once, as you do with `ssh` (or shows a line to run there), so this
 machine is let in.  It installs what is missing (PyTV itself, programs, the web
 server, the setup page) if you say so, and fetches the channels.
 
-Whenever something changed: `bash get_updates.sh` again, and Enter (`--now`: no
-question).  For scripts: `utilities/get_updates.py --help`.  The last nightly
+Whenever something changed: `bash sync.sh` again, and Enter (`--now`: no
+question).  For scripts: `utilities/sync_client.py --help`.  The last nightly
 run: `pytv-update.log`.
 
 On the main server, `sudo bash machines.sh` shows which machines may fetch and

@@ -4,7 +4,7 @@
 # fetch the channels from here, over SSH.
 #
 #   sudo bash machines.sh                    # a menu: who may, take one off, turn it all off
-#   sudo bash machines.sh --add NAME 'KEY'   # let one in (get_updates.sh there does this by itself)
+#   sudo bash machines.sh --add NAME 'KEY'   # let one in (sync.sh there does this by itself)
 #
 # They all use the account pytv-sync, each with a key of its own.  That account
 # has no password and no files; every key in it is tied to one small script of
@@ -87,7 +87,7 @@ add() {
     local name="$1" key="$2" go=yes type blob
     ok_name "$name" || { echo "⚠ a machine's name: letters, digits, - and _ (up to 31)"; exit 1; }
     read -r type blob _ <<< "$key"
-    case "$type" in ssh-ed25519) ;; *) echo "⚠ that isn't a key get_updates.sh made (ssh-ed25519 …)"; exit 1 ;; esac
+    case "$type" in ssh-ed25519) ;; *) echo "⚠ that isn't a key sync.sh made (ssh-ed25519 …)"; exit 1 ;; esac
     case "$blob" in ""|*[!A-Za-z0-9+/=]*) echo "⚠ that key isn't whole"; exit 1 ;; esac
     setup
     if grep -qF " $type $blob " "$KEYS" && [ "$(names | grep -cxF "$name")" = 1 ]; then echo "✓ $name may fetch the channels (it could already)"; return; fi
@@ -127,7 +127,7 @@ while true; do
     list=($(names))
     echo
     if [ ${#list[@]} -eq 0 ]; then
-        echo "No machine fetches the channels from here.  On a kiosk or backup server:  bash get_updates.sh"; exit
+        echo "No machine fetches the channels from here.  On a kiosk or backup server:  bash sync.sh"; exit
     fi
     opts=()
     for n in "${list[@]}"; do

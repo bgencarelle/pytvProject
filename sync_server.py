@@ -34,7 +34,7 @@ LOG = os.path.join(HERE, "pytv-sync.log")      # who asked when (machines.sh sho
 QUALITIES = ("180", "360", "480", "720", "1080", "web", "all")
 _Q = "|".join(QUALITIES)
 LIST_RE = re.compile(rf"pytv-list ({_Q})")
-# what our rsync asks (get_updates.py), its letters after "e." being what that version can do
+# what our rsync asks (sync_client.py), its letters after "e." being what that version can do
 RSYNC_RE = re.compile(rf"rsync --server --sender -[tLvz]+(?:e[0-9.]*[A-Za-z]*)?((?: --(?:partial|timeout=\d{{1,5}}))*) \.((?: (?:{_Q})/f/[0-9a-f]{{28}})+)")
 FLAGS_RE = re.compile(r" (-[tLvz]+(?:e[0-9.]*[A-Za-z]*)?) ")
 
@@ -129,7 +129,7 @@ def main() -> int:
     if args:
         os.chdir(os.path.join(movies, STAGE))
         os.execv("/usr/bin/rsync", args)
-    print("PyTV: this key only fetches the channels (bash get_updates.sh)", file=sys.stderr)
+    print("PyTV: this key only fetches the channels (bash sync.sh)", file=sys.stderr)
     return 1
 
 

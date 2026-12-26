@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 test_sync.py – a kiosk fetches its channels from the main server over SSH with
-a key of its own (machines.sh, sync_server.py, get_updates.py): the key does
+a key of its own (machines.sh, sync_server.py, sync_client.py): the key does
 nothing else; the schedule first, then only the videos it lacks, the smallest
 first, each playing once it is here; on from where it was cut off.  Another
 web server likewise.  A real sshd, on a port of its own.
@@ -23,7 +23,7 @@ import types
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "utilities"))
-import get_updates as ku  # noqa: E402
+import sync_client as ku  # noqa: E402
 import sync_server  # noqa: E402
 import web_player  # noqa: E402
 from channel_manager import ChannelManager, timeline_id  # noqa: E402
