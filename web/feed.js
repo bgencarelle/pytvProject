@@ -29,9 +29,12 @@
   const FETCH_S = 2;             // …and no more than the line (as measured) brings in this long
   const ANSWER_S = 12;      // s with no answer or no data: a fetch let go and tried again
   const UP_KEEP = 3;        // s of the smaller size kept on a step up (the rest fetched again)
-  const HEAD_GUESS = 65536; // the header and piece table: 44 KB for half an hour
+  const HEAD_GUESS = 65536; // the header and piece table, a clip of unknown length: 44 KB for half an hour
+  const START_LEFT = 0.6;   // s of picture in hand at least at a start
+  const START_MS = 700, START_ROOM = 1.3;   // the first piece: judged after this long; too big when it takes this × its own length
   const MOOV_MAX = 262144;  // a bigger header: an ordinary MP4 (an original), not pieces
 
+  let quick = 0;             // Mbit/s: the last fetch, a small one too (how much to ask for while little is in hand)
   let firstByte = Infinity;  // s: the quickest answer seen (the way there and back)
   const fourcc = (u8, p) => String.fromCharCode(u8[p], u8[p + 1], u8[p + 2], u8[p + 3]);
   const hex2 = (n) => n.toString(16).padStart(2, '0');
@@ -162,7 +165,8 @@
       if (!h) {
         h = { val: null };
         h.p = (async () => {
-          let want = HEAD_GUESS;
+          const secs = this.o.secs ? this.o.secs() : 0;      // (12 bytes a piece and track, a piece a second)
+          let want = secs ? Math.min(HEAD_GUESS, 4096 + Math.ceil(secs * 26)) : HEAD_GUESS;
           for (let k = 0; k < 3; k++) {
             const res = await fetch(this.src(r), { headers: { Range: `bytes=0-${want - 1}` } });
             if (!res.ok) throw new Error(`header: HTTP ${res.status}`);
@@ -253,6 +257,8 @@
       return this.spans.some((x) => x.a <= t + 0.001 && t < x.b) && this.bufEnd(t + 0.5, 0.5) !== null;
     }
     ahead() { const t = this.v.currentTime, e = this.bufEnd(t, 0.25); return e === null ? 0 : e - t; }
+    /** Mbit/s of the last fetch */
+    quick() { return quick; }
     /** the size of the picture at the play point (the pieces there) */
     playing() {
       const t = this.v.currentTime, x = this.spans.find((y) => y.a <= t + 0.001 && t < y.b);
@@ -271,15 +277,37 @@
     goTo(t) {
       const h = this.ready(this.rung);
       if (this.dead || !h || this.has(t)) return Promise.resolve();
-      this.gen++;
-      if (this.ac) this.ac.abort();
-      this.nextT = h.t0[Feed.at(h, t)];
-      this.pieces = 1;
+      const k = Feed.at(h, t);
+      if (!this.coming(h, k)) {
+        this.gen++;
+        if (this.ac) this.ac.abort();
+        this.nextT = h.t0[k];
+        this.pieces = this.first(h, k, t);
+      }
       this.started = true;
       return new Promise((ok) => { this.waiters.push({ t, ok }); this.pump(); });
     }
+    /** s to fetch first for a start at *t*, in piece *k*: that piece – and the
+     * next when little of it is left (it would run out at once) */
+    first(h, k, t) { return k + 1 < h.t0.length && h.t0[k + 1] - t < START_LEFT ? h.t0[k + 1] - h.t0[k] + 0.5 : 1; }
+
+    /** piece *k* is in the fetch under way, and that is nearly in or little
+     * more than the piece: waited for, not asked for again */
+    coming(h, k) {
+      const f = this.flight;
+      return !!f && this.busy && f.gen === this.gen && f.r === this.rung && k >= f.k && k <= f.j &&
+        f.bytes - f.got <= 2 * h.size[k];
+    }
     arrived() {
       this.waiters = this.waiters.filter((w) => (this.has(w.t) ? (w.ok(), false) : true));
+    }
+
+    /** fetch nothing more, and let go of what is under way (*on* false: go on) –
+     * a clip left or stopped doesn't take the line the next one needs */
+    rest(on) {
+      if (this.dead || !!this.resting === on) return;
+      this.resting = on;
+      if (on) { if (this.ac) this.ac.abort(); } else this.pump();
     }
 
     seeked() {
@@ -287,14 +315,14 @@
       const h = this.ready(this.rung);
       if (!h) return;
       const t = this.v.currentTime, end = this.bufEnd(t);
-      this.gen++;                                      // a fetch under way is for the old place
-      if (this.ac) this.ac.abort();
-      if (end !== null && end - t > 0.5) {
-        const k = Feed.at(h, end - 0.25) + 1;          // on from the end of what is there
+      const here = end !== null && end - t > 0.02;     // on from the end of what is there
+      const k = here ? Feed.at(h, end - 0.25) + 1 : Feed.at(h, t);
+      if (!(k < h.t0.length && this.coming(h, k))) {
+        this.gen++;                                    // a fetch under way is for the old place
+        if (this.ac) this.ac.abort();
         this.nextT = k < h.t0.length ? h.t0[k] : h.dur;
-      } else {
-        this.nextT = h.t0[Feed.at(h, t)];
-        this.pieces = 1;                               // a quick start: one piece first
+        if (!here) this.pieces = this.first(h, k, t);  // a quick start: one piece first
+        else if (end - t < 0.5) this.pieces = 1;
       }
       this.started = true;
       this.pump();
@@ -314,12 +342,15 @@
     }
 
     async pump() {
-      if (this.dead || !this.sb || !this.started || this.busy || this.o.idle()) return;
+      if (this.dead || !this.sb || !this.started || this.busy || this.resting || this.o.idle()) return;
       if (performance.now() < this.waitUntil) return;
       const t = this.v.currentTime;
       const cur = this.ready(this.rung);
       if (!cur) return;
-      if (this.nextT >= cur.dur - 0.01) {              // all of it is there
+      // all of it is there – unless what is still to play is wanted smaller
+      // now (a slow computer): fetched again in that size
+      const again = this.o.soon?.() && this.pick() !== this.rung && cur.dur - t > UP_KEEP + 3;
+      if (this.nextT >= cur.dur - 0.01 && !again) {
         if (this.ms.readyState === 'open' && !this.sb.updating && this.bufEnd(t) !== null) {
           try { this.ms.endOfStream(); } catch (_) { /* busy: next time */ }
         }
@@ -369,15 +400,21 @@
         const k = Feed.at(h, this.nextT);
         let j = k, bytes = h.size[k];
         const room = Math.max(CHUNK, t + AHEAD + CHUNK - h.t0[k]);
-        const most = Math.min(this.pieces, room);
+        // (next to nothing in hand: one piece, or the picture waits for them all)
+        const most = Math.min(ahead < START_LEFT ? this.first(h, k, Math.max(t, h.t0[k])) : this.pieces, room);
         const mbps = this.o.mbps ? this.o.mbps() : 0;
         // never under RATE_MIN: smaller fetches don't count for the speed,
         // so a low estimate could never rise again
         const aim = mbps ? Math.max(RATE_MIN, Math.min(CHUNK_BYTES, mbps * 1e6 / 8 * FETCH_S)) : CHUNK_BYTES;
         const next = () => h.t0[j + 1] - h.t0[k];
-        while (j + 1 < h.t0.length && next() < most && (bytes < aim || next() < CHUNK)) bytes += h.size[++j];
+        // little in hand: no more than arrives well before that runs out
+        // (all of a fetch counts only once it is in)
+        const inTime = (b) => !quick || ahead > 2 * CHUNK || b * 8 / 1e6 / quick + Math.min(firstByte, 1) < ahead * 0.7;
+        while (j + 1 < h.t0.length && next() < most && (bytes < aim || next() < CHUNK) &&
+               (ahead < 0.05 || inTime(bytes + h.size[j + 1]))) bytes += h.size[++j];
         this.pieces = Math.min(AHEAD, this.pieces * 2);
         this.ac = new AbortController();
+        this.flight = { gen, r, k, j, bytes, got: 0, secs: (j + 1 < h.t0.length ? h.t0[j + 1] : h.dur) - h.t0[k] };
         const t0 = performance.now();
         // no answer in ANSWER_S: given up and tried again (an error, not a
         // seek's abort) – a hung request never holds the feed
@@ -408,6 +445,7 @@
         // would look endlessly fast
         firstByte = Math.min(firstByte, (t1 - t0) / 1000);
         const busy = Math.max((t2 - t1) / 1000, (t2 - t0) / 1000 - firstByte);
+        if (data.byteLength >= 16384) quick = data.byteLength * 8 / 1e6 / Math.max(busy, 0.005);
         if (data.byteLength >= RATE_MIN && busy > 0.005) this.o.rate(data.byteLength * 8 / 1e6 / busy);
         // the fetch took longer than the picture it brought: this size is
         // more than the line carries
@@ -434,7 +472,7 @@
         if (b && b.length && b.start(0) < now - BEHIND - 5) await this.remove(0, now - BEHIND);
         // in use (on screen or cued), short of data, and the line slower
         // than this size
-        if (this.o.onScreen() && left < REFILL && behind) this.o.low(r);
+        if (this.o.onScreen() && left < REFILL && behind) this.o.low(r, quick);
       } catch (e) {
         if (e && e.name === 'AbortError' && !this.late) return;
         if (this.late) { this.late = false; e = new Error(`no answer in ${ANSWER_S} s`); }
@@ -459,7 +497,7 @@
       const rd = res.body && res.body.getReader ? res.body.getReader() : null;
       if (!rd) return res.arrayBuffer();
       const parts = [];
-      let got = 0, gaveUp = false, stuck = false, lastAt = performance.now();
+      let got = 0, gaveUp = false, stuck = false, lastAt = performance.now(), firstAt = 0;
       const watch = setInterval(() => {
         // nothing arriving for ANSWER_S: let go and tried again – also at
         // the smallest size, where "too slow" below waits it out
@@ -470,6 +508,21 @@
           return;
         }
         const s = (performance.now() - t0) / 1000, left = this.ahead();
+        // the start (nothing to play yet): this size's piece comes slower
+        // than it plays – a size the line carries now, not after it
+        const f = this.flight, since = performance.now() - firstAt;
+        if (f && firstAt && left < 0.1 && this.v.readyState < 3 && since > START_MS && got >= 8192) {
+          const mbps = got * 8 / 1e3 / since;
+          if ((total - got) * 8 / 1e6 / mbps > 0.5 && total * 8 / 1e6 / mbps > f.secs * START_ROOM) {
+            this.o.rate(mbps);
+            this.o.low(r, mbps);
+            if (this.o.want() === r) return;
+            gaveUp = true;
+            this.o.log(`feed: ${r}p too slow to start (${mbps.toFixed(1)} Mbit/s) – smaller`);
+            rd.cancel().catch(() => {});
+            return;
+          }
+        }
         // only for the picture playing (not the start, not the next clip
         // loading behind it), past the first seconds, and only when it
         // would really run out before this fetch is in
@@ -477,7 +530,7 @@
         const eta = (total - got) * s / Math.max(got, 1);   // at the speed so far
         if (eta < left + 1) return;
         if (got >= 32768) this.o.rate(got * 8 / 1e6 / s);   // what the line does now
-        this.o.low(r);
+        this.o.low(r, got >= 32768 ? got * 8 / 1e6 / s : 0);
         if (this.o.want() === r) return;                 // no smaller size: wait it out
         gaveUp = true;
         this.o.log(`feed: ${r}p too slow (${(got / 1024).toFixed(0)} of ${(total / 1024).toFixed(0)} KB in ${s.toFixed(1)} s) – smaller`);
@@ -489,6 +542,8 @@
           if (done) break;
           parts.push(value);
           got += value.byteLength;
+          firstAt = firstAt || performance.now();
+          if (this.flight) this.flight.got = got;
           lastAt = performance.now();
         }
       } catch (e) {

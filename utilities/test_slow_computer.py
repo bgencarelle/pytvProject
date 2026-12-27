@@ -59,7 +59,10 @@ def media(top: str) -> str:
     src = os.path.join(lib, "a.mp4")
     enc = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "40", "-g", "50", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "48k", "-shortest"]
     for h, w in SIZES.items():
-        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s={w}x{h}:r=25:d=180", "-f", "lavfi", "-i", "sine=300:d=180", *enc,
+        # (a minute, 30 times over: its end hardly ever comes in the middle of a check)
+        one = os.path.join(top, f"{h}.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc=s={w}x{h}:r=25:d=60", "-f", "lavfi", "-i", "sine=300:d=60", *enc, one], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-stream_loop", "29", "-i", one, "-c", "copy",
                         "-movflags", "+frag_keyframe+delay_moov+default_base_moof+global_sidx", os.path.join(mv, ".web", f"a-{h}.mp4")], check=True)
     subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(mv, ".web", "a-720.mp4"), "-c", "copy", "-movflags", "+faststart", src], check=True)
     os.symlink(src, os.path.join(mv, "chan_01", "a.mp4"))

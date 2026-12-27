@@ -224,11 +224,16 @@
     humGain.gain.value = 0;
     osc.connect(humGain).connect(actx.destination);
     osc.start();
+    // from where the level is now – worked out here: Firefox's gain.value is
+    // the last one *set*, not the one a ramp has reached (every frame of a
+    // tune-in began at 0 again: a buzz, and too quiet)
     const ramp = (g, to, sec) => {
-      const t = actx.currentTime;
+      const t = actx.currentTime, r = g._ramp || { from: 0, to: 0, t0: 0, t1: 0 };
+      const now = t >= r.t1 ? r.to : r.from + (r.to - r.from) * Math.max(0, t - r.t0) / (r.t1 - r.t0);
+      g._ramp = { from: now, to, t0: t, t1: t + Math.max(0.005, sec) };
       g.gain.cancelScheduledValues(t);
-      g.gain.setValueAtTime(g.gain.value, t);
-      g.gain.linearRampToValueAtTime(to, t + Math.max(0.005, sec));
+      g.gain.setValueAtTime(now, t);
+      g.gain.linearRampToValueAtTime(to, g._ramp.t1);
     };
     return {
       on(l) {

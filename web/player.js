@@ -211,6 +211,7 @@ const keyOf = (ch, idx) => `${ch}:${idx}`;
 function load(v, ch, idx, pos = 0) {
   const base = chanOf(ch).files[idx];
   v.dataset.key = keyOf(ch, idx);
+  v._ch = ch; v._idx = idx;
   // piece by piece (?mse=1, web/feed.js): the size can change mid-clip
   if (feedable(base)) {
     const url = 'feed:' + base;
@@ -261,6 +262,7 @@ if (APPLE && stGet('pytv.playLead') === null) S.playLead = 0.2;
 // before its first play (every iPhone log): the warm-up goes first from
 // the start – not found out by a PRESEEK_S wait each first visit
 if (APPLE && HLS) S.noPreSeek = true;
+else if (!APPLE) S.noPreSeek = false;      // (a slow line was once taken for an iPhone here, and remembered)
 S.noHls = new Set();                   // clips whose playlist failed: whole
 // …and its first seek into a clip often never ends (iPhone logs: 20 of 110;
 // 5–10 s until a reload gets there).  So the playlist says where to begin
@@ -277,18 +279,19 @@ function clipUrl(base) {
   return base + (q ? '?q=' + q : '');
 }
 
-// ── piece by piece (web/feed.js): Firefox, and any browser with ?mse=1 ──
+// ── piece by piece (web/feed.js): every browser but Apple's (HLS, above) ──
 // The copies are fragmented MP4: the player fetches a few seconds at a
 // time and the size changes between pieces, up or down, mid-clip (no
 // stall waiting for the next clip).  The line's speed comes from those
 // fetches, not from speed tests.  The originals, and anything the feed
 // can't play, load whole as before.
-// Firefox by default: playing a copy whole, it ignores the piece table and
-// reads every piece before the place it is sent to (a seek 23 min into a
-// long clip: over 40 s at 1.5 Mbit/s; pieces: 0.5 s).  ?mse=0 off.
+// Playing a copy whole, Firefox ignores the piece table and reads every
+// piece before the place it is sent to (a seek 23 min into a long clip:
+// over 40 s at 1.5 Mbit/s; pieces: 0.5 s), and Chrome asks six times, one
+// after another, before it has the place (a change on 4 Mbit/s, 150 ms away:
+// 3.4 s; pieces: 2.0).  ?mse=0 off, ?mse=1 on (Apple's too).
 const MSE_ARG = new URLSearchParams(location.search).get('mse');
-const GECKO = /Firefox\//.test(navigator.userAgent);   // not Firefox on iOS (FxiOS: Safari inside)
-const FEED = (MSE_ARG === '1' || (MSE_ARG !== '0' && GECKO)) && !!window.PyFeed?.supported;
+const FEED = (MSE_ARG === '1' || (MSE_ARG !== '0' && !APPLE)) && !!window.PyFeed?.supported;
 S.noFeed = new Set();                  // clips the feed handed back: whole files
 S.feedMbps = 0;                        // the line, from the feed's fetches
 S.feedAt = 0;
@@ -314,7 +317,8 @@ function feedOpts(v, base) {
       S.feedAt = wallNow();
     },
     mbps: () => S.feedMbps,
-    low: (r) => slowLine('pieces arriving too slowly', false, 4, r),
+    low: (r, mbps) => slowLine('pieces arriving too slowly', false, 4, r, mbps || 0.001),
+    secs: () => clipSecs(v._ch, v._idx),
     progress: () => { v._prog = performance.now(); },
     // lasting: this clip whole from now on; 'visit': every clip until the
     // next tap or command (a Media Source that won't open – an iPhone may
@@ -337,6 +341,7 @@ function stop(v) {
   clearTimeout(v._seekT);
   v._state = 'idle';
   v.pause();
+  if (v._feed) v._feed.rest(true);
   v.classList.remove('on');
 }
 
@@ -401,7 +406,7 @@ function logPath(qs) {
   const numericQ = /^\d+$/.test(S.q || '');
   const path = numericQ && FEED ? 'pieces' : numericQ && HLS ? 'HLS' : 'whole';
   LOG(`path: ${path} | canPlayType(HLS) '${hls}' | apple ${APPLE} ` +
-      `gecko ${GECKO} | MediaSource ${!!window.MediaSource} ManagedMediaSource ${!!window.ManagedMediaSource} ` +
+      `pieces ${FEED} | MediaSource ${!!window.MediaSource} ManagedMediaSource ${!!window.ManagedMediaSource} ` +
       `PyFeed ${!!window.PyFeed?.supported} | HLS ${HLS} FEED ${FEED} | q ${S.q}${S.qAuto ? ' auto' : ''} ` +
       `| ?hls=${qs.get('hls') ?? '-'} ?mse=${qs.get('mse') ?? '-'}`);
   LOG(`sched: ref ${S.sched.ref} (${S.sched.reference_tz || 'local'}) | chs ${chanList().join(',')}`);
@@ -437,7 +442,8 @@ const clipSecs = (ch, idx) => (chanOf(ch)?.durations_us[idx] || 0) / 1e6;
 const firstAhead = () => (S.loads ? cueAhead() : CUE_AHEAD);
 const cueAhead = () => Math.min(15, Math.max(CUE_AHEAD, S.loadLag * 1.25 + 0.2, S.playLead + 0.2));
 // one more load time measured (cue → ready): the median of the last three;
-// a single slow load is ignored, a fast one counts at once
+// a single slow load is ignored, and a single fast one (from the browser's
+// cache: believed at once, it made the next real load late)
 function learnLag(sec, durS = 0, allowDown = true) {
   // what a whole original's index adds (*durS*: its length; 0 for copies,
   // HLS and pieces – their index is small) is not the line's usual load
@@ -451,8 +457,7 @@ function learnLag(sec, durS = 0, allowDown = true) {
   S.lagSamps.push(sec);
   if (S.lagSamps.length > 3) S.lagSamps.shift();
   const sorted = S.lagSamps.slice().sort((a, b) => a - b);
-  let lag = sorted[(sorted.length - 1) >> 1];      // lower median: one slow load doesn't count
-  if (sec < lag * 0.5) lag = sec;                  // a fast load is believed at once
+  const lag = sorted[(sorted.length - 1) >> 1];    // of two: the faster
   S.loadLag = Math.min(12, Math.max(0.05, lag));
   stSet('pytv.loadLag', S.loadLag.toFixed(3));
   stSet('pytv.lagSamps', JSON.stringify(S.lagSamps.map((x) => +x.toFixed(3))));
@@ -484,8 +489,10 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
   v._idleAt = null;
   const prevUrl = v.dataset.url || '';
   load(v, ch, idx, pos);
+  if (v._feed) v._feed.rest(false);
   const armUrl = v.dataset.url || '';
   if (armUrl !== prevUrl) retry = 0;    // a new file/quality is a fresh load, not a seek
+  const open = armUrl === prevUrl && v.readyState > 0;   // this file is open already: only a seek
   // a load that fails or never answers: dropped and made afresh, not
   // waited on for ever (enforce cues it again); *any*: a failure after the
   // cue too (armed, playing), not only while loading
@@ -565,7 +572,9 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     // a retry re-cues in the element already open and warmed: that is a seek;
     // a hidden upgrade probe is no measure of a channel start either
     const whole = S.q === 'source' && !v._feed && !(v.dataset.url || '').startsWith('/hls/');
-    if (!retry && !quiet) learnLag(now - t0, whole ? clipSecs(ch, idx) : 0, v === active && S.phase === 'normal');
+    // (nor is a file still open from before, back on its channel: 0.07 s
+    // "learned" there made the next real loads late, one after another)
+    if (!retry && !quiet && !open) learnLag(now - t0, whole ? clipSecs(ch, idx) : 0, v === active && S.phase === 'normal');
     const [i, o] = locate(chan, now, effRef());
     // wall time when the channel timeline reaches (entry idx, pos)
     const T = chan.total_us;
@@ -625,14 +634,19 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
         clearTimeout(t);
         if (v._armId === id) cue();
       };
-      const t = setTimeout(() => {
+      const noSeek = () => {
         if (went || v._armId !== id) return;
+        // not an iPhone, and data is coming: only a slow line
+        if (!APPLE && performance.now() - v._prog < 1500) { t = setTimeout(noSeek, 500); return; }
         LOG(`${v.id} seek before playing: no answer in ${PRESEEK_S} s → warm-up first`);
-        S.noPreSeek = true;
-        stSet('pytv.noPreSeek', '1');   // the next visit: warm-up first at once
+        if (APPLE) {
+          S.noPreSeek = true;
+          stSet('pytv.noPreSeek', '1');   // the next visit: warm-up first at once
+        }
         t0 = wallNow();     // the wait for nothing is no load time
         go();
-      }, PRESEEK_S * 1000);
+      };
+      let t = setTimeout(noSeek, PRESEEK_S * 1000);
       v.addEventListener('seeked', go);
       v.currentTime = pos;
       return;
@@ -684,11 +698,15 @@ function arm(v, ch, idx, pos, retry = 0, quiet = false) {
     const url = v.dataset.url || '';
     clearTimeout(v._seekT);
     const seekWait = Math.max(SEEK_STUCK, S.loadLag * 2);
-    v._seekT = setTimeout(() => {
+    const noSeek = () => {
       if (v._armId !== id || v._state !== 'cueing' || !v.seeking || v._seekFresh === url) return;
+      // (only an iPhone's HLS hangs with data coming; elsewhere that is a
+      // slow line, and loading afresh would start it all over)
+      if (!url.startsWith('/hls/') && performance.now() - v._prog < 1500) { v._seekT = setTimeout(noSeek, 500); return; }
       v._seekFresh = url;
       stuck(`seek: no answer in ${seekWait.toFixed(1)} s`);
-    }, seekWait * 1000);
+    };
+    v._seekT = setTimeout(noSeek, seekWait * 1000);
     v.currentTime = pos;
   };
   // the playlist begins at the place (S.hlsStart): played at once, muted
@@ -1264,8 +1282,21 @@ function setMute(on) {
   toast(S.userMute ? 'Sound off' : `Sound on · ${Math.round(S.volume * 100)} %`);
 }
 
+// how long a change took, as the viewer sees it: from the key to the picture
+// clean on screen (a card, a page, the guide: to that) – the info panel
+function changeSeen(t) {
+  if (!S.changeAt) return;
+  const c = chanOf(S.ch);
+  if (c?.guide || (c?.page ? pageReady() : $('pause').classList.contains('on') ||
+      live(active) && active.classList.contains('on'))) {
+    S.changeSec = t - S.changeAt;
+    S.changeAt = 0;
+    LOG(`change took ${S.changeSec.toFixed(2)} s`);
+  }
+}
 function beginStatic(dest) {
   const t = wallNow();
+  S.changeAt = t;
   S.phase = 'static';
   S.nextCh = dest;
   S.look = lookFor(dest);
@@ -1361,6 +1392,8 @@ function tuneBegin(dest, t) {
   // fades into the snow – so the next one loads alone, the line and the
   // decoder all its own (and an iPhone can't fade its sound anyway)
   else if (MOBILE) { old.pause(); old.muted = true; }
+  // the line is the next one's: the one left plays on from what it has
+  if (old && old._feed && (old.paused || old._feed.ahead() > 1.5)) old._feed.rest(true);
   stop(standby);
   if (!oldCard) hidePause();
   pageDrop();
@@ -1782,6 +1815,7 @@ function drawOverlays(t) {
                  `${active._feed ? 'wanted' : 'quality'} ${qualityText()}` +
                  (rate ? `  clip ${rate.toFixed(1)} Mbit/s` : '') +              // this video
                  (S.mbps ? `  line ${S.mbps.toFixed(1)} Mbit/s` : ''),           // the viewer's connection
+                 (S.changeSec ? `change ${S.changeSec.toFixed(2)} s  ` : '') +    // the last one: key → picture clean
                  `load ${S.loadLag.toFixed(2)} s` +                               // cue → ready, learned
                  feedText()];
   const sc = scaleText(t, chan, idx, offUs);
@@ -2489,7 +2523,10 @@ function stalled(v) {
   S.stalls = S.stalls.filter((x) => t - x < 30).concat(t);
   LOG(`${v.id} stalled (${S.stalls.length} in 30 s)`);
   // two in 30 s – or one soon after a step up (that step was too much)
-  if (S.stalls.length >= 2 || t - (S.qUpAt || 0) < 60) slowLine('stalls', true);
+  // (one is enough where the last piece came hardly faster than this size plays)
+  const q = (S.sched.qualities || []).find((x) => x.name === S.q), line = v._feed ? v._feed.quick() : 0;
+  const tight = q && line && line * 1000 < q.kbps * DOWN_ROOM;
+  if (S.stalls.length >= 2 || tight || t - (S.qUpAt || 0) < 60) slowLine('stalls', true, 15, null, tight ? line : 0);
 }
 // the line can't keep up: a lighter copy from the next load on (auto only).
 // After stalls (*hard*: the line ran dry while playing) the bigger size
@@ -2498,15 +2535,21 @@ function stalled(v) {
 // (*gap*: s since the last step down; the feed's own evidence – a fetch
 // slower than the picture it brought – may step again sooner.  *from*: the
 // size actually playing, when lighter than the one wanted – a step up
-// waiting for the next clip – so the step is below what plays)
-function slowLine(why, hard, gap = 15, from = null) {
-  if (S.phase === 'static') return;     // don't switch quality in the middle of a channel change
+// waiting for the next clip – so the step is below what plays.  *mbps*:
+// what the pieces just measured; then straight to a size that line carries,
+// also during a channel change: the next piece is that size, nothing is
+// loaded afresh)
+const DOWN_ROOM = 1.3;
+function slowLine(why, hard, gap = 15, from = null, mbps = 0) {
+  if (S.phase === 'static' && !mbps) return;     // don't switch quality in the middle of a channel change
   const list = (S.sched.qualities || []).map((q) => q.name);
   const i = Math.max(list.indexOf(S.q), from ? list.indexOf(from) : -1);
   if (!S.qAuto || i < 0 || i >= list.length - 1 || wallNow() - (S.qDownAt || 0) < gap) return;
-  S.q = list[i + 1];
+  let j = i + 1;
+  if (mbps > 0.01) while (j < list.length - 1 && S.sched.qualities[j].kbps * DOWN_ROOM / 1000 > mbps) j++;
+  S.q = list[j];
   S.upNow = null;                       // no bigger copy cued mid-clip
-  if (i + 1 > atMost(S.sched.qualities, START_H)) stSet('pytv.qslow', String(Date.now()));   // the next visit starts on SLOW_H
+  if (j > atMost(S.sched.qualities, START_H)) stSet('pytv.qslow', String(Date.now()));   // the next visit starts on SLOW_H
   S.qDownAt = wallNow();
   S.qDownHold = 10;                     // the tests go on; the size that froze waits (capInfo)
   S.stalls = [];
@@ -2540,7 +2583,7 @@ function frame() {
       : standby._state === 'playing' || standby._state === 'idle';
     if (t >= S.staticEnd && (ready || t > S.staticEnd + STATIC_MAX)) finishStatic();
   }
-  if (S.phase === 'normal') { enforce(t); lagCheck(t); }
+  if (S.phase === 'normal') { enforce(t); changeSeen(t); lagCheck(t); }
   drawGuide(t, S.phase === 'normal' && !!chanOf(S.ch)?.guide);
   showBusy(t);
   drawCaptions();
@@ -2604,6 +2647,39 @@ function lagSet(q, secs) {
   stSet('pytv.qlag', `${q}@${Date.now()}@${len}`);
   return len;
 }
+// Before a bigger size, whatever the line: does this computer manage it?
+//  - what the browser says of the size (mediaCapabilities: Chrome and Edge go
+//    by how such videos ran on this computer before): not smooth – not tried
+//  - how the size on screen runs: more than EASY of its pictures dropped –
+//    no bigger one now.  Not enough seen yet: the step waits for it
+// and just after a step up it is watched closely (LAG_NEW): too much is
+// found in 2–4 s, not 10.
+const EASY = 0.04, EASY_MIN = 30;       // share dropped; pictures seen at least
+const LAG_NEW = 20, LAG_NEW_SPAN = 2, LAG_AWFUL = 0.35;   // s after the size on screen changed, s a span; one span of this is enough
+S.tooBig = Infinity;                    // the lowest height the browser says isn't smooth
+async function askBrowser() {
+  const mc = navigator.mediaCapabilities;
+  if (!mc || !mc.decodingInfo) return;
+  for (const q of S.sched.qualities || []) {
+    if (!q.height || q.height <= START_H) continue;
+    try {
+      const r = await mc.decodingInfo({ type: FEED ? 'media-source' : 'file', video: {
+        contentType: `video/mp4; codecs="avc1.6400${q.height > 720 ? '28' : '1f'}"`, width: Math.round(q.height * 16 / 9), height: q.height,
+        bitrate: Math.round((q.kbps || 2000) * 1000), framerate: 25 } });
+      if (r.supported && !r.smooth) { S.tooBig = Math.min(S.tooBig, q.height); LOG(`${q.name}: not smooth on this computer, says the browser`); }
+    } catch (_) { /* a browser that can't say */ }
+  }
+}
+// true, false, or null: not seen enough yet
+function easyNow() {
+  const v = active;
+  if (!v.getVideoPlaybackQuality) return true;
+  const e = S.ease;
+  if (!e || e.v !== v || e.size !== shownSize()) return null;
+  const q = v.getVideoPlaybackQuality(), n = q.totalVideoFrames - e.n;
+  if (n < EASY_MIN) return wallNow() - e.t > 5 ? true : null;     // (a browser that doesn't count them: no reason to wait)
+  return (q.droppedVideoFrames - e.d) / n <= EASY;
+}
 // the size on screen
 const shownSize = () => (active._feed ? String(active._feed.playing())
   : (/[?&]q=(\d+)/.exec(active.dataset.url || '') || [])[1] || 'source');
@@ -2612,22 +2688,35 @@ function lagCheck(t) {
   const v = active, on = S.lagSeen && t - S.lagSeen < 1;     // (the page was hidden: afresh)
   S.lagSeen = t;
   if (!S.qAuto || !v.getVideoPlaybackQuality) return;
+  // the running count for easyNow: from 1 s into a start or a size on, the last 10–20 s
+  const now = shownSize(), e = S.ease;
+  if (!on || v._state !== 'playing' || v.paused || v.seeking || t - v._startWall < 1) S.ease = null;
+  else if (!e || e.v !== v || e.size !== now || t - e.t > 20) {
+    const q = v.getVideoPlaybackQuality();
+    const half = e && e.v === v && e.size === now && e.mid;       // (goes on from its middle)
+    S.ease = half ? { ...half, v, size: now } : { v, size: now, t, n: q.totalVideoFrames, d: q.droppedVideoFrames };
+  } else if (!e.mid && t - e.t > 10) {
+    const q = v.getVideoPlaybackQuality();
+    e.mid = { t, n: q.totalVideoFrames, d: q.droppedVideoFrames };
+  }
+  if (now !== S.sizeSeen) { S.sizeSeen = now; S.sizeAt = t; }
+  const fresh = t - (S.qUpAt || -1e9) < LAG_NEW + 10 && t - S.sizeAt < LAG_NEW;
   if (!on || v._state !== 'playing' || v.paused || v.seeking || v.readyState < 3 || standby._state !== 'idle' ||
-      t - v._startWall < 3 || S.stalls.some((x) => t - x < LAG_SPAN)) { S.lag0 = null; return; }
+      t - v._startWall < (fresh ? 1 : 3) || S.stalls.some((x) => t - x < LAG_SPAN)) { S.lag0 = null; return; }
   const a = S.lag0;
-  if (a && a.v === v && t - a.t < LAG_SPAN) return;
+  if (a && a.v === v && t - a.t < (fresh ? LAG_NEW_SPAN : LAG_SPAN)) return;
   const q = v.getVideoPlaybackQuality(), n = q.totalVideoFrames, d = q.droppedVideoFrames, size = shownSize();
   S.lag0 = { v, t, n, d, size };
   if (!a || a.v !== v || a.size !== size || n - a.n < 20) return;
-  lagSpan((d - a.d) / (n - a.n), size);
+  lagSpan((d - a.d) / (n - a.n), size, fresh);
 }
-function lagSpan(share, size) {         // *share* of the pictures dropped at *size*, over one span
+function lagSpan(share, size, fresh = false) {         // *share* of the pictures dropped at *size*, over one span
   if (share < LAG_BAD) { S.lagBad = 0; if (size === S.q) S.lagFrom = null; return; }
   LOG(`${(share * 100).toFixed(0)} % of the pictures dropped at ${size}`);
   const off = lagInfo();
   if (size !== S.q || (off && off.name === 'off')) { S.lagBad = 0; return; }    // (a smaller one is on its way)
   S.lagBad = (S.lagBad || 0) + 1;
-  if (S.lagBad < 2) return;
+  if (S.lagBad < 2 && !(fresh && share >= LAG_AWFUL)) return;
   S.lagBad = 0;
   const list = S.sched.qualities || [], i = list.findIndex((q) => q.name === S.q);
   const next = i >= 0 && list[i + 1];
@@ -2647,7 +2736,7 @@ function lagSpan(share, size) {         // *share* of the pictures dropped at *s
   if (stGet('pytv.qgood')) stSet('pytv.qgood', `${S.q}@${Date.now()}`);
 }
 const START_H = 480;                   // the picture's height at the start (auto), any device
-const SLOW_H = 360, SLOW_MBPS = 3;     // … on a line known to be slow: Chrome's own estimate, or
+const SLOW_H = 360;                    // … on a line known to be slow:
 const SLOW_FOR = 24 * 3600;            // s: START_H was too much for this browser's line lately (pytv.qslow)
 // the biggest copy no taller than h, else the smallest there is (an index)
 function atMost(list, h) {
@@ -2719,7 +2808,8 @@ function topIndex(list) {
   const capped = capInfo();
   const cap = capped ? list.findIndex((q) => q.name === capped.name) : -1;
   const lag = lagInfo();               // … too much for this computer (lagSpan)
-  return Math.max(top, cap, lag ? list.findIndex((q) => q.name === lag.name) : -1);
+  const big = S.tooBig < Infinity ? list.findIndex((q) => q.height && q.height < S.tooBig) : -1;   // … or so the browser says (askBrowser)
+  return Math.max(top, cap, big, lag ? list.findIndex((q) => q.name === lag.name) : -1);
 }
 // where auto stands: the version in use if it is still on offer and
 // allowed, else where it starts
@@ -2738,8 +2828,9 @@ function startQuality(list) {
   if (c && (c.saveData || /(^|-)[23]g$/.test(c.effectiveType || '') || (c.downlink && c.downlink < 1))) {
     return list[list.length - 1].name;
   }
-  const slow = (c && c.downlink && c.downlink < SLOW_MBPS) ||
-    Date.now() - Number(stGet('pytv.qslow') || 0) < SLOW_FOR * 1000;
+  // (not on Chrome's guess of the line: made from the page's first small
+  // files it is often far too low – and a size too much is left at once)
+  const slow = Date.now() - Number(stGet('pytv.qslow') || 0) < SLOW_FOR * 1000;
   let j = atMost(list, slow ? SLOW_H : START_H);
   // the size this browser's line proved lately: from there at once
   const [gq, gat] = (stGet('pytv.qgood') || '').split('@');
@@ -2776,13 +2867,19 @@ async function climbOnce() {
     !S.stalls.some((x) => t - x < 30);
   if (!calm) { upPassed = 0; return 'retry'; }
   const next = list[i - 1];
+  // the computer first: no use testing the line for a size it can't show
+  const easy = easyNow();
+  if (easy === null) return 'retry';
+  if (!easy) { upPassed = 0; LOG(`no bigger than ${S.q}: pictures dropped already`); return; }
   const mbps = await measureSpeed();
   if (mbps === null) return 'retry';       // a channel change took the line
   S.mbps = mbps;
   if (S.phase !== 'normal' || active._state === 'cueing' || standby._state === 'cueing') return 'retry';
   // the line can't even carry the size it is on (with room to spare): a
   // lighter one at once, the picture still loading included
-  if (S.mbps && S.mbps * 1000 < list[i].kbps * 1.5 && S.q === list[i].name) {
+  // (kbps is the costliest clip's; pieces find out by themselves when one
+  // comes too slowly: there only a line that is under it)
+  if (S.mbps && S.mbps * 1000 < list[i].kbps * (active._feed ? 1.05 : 1.5) && S.q === list[i].name) {
     slowLine(`line ${S.mbps.toFixed(1)} Mbit/s`, false);
     if (S.q !== list[i].name && active._state === 'cueing') stop(active);
     upPassed = 0;
@@ -2819,6 +2916,7 @@ const maxIsSource = () => (S.sched.max_quality || 'source') === 'source';
 function pickQuality(qs) {
   const list = (S.sched.qualities || []).map((q) => q.name);
   const forced = qs.get('q');
+  askBrowser();
   setTimeout(climb, UP_FIRST * 1000);
   S.testAt = wallNow() + UP_FIRST;
   if (forced && (forced === 'source' && maxIsSource() || list.includes(forced))) { S.q = forced; S.qAuto = false; return; }
