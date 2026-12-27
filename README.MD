@@ -7,8 +7,9 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 
 ## Start here
 
-Setting up something else?
+PyTV plays your own videos as TV channels. What do you want to do?
 
+- [Watch on this computer](#watch-on-this-computer): the best way to begin. The steps are just below.
 - [Set up a kiosk](#6-a-kiosk-start-to-finish): a screen that plays another PyTV server's channels.
 - [Set up a website](#on-a-server-vps-behind-nginx): people watch in their browser.
 - [Set up a backup server](#kiosks-and-other-web-servers-the-latest-channels-from-the-main-server): a second website with the same channels.
@@ -40,7 +41,8 @@ On a Mac, install [Homebrew](https://brew.sh/) first, then start at step 2.
    cd pytvProject
    ```
 
-4. Install it. It may ask for your password. Wait for "Bootstrap Complete!":
+4. Install it. If it asks for your password, nothing shows while you type.
+   Wait for "Bootstrap Complete!":
 
    ```bash
    bash bootstrap.sh
@@ -63,12 +65,19 @@ On a Mac, install [Homebrew](https://brew.sh/) first, then start at step 2.
    ```
 
 The left and right arrow keys change the channel. The `q` key quits.
+Next time, you only need steps 3 and 9.
 
 PyTV works like a TV station, so a video may already be partway through when you start.
 
 ## Questions and problems
 
-Run these commands in the PyTV folder.
+Run the commands below in the PyTV folder. In a new terminal window, go there first:
+
+```bash
+cd ~/pytvProject
+```
+
+If you downloaded PyTV somewhere else, use that folder instead.
 
 ### Something isn't working
 
@@ -100,9 +109,10 @@ MKV, AVI and FLV files usually need converting first.
 
 #### The screen says "Missing video"
 
-The file was moved or renamed, or it hasn't been downloaded yet.
+PyTV can't find the video's file.
 
-- If you moved or renamed it, put it back.
+- If you moved or renamed it, put it back. PyTV's own copies are in `movies/library`.
+- If you chose **Use them where they are**, the original must stay in its place.
 - If this computer gets its videos from another PyTV server, fetch them again:
 
   ```bash
@@ -118,6 +128,12 @@ It looks for settings that suit the computer, and asks before it saves them.
 bash machine_check.sh
 ```
 
+Then start PyTV again:
+
+```bash
+bash runPytv.sh
+```
+
 #### The download from another server stopped halfway
 
 Run it again. It continues where it stopped.
@@ -126,11 +142,21 @@ Run it again. It continues where it stopped.
 bash sync.sh
 ```
 
-### How things work
+### Everyday questions
 
 #### Why does a video start in the middle?
 
 PyTV works like a TV station. The programme runs on, whether or not anyone is watching.
+
+#### How do I watch in a browser?
+
+Start PyTV, then open this address on the same computer:
+
+```text
+http://localhost:8080/player
+```
+
+To let other people watch, [set up a website](#on-a-server-vps-behind-nginx).
 
 #### How do I add or change videos later?
 
@@ -164,7 +190,9 @@ bash setup_autostart.sh
 
 #### Why are two screens not in step?
 
-Both screens need the same channels and the right time. Check the time on both computers:
+Both screens need the same channels. A [kiosk](#6-a-kiosk-start-to-finish) gets them from the main server.
+
+Both computers also need the right time. Check it on each:
 
 ```bash
 chronyc tracking
@@ -1015,58 +1043,95 @@ starts no video without room for its copies plus that, and stops encoding
 gets within half of it.  Only one run at a time: a second one says so and
 stops.
 
-The browser player starts a viewer on 480p, on any device (the biggest
-copy no taller; the smallest if there is none), so the step up to 720p
-shows less.  It starts on 360p when the line is known to be slow: Chrome
-reports under 3 Mbit/s, or 480p was too much for this browser in the last
-24 hours (forgotten as soon as the line proves 480p again) – and on the
-lightest copy on data saver, 2G/3G or a reported line under 1 Mbit/s.
-When this browser's line proved a bigger size in the last 30 minutes, it
-starts on that size at once.  It steps up once the line has proven it can
-carry more - two speed tests in a row (2 s after tuning in, the second right
-after the first passes, else 4 s on, each once 4 s of picture is in hand and
-as three downloads at once, as the picture's own load shares the line; on a line that fails them, less
-and less often, down to every 2 minutes), each with twice the next size's
-rate (its costliest clip's average, file size ÷ length), and no stall
-for 30 s - and then as high as the slower of the two tests carries,
-several sizes at once on a fast line (480p straight to 1080p, say).  One
-test is enough when it carries four times the rate (a fast line: half
-its speed then counts).  On a good line the bigger size is on screen
-about 6-7 s after the picture appears.  A test times the data
-itself, from each answer's start on, so a server far away (a slow first byte)
-isn't taken for a slow line.  A step up takes hold in the clip that is
-playing: the bigger copy is loaded alongside, a few seconds ahead, and
-takes over on time, so nothing stops (a step down comes with the next
-load).  It climbs no higher than the screen can use: your originals for a
-big screen on a fast line, 1080p for most, and on phones and tablets the smallest
-version at least as tall as the picture is shown on them held sideways
-(counted in the screen's points, not its device pixels): 480p on a phone,
-however small, 720p on a tablet.  Viewers have no say;
-`?q=source|1080|720|480|360|180` in a link fixes it (for testing, or a kiosk).  Clips without a copy are sent as they are.
+#### How the browser picks the picture size
 
-On a slow line (a phone) it keeps the screen alive and catches up:
+The browser player picks the size by itself.  Viewers have no setting for it.
+Clips without a copy are sent as they are.
 
-- **It learns how long a video takes to load** on that device (cue → ready,
-  kept in the browser) and, when tuning in or changing channel mid-clip,
-  cues that far ahead in the schedule – so the clip starts in time at the
-  right moment instead of seeking again and again and falling behind.
-- **The static runs on until the new channel is playing** (up to 8 s
-  past its burst; then the channel shows with the *tuning* sign), and
-  while the screen waits for a video – a slow load, the line running
-  dry – a pulsing *tuning* sign shows, so it never just looks dead.  The
-  channel buttons work all the while (during the static they go on from
-  the channel it is tuning to), and a load that fails or has no answer
-  after 10 s (or three times the usual load time) is started again – one
-  with no answer at all after 2.5 s (1.5 s for a visit's first; an iPhone
-  leaves a request unanswered now and then, and a second answers at once)
-  is asked again sooner, and so is a seek with no answer after 1.5 s.
-- **An iPhone begins at the place, without a seek**: its first seek into
-  a clip often never ends (20 of 110 in its logs), so the HLS playlist
-  says where to begin (`&t=`, `EXT-X-START`).  A browser that begins at
-  0 all the same seeks as before; `?start=0` turns it off.
-- **`?debug` logs the server's side too**: each video request of that
-  player, when it came in and when it was sent (`S` lines in
-  `client-debug.log`) – none there: it never reached the server.
+**Where it starts.**  It starts on 480p, on every device.  If there is no 480p
+copy, it takes the next smaller one.  It starts on another size in these cases:
+
+- **480p was too much** for this browser's connection in the last 24 hours:
+  it starts on 360p.  This is forgotten as soon as the connection proves 480p.
+- **Data saver, or a 2G or 3G network:** it starts on the smallest copy and
+  stays there.
+- **The browser reports a connection under 1 Mbit/s:** it starts on the smallest
+  copy, and can go up from there.
+- **A bigger size was proven** by this browser's connection in the last
+  30 minutes: it starts on that size.
+
+**When it goes up.**  It checks three things first:
+
+1. **The computer.**  A computer that is too slow skips some of a video's
+   pictures.  At the size playing now, that may be 4 % at most.  If the browser
+   says a size won't run smoothly, that size isn't tried.
+2. **The connection.**  It must carry twice what the bigger size needs, in two
+   tests in a row.  One test is enough if it carries four times as much.
+3. **The last 30 seconds.**  The video must not have frozen.
+
+A fast connection can skip a size, for example from 480p straight to 1080p.
+
+**How far it goes up.**  A phone gets 480p at most.  A tablet usually gets
+720p, and a large one 1080p.  A computer gets the biggest size its screen can show, up to your originals.
+
+**When it goes down.**  It does so quickly, in any of these cases:
+
+- The video arrives more slowly than it plays.
+- The picture is still loading after about 3 seconds, or 8 for the
+  first video of a visit.
+- A video took more than 4 seconds to load.  The first of a visit doesn't count.
+- It freezes twice in 30 seconds.  One freeze is enough within a minute of going
+  up, or when the connection barely carries the size.
+
+If the video's own loading has shown how fast the connection is, it goes
+straight to a size that fits.  After a freeze, the bigger size waits 30 seconds.
+The wait gets longer each time it freezes again, up to 4 minutes.
+
+**A slow computer gets a smaller size too**, however good its connection.
+
+- When it skips 15 % of the pictures or more for 10 seconds, it goes down a size.
+  The smallest it goes to for this reason is 360p.
+- Just after going up it looks more often, and notices within 2 to 4 seconds.
+- The next visit starts on the smaller size.  The bigger one is tried again
+  after 10 minutes, then after 1, 6 and at most 24 hours.
+- If no smaller size runs better, the size isn't the problem.  It goes back to
+  the first one and leaves it alone for a day.
+
+**How the size changes.**  Most browsers load a copy in short pieces.  The next
+pieces simply come in the new size, in the middle of a video.  Safari, and every
+browser on an iPhone or iPad, loads it another way (HLS).  There, a bigger size
+is loaded out of sight and then takes over, and a smaller one comes with the
+next load.  Originals are always loaded whole.
+
+**For testing,** add one of these to the player's address, for example
+`https://tv.example.com/?q=480`:
+
+- `?q=480` keeps one size (`source`, `1080`, `720`, `480`, `360` or `180`).
+- `?mse=0` turns the loading in pieces off.  `?mse=1` turns it on in Safari too.
+
+The tests are `utilities/test_change_speed.py`, `test_bigger_picture.py` and
+`test_slow_computer.py`.
+
+#### On a slow connection
+
+- **It learns how long a video takes to load** on that device.  It prepares a
+  new channel that far ahead, so the video starts at the right moment.
+- **The static runs on until the new channel plays**, up to 8 seconds longer.
+  After that, and whenever the screen waits for a video, a *tuning* sign shows.
+  The channel buttons work all the while.
+- **A load that fails is started again.**  So is one that stops answering for
+  10 seconds, or for three times the usual load time if that is longer.  If
+  nothing at all has come after about 2.5 seconds, it asks once more (after 1.5
+  for the first video of a visit).
+- **An iPhone begins at the right place, without a jump.**  Its first jump into
+  a video often never ends, so the HLS playlist says where to begin (`&t=`,
+  `EXT-X-START`).  `?start=0` turns this off.
+- **`?debug` logs the server's side too.**  The `S` lines in `client-debug.log`
+  show when each video request came in and when it was sent.  A request that
+  isn't there never reached the server.
+
+#### Who is watching, messages and connections
+
 - **Who is watching what**: the setup page's **Watching** tab – the players
   open now, the channel each is on and for how long, and the connections in
   use, and each player's address (shown, kept nowhere).  (`/api/status` behind it answers only the browser
@@ -1089,31 +1154,11 @@ On a slow line (a phone) it keeps the screen alive and catches up:
   that minute (a school or an office can look like that too); it is written
   shortened, nginx's own log has it in full.  `tail -f traffic.log`
   follows it.  At most 5 MB, plus one older file.
-- **It steps down to a lighter copy by itself** (when the version is
-  chosen automatically): when the picture on screen is still loading
-  after 3 s (8 s for the first load of a visit, when the server or its
-  disk may be waking up; at once, not after the load), after a load that
-  took over 4 s (not counting the first), when a speed test finds the
-  line carries less than 1.5 times the size playing, two stalls in half
-  a minute, or one stall within a minute of a step up - the next smaller
-  copy from then on.  After a slow load or a slow test it goes on
-  testing and climbs back once the line proves itself; after stalls it
-  tries that size again after 30 s at the earliest – 60, 120, at most
-  240 s if it stalls again each time, back to 30 s after 10 minutes
-  without (a reload included): a short dip costs little, a line that
-  can't carry the size isn't bounced up and down.  A phone in *data saver* mode or on a 3G/2G network stays
-  on the lightest.
-- **A slow computer gets a lighter copy too**, however good its line: when
-  15 % of the pictures or more are dropped for 10 s, the next smaller copy
-  takes over within seconds, in step, down to 360p.  The next visit starts
-  there; the bigger size is tried again after 10 minutes, then after 1, 6
-  and at most 24 hours if it is too much each time.  When no size is any
-  smoother (it is the drawing, not the video), it goes back to the size it
-  had for a day.  The *i* panel says so.  Test:
-  `utilities/test_slow_computer.py`.
+
+#### Limiting and comparing sizes
 
 **Best picture** (setup page, *Look & fonts*, saved in `movies/pytv.json`
-as `max_quality`) caps it for the whole site: *the best there is* (the
+as `max_quality`) limits the picture size for the whole site: *the best there is* (the
 default) or one of the copies there are – the list shows each size and how
 many videos have it, e.g. *720p copies – 595 of 595*.  With 720p chosen
 nobody gets more than 720p, whatever the line, the screen or a `?q=` link
@@ -1121,14 +1166,14 @@ asks for – the server sends the copy itself.  A video without a 720p copy
 plays its next smaller one (its smallest, if all it has are bigger); one
 with no copies at all plays its original.  Open players switch on Save.
 
-To compare them, open the player in the browser you're signed in to the
+To compare the sizes, open the player in the browser you're signed in to the
 setup page with, while the setup page is running (*Look & fonts → Trying it
 out* has a link): there **q** steps through auto, original and each size
 of copy there is, reloads the clip on screen, and says which file the server really
 sends for it (e.g. "480p copy", "original (no 480p copy)", "720p copy,
 original deleted").  **i** shows the info, with the quality in use and
-when it changes size and why: `↑ 720p in ~3 s (cueing it hidden)`, `↓ 360p
-at the next clip, in 41 s`, `↑ 720p: test 1/2 in 4 s, needs 4.1 Mbit/s`,
+when it changes size and why: `↑ 720p in ~3 s (the 480p already loaded plays first)`,
+`↑ 720p: test 1/2 in 4 s, needs 4.1 Mbit/s`,
 `top: 720p (the site's best)`.
 Viewers don't get the key: the server only offers it to a browser holding
 the setup page's sign-in (its cookie), and only while that page runs.
@@ -1282,8 +1327,9 @@ to try for tighter sync are in [docs/SYNC.md](docs/SYNC.md).
   tiny resample, not a warbly time-stretch).  Channel changes and clip
   starts are cued in advance (during the static / pause card).
   * Playing comes first and it drifts into step.
-    A clip that arrives late (a slow line) starts at once, a little behind,
-    instead of seeking again; the rate is trimmed by 3 % at most while
+    A clip that isn't ready in time doesn't start late: the static or the
+    *tuning* sign stays a little longer, and it starts at the moment due by
+    then.  If it falls behind while playing, the rate is trimmed by 3 % at most while
     more than 0.1 s off (a second made up in about half a minute; the
     sound is half a semitone higher meanwhile), 0.5 % when near, in small
     fixed steps and at most every 2 s (each change can make a phone's
@@ -1842,8 +1888,9 @@ VPS (e.g. 2 vCPU) is the closest stand-in for a Raspberry Pi.
 `← / → / Space` — change channel  
 `i` — toggle info overlay (in the browser its first line has the version
 playing, `clip` – that video's own rate – and `line` – the viewer's
-connection, measured at the start – and `load`, how long a video takes
-to get ready on this device)  
+connection, as measured last – `load`, how long a video takes
+to get ready on this device, and `change`, how long the last channel
+change took until the picture was clear)  
 `c` — captions on / off  
 `m` — sound off / on  
 `+` / `−` — volume up / down, 10 % a press  
