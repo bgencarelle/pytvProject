@@ -695,11 +695,18 @@ def place_copies(movies: str, target: str | None, min_free: int) -> str:
 
 
 # ── names: copies named after their originals ──────────────────────────────
+def _own_name(rel) -> str:
+    """A copy's file name without its folders (a very long one without the
+    part that keeps it apart, which differs from machine to machine)."""
+    return re.sub(r"~[0-9a-f]{8}(?= \[)", "~", str(rel or "").rsplit("/", 1)[-1])
+
+
 def rename_copies(movies: str, out_dir: str, index: dict) -> int:
     """Give every copy (and kept captions) its name after its original –
     copies made by older versions were named by a number, e.g.
-    2930500511672991-720.mp4, and copies moved to another folder keep
-    names that fit where they were.  Nothing is made again.  The new name
+    2930500511672991-720.mp4.  One that has its original's name stays where
+    it is, whatever its folders: sync.sh fetched it so, and would fetch it
+    again under that name.  Nothing is made again.  The new name
     is a second name of the same file (a hard link) until the index says
     so; only then does the old name go – so a stop half-way loses nothing.
     Returns how many files were renamed."""
@@ -712,7 +719,7 @@ def rename_copies(movies: str, out_dir: str, index: dict) -> int:
             key = "srt" if rung == "cc" else "file"
             want = copy_rel(real, out_dir, rung)
             have = in_copies(out_dir, e.get(key))
-            if e.get(key) == want or not have or not os.path.isfile(have):
+            if _own_name(e.get(key)) == _own_name(want) or not have or not os.path.isfile(have):
                 continue
             dst = os.path.join(out_dir, want)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -916,18 +923,16 @@ def main() -> int:
         keep = set(vids)
         gone = [r for r in index if r not in keep]
         for real in gone:
-            for e in index[real].get("rungs", {}).values():
-                _drop(out_dir, e.get("file"))
-            if index[real].get("srt"):
-                _drop(out_dir, index[real]["srt"])
             del index[real]
         known = {e["file"] for v in index.values() for e in v.get("rungs", {}).values()}
         known |= {v["srt"] for v in index.values() if v.get("srt")}
-        for name in _files(out_dir):
+        n = size = 0
+        for name in _files(out_dir):            # (a file another video's entry names stays)
             if name.endswith((".mp4", ".srt")) and name not in known:
+                n, size = n + 1, size + os.path.getsize(os.path.join(out_dir, name))
                 _drop(out_dir, name)
         save_index(movies, index)
-        print(f"removed copies of {len(gone)} video(s) no channel plays")
+        print(f"removed {n} file(s) no channel uses, {_gb(size)}")
     if a.list:
         for real in vids:
             ent = index.get(real, {})

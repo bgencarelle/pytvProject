@@ -351,6 +351,67 @@ def main() -> int:
     ku.fetch = fetch
     check("changed there meanwhile: noticed, the new list has it", (first, again) == (3, 0), (first, again))
 
+    print("a web server that makes copies too")
+    # (setup_server.sh: web_copies.py --auto runs after every Save and update, there and here)
+    def copier(m, *a):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "utilities", "web_copies.py"), "--auto", "--min-free", "0", "--movies", m, *a],
+                              capture_output=True, text=True).stdout
+    names = lambda m: sorted(os.path.relpath(os.path.join(d, f), os.path.join(m, ".web")) for d, _, fs in os.walk(os.path.join(m, ".web") + "/") for f in fs if f.endswith(".mp4"))   # noqa: E731
+    copier(mov)
+    twin = os.path.join(top, "twin")
+    rc, out = quiet(ku.update, w, twin, False)
+    got = names(twin)
+    check("set up", rc == 0 and got and got == names(mov), (rc, out, got, names(mov)))
+    os.rename(lib, lib + ".away")
+    copier(twin)
+    check("its copy maker leaves the fetched names", names(twin) == got, names(twin))
+    came.clear()
+    ku.fetch, there = look, twin
+    rc, out = quiet(ku.update, w, twin, False)
+    check("so the next update fetches nothing", rc == 0 and "up to date" in out, out)
+    # as they were left by the versions before: every copy in another folder, the index too
+    ix = os.path.join(twin, ".web", "index.json")
+
+    def shift(to, keep):
+        with open(ix) as f:
+            d = json.load(f)
+        for e in [e for v in d.values() for e in v["rungs"].values()]:
+            new = os.path.join(to, e["file"].split("/", 1)[-1])
+            if new != e["file"] and os.path.isfile(os.path.join(twin, ".web", e["file"])):
+                os.makedirs(os.path.dirname(os.path.join(twin, ".web", new)), exist_ok=True)
+                (shutil.copy2 if keep else os.rename)(os.path.join(twin, ".web", e["file"]), os.path.join(twin, ".web", new))
+            e["file"] = new
+        with open(ix, "w") as f:
+            json.dump(d, f)
+    shift("mnt/x", False)
+    check("(moved away)", not set(got) & set(names(twin)), names(twin))
+    rc, out = quiet(ku.update, w, twin, False)
+    have = web_player.web_copies(os.path.realpath(twin))["map"]
+    m = ChannelManager(twin)
+    check("copies here under other names are used, not fetched", rc == 0 and "here already" in out and not came and set(got) <= set(names(twin)), (rc, out, came))
+    check("… and played by their new names", not web_player._missing_now(m) and all("mnt/x" not in str(x) for v in have.values() for x in v.values()), have)
+    shift("library/y", True)                    # … and more than one set of them
+    n = len(names(twin))
+    out = copier(twin, "--clean")
+    check("--clean: one set is left, every video plays", "removed" in out and len(names(twin)) == len(got) < n and not web_player._missing_now(ChannelManager(twin)), (out, n, names(twin)))
+    rc, out = quiet(ku.update, w, twin, False)
+    check("… and still nothing to fetch", rc == 0 and not came and not web_player._missing_now(ChannelManager(twin)), (rc, out, came))
+    # the copy maker at work while an update comes
+    lock = ku.cb._IndexLock(twin)
+    lock.__enter__()
+    ku.cb._IndexLock.WAIT = 0
+    for x in names(twin):                       # (one copy gone, under each of its names)
+        if os.path.basename(x) == os.path.basename(got[0]):
+            os.remove(os.path.join(twin, ".web", x))
+    first = quiet(ku.update, w, twin, False)
+    lock.__exit__()
+    again = quiet(ku.update, w, twin, False)
+    ku.cb._IndexLock.WAIT = 20
+    ku.fetch, there = fetch, os.path.join(top, "kiosk")
+    check("the copy maker busy: said, and put right the next time", first[0] == 1 and "running here" in first[1] and again[0] == 0
+          and not web_player._missing_now(ChannelManager(twin)), (first, again))
+    os.rename(lib + ".away", lib)
+
     print("taken off")
     other_key = pub.replace(pub.split()[1][-6:], "AAAAAA")
     bed.machines("--add", "attic", other_key)

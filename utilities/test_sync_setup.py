@@ -43,9 +43,11 @@ def main() -> int:
     shutil.copytree(ROOT, repo, ignore=shutil.ignore_patterns(".venv", ".git", "movies", "test_movies", "*.log", "__pycache__"))
     os.symlink(os.path.join(ROOT, ".venv"), os.path.join(repo, ".venv"))
     tab = os.path.join(top, "tab")
+    with open(os.path.join(top, "head"), "w") as f:
+        f.write("1\n")
     for n, text in (("crontab", f'if [ "$1" = -l ]; then cat {tab} 2>/dev/null || {{ echo "no crontab" >&2; exit 1; }}; else cat > {tab}; fi'),
                     ("sudo", f'echo "$@" >> {top}/sudo; case "$*" in *machines.sh*) exec "$@" ;; esac'),
-                    ("systemctl", f"echo {repo}"), ("git", "true"),
+                    ("systemctl", f"echo {repo}"), ("git", f'case "$1" in rev-parse) cat {top}/head ;; pull) [ ! -e {top}/newer ] || mv {top}/newer {top}/head ;; esac'),
                     # every package is there but the ones named in the file "lacks"
                     ("dpkg-query", f'for p; do :; done; grep -qxF "$p" {top}/lacks 2>/dev/null || echo "install ok installed"')):
         with open(os.path.join(bin_, n), "w") as f:
@@ -91,6 +93,15 @@ def main() -> int:
     check("--now: no question", rc == 0 and "up to date" in out and "What would" not in out, out)
     rc, out = run("srv", "night", "no")
     check("every night: off again", rc == 0 and "every night: off" in out and "sync_client" not in open(tab).read(), out)
+
+    stamp = os.path.join(top, "srv", "movies", ".pytv-changed")
+    was = os.stat(stamp).st_mtime_ns
+    rc, out = run("srv", args=("--now",))
+    check("no new code: nothing is told to start again", "is updated" not in out and os.stat(stamp).st_mtime_ns == was, out)
+    with open(os.path.join(top, "newer"), "w") as f:
+        f.write("2\n")
+    rc, out = run("srv", args=("--now",))
+    check("new code, no new channels: the website is told", rc == 0 and "PyTV itself is updated" in out and "up to date" in out and os.stat(stamp).st_mtime_ns > was, out)
 
     print("programs missing here")
     os.remove(os.path.join(top, "sudo"))

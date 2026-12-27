@@ -30,6 +30,7 @@ pytv-update.log.  Settings: ~/.config/pytv/update.json.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -139,6 +140,42 @@ def moved(movies: str, lack: list) -> list:
     return [f for f in lack if f[0] not in got]
 
 
+def under_other_names(movies: str, lack: list) -> dict:
+    """{id: file here}: copies of *lack* that are in movies/.web in another
+    folder there (as web_copies.py named them once): name, size and date."""
+    want: dict = {}
+    for f in lack:
+        if f[1].startswith(cb.COPIES_DIR + "/"):
+            want.setdefault((os.path.basename(f[1]), f[2]), []).append(f)
+    out: dict = {}
+    for top, _, names in os.walk(os.path.realpath(os.path.join(movies, cb.WEB_DIR))) if want else ():
+        for n in names:
+            fp = os.path.join(top, n)
+            for f in want.get((n, os.path.getsize(fp)), ()) if os.path.isfile(fp) else ():
+                if _same(fp, f[2], f[3]):
+                    out.setdefault(f[0], fp)
+    return out
+
+
+def put_in_place(lack: list, found: dict) -> list:
+    """Those get their name as a second one of the same file (no room taken);
+    the rest of *lack*, also where a disk can't do that."""
+    rest = []
+    for f in lack:
+        try:
+            if f[0] not in found:
+                raise OSError
+            os.makedirs(os.path.dirname(f[4]), exist_ok=True)
+            tmp = f[4] + ".tmp"
+            if os.path.lexists(tmp):
+                os.remove(tmp)
+            os.link(found[f[0]], tmp)
+            os.replace(tmp, f[4])
+        except OSError:
+            rest.append(f)
+    return rest
+
+
 def fetch(c: dict, files: list, movies: str, arrived) -> list:
     """*files* [(id, rel, size, mtime_ns, dst), …] by rsync, the smallest first;
     arrived(file) as each is in its place.  → those that are not there any more."""
@@ -225,6 +262,10 @@ def update(c: dict, movies: str, check: bool) -> int:
     if not new and not lack:
         print(f"up to date ({site})")
         return 0
+    found = under_other_names(movies, lack)
+    if found:
+        print(f"{len(found)} file(s) are here already, in another folder: used, not fetched")
+        lack = [f for f in lack if f[0] not in found] if check else put_in_place(lack, found)
     total = sum(f[2] for f in lack)
     print(f"{site}: {'a new schedule, ' if new else ''}{len(lack)} file(s) to fetch, {total / 1e9:.2f} GB", flush=True)
     if check:
@@ -266,7 +307,8 @@ def update(c: dict, movies: str, check: bool) -> int:
         nonlocal done, told, said
         done += f[2]
         if f[1].startswith(cb.COPIES_DIR + "/") and time.monotonic() - told > TELL:
-            cb.index_copies(movies, vids)
+            with contextlib.suppress(cb.IndexBusy):      # (the copy maker is at it: next time)
+                cb.index_copies(movies, vids)
             told = time.monotonic()
         if time.monotonic() - said > 10:
             said = time.monotonic()
@@ -275,8 +317,13 @@ def update(c: dict, movies: str, check: bool) -> int:
         gone = fetch(c, lack, movies, arrived)
     except Stop as e:
         wrong = str(e)
-    if lack:
-        cb.index_copies(movies, vids)
+    if lack or found:
+        try:
+            cb.index_copies(movies, vids)
+        except cb.IndexBusy as e:                # the next run does it
+            with contextlib.suppress(OSError):
+                os.remove(st_fp)
+            wrong = wrong or str(e)
     if wrong:
         print(f"⚠ {wrong}\nthe rest: run it again, it goes on from here; until then a card holds their time")
         return 1

@@ -138,6 +138,7 @@ server() {                       # what a web server still lacks here
 main() {
     if [ "$(id -u)" -eq 0 ]; then echo "⚠ Please run it without sudo (it asks when it needs it)."; exit 1; fi
     echo "── PyTV: the latest from the main server"
+    local was; was="$(git rev-parse HEAD 2>/dev/null)"
     git pull -q --ff-only || echo "⚠ couldn't update PyTV itself – going on with what is here"
     if [ ! -x "$PY" ]; then
         menu go "PyTV isn't installed here yet. Install it now? (asks for sudo, takes a few minutes)" yes yes "yes" no "stop"
@@ -146,6 +147,9 @@ main() {
     fi
     lacking "${1:-}"
     find_movies
+    # new code: a running website or player starts again with it (the setup page notices by itself)
+    local m="${movies[1]:-${PYTV_MOVIES_PATH:-movies}}"
+    if [ "$was" != "$(git rev-parse HEAD 2>/dev/null)" ] && [ -d "$m" ]; then touch "$m/.pytv-changed"; echo "PyTV itself is updated."; fi
     go=now
     if ! grep -qs '"host"' "$CONF"; then go=change      # (none, or one of the web download before)
     elif [ "${1:-}" != --now ]; then

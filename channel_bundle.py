@@ -640,21 +640,30 @@ def read_source(src: str) -> tuple[bytes, str | None, dict | None]:
         return f.read(), None, None
 
 
+class IndexBusy(ValueError):
+    pass
+
+
 class _IndexLock:
-    """web_copies.py's lock: the index is not written by two at once."""
+    """web_copies.py's lock: the index is not written by two at once.  A
+    short run of it (after each Save or update) is waited for."""
+    WAIT = 20
 
     def __init__(self, root: str):
         self.fp = os.path.join(root, WEB_DIR + ".lock")
 
     def __enter__(self):
         import fcntl
-        self.f = open(self.fp, "a+")
-        try:
-            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self.f.close()
-            raise ValueError("utilities/web_copies.py is running here – wait for it to finish") from None
-        return self
+        self.f, end = open(self.fp, "a+"), time.monotonic() + self.WAIT
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.monotonic() > end:
+                    self.f.close()
+                    raise IndexBusy("utilities/web_copies.py is running here – wait for it to finish") from None
+                time.sleep(.2)
 
     def __exit__(self, *a):
         self.f.close()
@@ -773,8 +782,12 @@ def index_copies(root: str, vids: dict, notes: list | None = None, at: dict | No
                     continue
                 new["src"] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
             old = index.get(here) if isinstance(index.get(here), dict) else {}
-            rungs = {**new["rungs"], **(old.get("rungs") or {})}   # this machine's own win
+            # this machine's own win – not another file of the very same copy, or one that is gone
+            rungs = {**new["rungs"], **{r: e for r, e in (old.get("rungs") or {}).items()
+                                        if r not in new["rungs"] or _another(root, e, new["rungs"][r])}}
             index[here] = {**new, **old, "rungs": rungs, "src": new.get("src", old.get("src"))}
+            if srt and not _another(root, {"file": old.get("srt")}, {"file": srt}):
+                index[here]["srt"] = srt
             mine.update({e["file"]: here for e in rungs.values() if isinstance(e, dict) and e.get("file")})
         if only:
             for k in [k for k, ent in index.items() if isinstance(ent, dict) and ent.get("rungs") and not os.path.isfile(k)
@@ -785,6 +798,15 @@ def index_copies(root: str, vids: dict, notes: list | None = None, at: dict | No
             json.dump(index, fh, indent=1)
         os.replace(tmp, os.path.join(web, WEB_INDEX))
     return len(set(mine.values()))
+
+
+def _another(root: str, old: dict, new: dict) -> bool:
+    """Is *old*'s file here, and another copy than *new*'s?"""
+    try:
+        a, b = (os.stat(copy_path(root, (e or {}).get("file")) or "") for e in (old, new))
+    except OSError:
+        return os.path.isfile(copy_path(root, (old or {}).get("file")) or "")
+    return a.st_size != b.st_size or abs(a.st_mtime_ns - b.st_mtime_ns) > 2_000_000_000
 
 
 def _same_file(a: str, b: str) -> bool:

@@ -1582,6 +1582,13 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                 httpd.shutdown()
                 return
 
+    def code_watch():                          # --stay: new code (sync.sh, git pull), and nobody at the page
+        while True:
+            time.sleep(CODE_LOOK)
+            if code_changed(CODE_AT_START) and time.monotonic() - last[0] > CODE_IDLE and not BRING.get("on"):
+                with lock:
+                    restart_self()
+
     httpd = _Server((host, port), H)
     shown = host if host not in ("", "0.0.0.0", "::") else "127.0.0.1"
     ls = links(token, host, port)
@@ -1602,6 +1609,8 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
         print("  press Finish in the page when done – the player picks up the "
               "new channels by itself (Ctrl-C cancels)")
         threading.Thread(target=idle_watch, daemon=True).start()
+    if lib.stay:
+        threading.Thread(target=code_watch, daemon=True).start()
     # stopped by kill / systemctl stop: close as for Ctrl-C (and tidy up)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
@@ -1625,12 +1634,13 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
             pass
 
 
+CODE_LOOK, CODE_IDLE = (int(x) for x in os.environ.get("PYTV_CODE_WATCH", "15 60").split())   # seconds
 CODE_AT_START = code_files()        # the page is read fresh each time: not counted
 
 
 def restart_self() -> None:
-    """--stay: after a Save, start again with the updated code (same
-    process, same link)."""
+    """--stay: start again with the updated code (same process, same link):
+    after a Save, or when nobody is at the page (code_watch)."""
     time.sleep(0.5)                        # the Save's answer goes out first
     print("Restarting: the setup's code was updated", flush=True)
     argv = [x for x in sys.argv if x != "--new-link"]   # keep the link
