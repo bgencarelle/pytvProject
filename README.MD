@@ -5,6 +5,176 @@ It is conceived as a *self-portrait*: every frame is calculated from one fixed �
 
 ---
 
+## Start here
+
+Setting up something else?
+
+- [Set up a kiosk](#6-a-kiosk-start-to-finish): a screen that plays another PyTV server's channels.
+- [Set up a website](#on-a-server-vps-behind-nginx): people watch in their browser.
+- [Set up a backup server](#kiosks-and-other-web-servers-the-latest-channels-from-the-main-server): a second website with the same channels.
+
+### Watch on this computer
+
+You need:
+
+- Debian, Ubuntu or Raspberry Pi OS, with a desktop.
+- A few videos. MP4 files are the safest choice.
+
+On a Mac, install [Homebrew](https://brew.sh/) first, then start at step 2.
+
+1. Install git, the program that downloads PyTV:
+
+   ```bash
+   sudo apt install git
+   ```
+
+2. Download PyTV:
+
+   ```bash
+   git clone https://github.com/bgencarelle/pytvProject.git
+   ```
+
+3. Go into its folder:
+
+   ```bash
+   cd pytvProject
+   ```
+
+4. Install it. It may ask for your password. Wait for "Bootstrap Complete!":
+
+   ```bash
+   bash bootstrap.sh
+   ```
+
+5. Start the setup page, then open the link it shows in your browser:
+
+   ```bash
+   .venv/bin/python configure.py
+   ```
+
+6. On the setup page, press **home** and open the folder with your videos.
+7. Press **+ channel**. Then press the **+** button next to each video you want.
+8. Press **Finish & close**, then **OK**, then **Copy into the library**.
+   The page says "Saved and closed."
+9. Start PyTV:
+
+   ```bash
+   bash runPytv.sh
+   ```
+
+The left and right arrow keys change the channel. The `q` key quits.
+
+PyTV works like a TV station, so a video may already be partway through when you start.
+
+## Questions and problems
+
+Run these commands in the PyTV folder.
+
+### Something isn't working
+
+#### The screen says "No channels yet"
+
+Start the setup page and add videos to a channel. PyTV then plays them by itself.
+
+```bash
+.venv/bin/python configure.py
+```
+
+#### The setup page has closed, or its link no longer works
+
+The page closes when you finish, or after 30 minutes without use.
+Start it again and open the new link:
+
+```bash
+.venv/bin/python configure.py
+```
+
+#### There is no sound in the browser
+
+Tap or click the picture once. Most browsers don't allow sound before that.
+
+#### A video doesn't play in the browser
+
+Use an MP4 or MOV file with H.264 video, the most common kind.
+MKV, AVI and FLV files usually need converting first.
+
+#### The screen says "Missing video"
+
+The file was moved or renamed, or it hasn't been downloaded yet.
+
+- If you moved or renamed it, put it back.
+- If this computer gets its videos from another PyTV server, fetch them again:
+
+  ```bash
+  bash sync.sh
+  ```
+
+#### The picture stutters or breaks up
+
+Press `q` to quit PyTV. Then run this check on the computer's own screen.
+It looks for settings that suit the computer, and asks before it saves them.
+
+```bash
+bash machine_check.sh
+```
+
+#### The download from another server stopped halfway
+
+Run it again. It continues where it stopped.
+
+```bash
+bash sync.sh
+```
+
+### How things work
+
+#### Why does a video start in the middle?
+
+PyTV works like a TV station. The programme runs on, whether or not anyone is watching.
+
+#### How do I add or change videos later?
+
+Start the setup page again:
+
+```bash
+.venv/bin/python configure.py
+```
+
+#### How do I update PyTV?
+
+On a kiosk or a backup server:
+
+```bash
+bash sync.sh
+```
+
+On any other computer:
+
+```bash
+bash bootstrap.sh
+```
+
+#### How do I make PyTV start by itself?
+
+This starts PyTV whenever the desktop starts:
+
+```bash
+bash setup_autostart.sh
+```
+
+#### Why are two screens not in step?
+
+Both screens need the same channels and the right time. Check the time on both computers:
+
+```bash
+chronyc tracking
+```
+
+The line "System time" should show less than 0.001 seconds.
+More about this: [keeping the clocks in step](#clock-sync-chrony).
+
+---
+
 ## Architecture – A Deterministic Time-Based Scheduler
 
 * **Universal timeline** — anchored to `REFERENCE_START_TIME`, the “birth” of the system.  
@@ -122,7 +292,7 @@ and if that folder is moved or deleted the video is gone from the channels.
 
 Don't rename folders in the library: the channels name the videos by them.
 
-#### Choosing channels in a web page (optional)
+#### Choosing channels in a web page
 
 ```bash
 .venv/bin/python configure.py                          # browse anywhere
@@ -470,7 +640,7 @@ them on all of them or none.  Other useful settings: `MOVIES_PATH` (env
 bash runPytv.sh
 ```
 
-The script sets up a virtual environment, installs dependencies, and starts the application.
+This starts the player.  Run `bash bootstrap.sh` once before it; that installs what it needs.
 
 ### 5. Start by itself (an installation: a kiosk, a Pi)
 
