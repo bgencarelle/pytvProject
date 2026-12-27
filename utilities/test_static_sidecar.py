@@ -63,8 +63,8 @@ def main() -> int:
         r = render(movies)
         check("rendered", r.returncode == 0 and os.path.isfile(vid), r.stderr[-200:])
         s = json.load(open(side)) if os.path.isfile(side) else {}
-        check("sidecar beside it: PAL 25 fps, 288 lines",
-              s.get("standard") == "pal" and s.get("fps") == "25" and s.get("height") == 288, str(s)[:200])
+        check("sidecar beside it: PAL, its 50 fields a second, 160 lines, 4:3",
+              s.get("standard") == "pal" and s.get("fps") == "50" and (s.get("width"), s.get("height")) == (214, 160), str(s)[:200])
         check("sidecar: the video's size, the site look, its hashes",
               s.get("video_bytes") == os.path.getsize(vid) and s.get("look_source") == "site"
               and s.get("look", {}).get("tint") == "#ffeedd" and len(s.get("source_hash", "")) == 12)

@@ -196,12 +196,16 @@ class TVEmulator:
 
         # static resources ------------------------------------------------
         self.static_fp  = os.path.join(self.ch_mgr.root_dir, "static_video.mp4")
+        own_static = os.path.isfile(self.static_fp)
+        if not own_static:              # none made here: the short one that comes with PyTV
+            self.static_fp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media", "static_video.mp4")
         self.static_len = _probe_len(self.static_fp)
         self.min_static = getattr(config, "STATIC_BURST_SEC", 1.0)
         # the change-over drawn live (snow on the GPU, hiss and hum made):
-        # None → static_video.mp4 is played instead
+        # None → static_video.mp4 is played instead (also on old graphics,
+        # where drawing it would be too much: display.legacy)
         self.gstatic = (GpuStatic.create(self.display.ctx, self.display.gles)
-                        if getattr(config, "GPU_STATIC", True) else None)
+                        if getattr(config, "GPU_STATIC", True) and not self.display.legacy else None)
         self.ssound = StaticSound() if self.gstatic else None
         self._live_burst = None            # the look of a live change-over, while one is on
         self._pending = None               # the video loading behind it (player.load)
@@ -210,7 +214,7 @@ class TVEmulator:
         # one takes a moment, not to be spent at a key press)
         self._spare = VideoPlayer() if self.gstatic is not None else None
         self._fade = None                  # (start, sec): the picture fading in after a "fade"
-        why = None if self.gstatic else static_video_problem(self.static_fp, self.ch_mgr.transition)
+        why = None if self.gstatic or not own_static else static_video_problem(self.static_fp, self.ch_mgr.transition)
         if why:                                     # says so once; the video is left as it is
             print(f"Note: {why}", flush=True)
 

@@ -38,13 +38,14 @@ def child(mode: str) -> None:
     """One run: tune, change channel at 1.5 s, quit at 4.5 s; print what happened as JSON."""
     import numpy as np
     sys.path.insert(0, ROOT)
-    os.environ["PYTV_HEADLESS"] = "1"
-    os.environ["PYTV_MOVIES_PATH"] = os.path.join(ROOT, "test_movies")
+    window = mode == "old-gl"             # (test_old_gl.py: in a window, on old graphics)
+    os.environ["PYTV_HEADLESS"] = "" if window else "1"
+    os.environ["PYTV_MOVIES_PATH"] = os.environ.get("PYTV_TEST_MOVIES") or os.path.join(ROOT, "test_movies")
     if mode == "off":
         os.environ["PYTV_GPU_STATIC"] = "0"
     import config
     config.MOVIES_PATH = os.environ["PYTV_MOVIES_PATH"]
-    config.HEADLESS = True
+    config.HEADLESS = not window
     config.HEADLESS_GL = True
     config.AUDIO_SINK = "fakesink"
     config.FULLSCREEN = False

@@ -9,7 +9,8 @@ RGB and scaled / letter-boxed by the GPU.  Text (overlays, pause card) is
 drawn with Pillow into small cached textures.
 
 Context: desktop OpenGL 3.3 core first (macOS, PCs), then OpenGL ES 3.x over
-EGL (Raspberry Pi 4/5 and other Mesa boards).
+EGL (Raspberry Pi 4/5 and other Mesa boards); where neither opens, OpenGL ES
+2.0 or OpenGL 2.1 (a Raspberry Pi 3, old PCs), drawn through legacy_gl.py.
 
 Headless (config.HEADLESS): an off-screen ModernGL context (EGL) with a
 framebuffer of WINDOWED_SIZE, so servers / CI run the real drawing code.
@@ -18,6 +19,7 @@ If no GL is available at all it falls back to a display that draws nothing.
 from __future__ import annotations
 import re
 
+import os
 import sys
 import time
 from collections import OrderedDict, deque
@@ -25,6 +27,7 @@ from collections import OrderedDict, deque
 import numpy as np
 
 import config
+import legacy_gl
 
 try:
     import glfw
@@ -117,6 +120,9 @@ _BT601 = (0.299, 0.114)
 
 # Desktop GL 3.3 core first, then GLES 3.1 / 3.0 (Raspberry Pi 4/5, Mesa boards)
 _CONTEXT_ATTEMPTS = [("gl", 3, 3), ("es", 3, 1), ("es", 3, 0)]
+# … and then the old ones (legacy_gl.py).  PYTV_OLD_GL=es or gl: only that
+# one, to try it on a machine that has better
+_OLD_ATTEMPTS = [("es", 2, 0), ("gl", 2, 1)]
 
 
 # ── font lookup (Pillow) ──────────────────────────────────────────────────
@@ -217,6 +223,7 @@ class Display:
             self.ctx = self._offscreen_context()
         else:
             self.ctx = self._window_context()
+        self.legacy = isinstance(self.ctx, legacy_gl.Context)   # old graphics: the static comes from its video
         self.gles = self.ctx is not None and "OpenGL ES" in self.ctx.info.get("GL_VERSION", "")
         if self.ctx is not None:
             self._init_gl()
@@ -245,13 +252,16 @@ class Display:
             raise RuntimeError("GLFW could not initialise (no display?)")
         macos = sys.platform == "darwin"
         win = None
-        for api, major, minor in _CONTEXT_ATTEMPTS:
+        only = os.environ.get("PYTV_OLD_GL", "")
+        attempts = [a for a in _OLD_ATTEMPTS if a[0] == only] or _CONTEXT_ATTEMPTS + _OLD_ATTEMPTS
+        for api, major, minor in attempts:
             glfw.default_window_hints()
             glfw.window_hint(glfw.AUTO_ICONIFY, glfw.FALSE)
             if api == "gl":
                 glfw.window_hint(glfw.CLIENT_API, glfw.OPENGL_API)
-                glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
-                if macos:
+                if major >= 3:
+                    glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+                if macos and major >= 3:
                     glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, glfw.TRUE)
             else:
                 if macos:
@@ -265,13 +275,16 @@ class Display:
                 break
         if not win:
             glfw.terminate()
-            raise RuntimeError("could not create an OpenGL 3.3 / GLES 3 window")
+            raise RuntimeError("could not create an OpenGL window (3.3, ES 3, ES 2 or 2.1)")
         self.window = win
         glfw.make_context_current(win)
         glfw.swap_interval(1 if getattr(config, "VSYNC", True) else 0)
         glfw.set_input_mode(win, glfw.CURSOR, glfw.CURSOR_HIDDEN)
         glfw.set_key_callback(win, self._on_key)
         glfw.set_window_close_callback(win, lambda _w: self._keys.append("quit"))
+        if major < 3:
+            print(f"Display: old graphics (OpenGL {'ES ' if api == 'es' else ''}{major}.{minor})", flush=True)
+            return legacy_gl.Context(glfw.get_proc_address)
         return moderngl.create_context(require=330 if api == "gl" else 300)
 
     def _create_window(self):
@@ -331,6 +344,9 @@ class Display:
 
     # ── GL setup ─────────────────────────────────────────────────────
     def _program(self, frag):
+        if self.legacy:
+            return self.ctx.program(vertex_shader=legacy_gl.old_glsl(_VERT, True, self.gles),
+                                    fragment_shader=legacy_gl.old_glsl(frag, False, self.gles))
         head = ("#version 300 es\nprecision mediump float;\n" if self.gles
                 else "#version 330 core\n")
         return self.ctx.program(vertex_shader=head + _VERT,

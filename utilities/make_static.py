@@ -2,8 +2,9 @@
 """make_static.py – render the local player's CRT static loop.
 
 `app.py` plays movies/static_video.mp4 at a random offset for every channel
-change, so this writes that file by default.  The picture is rendered as a
-fixed old-TV SD raster (320x240 on 4:3) and smoothly scaled by the player.
+change where it can't draw the snow live (old graphics, legacy_gl.py), so
+this writes that file by default.  The picture is a small raster (214x160 on
+4:3, 50 a second for PAL), easy to decode, smoothly scaled by the player.
 
 The look is the site's change-over as the setup page saves it
 (movies/pytv.json "transition", Look & fonts → Channel change), drawn the
@@ -42,6 +43,13 @@ SD_HEIGHT = 240
 # per TV standard, as web/static.js: raster lines (one field), frame rate
 # (ffmpeg's form), hum (Hz)
 STANDARDS = {"": (240, "30", 60), "pal": (288, "25", 50), "ntsc": (240, "30000/1001", 60)}
+# The loop is for machines that don't draw the snow themselves – old, slow
+# ones: 160 lines, but every field of the standard (twice its frames), stored
+# so that decoding is easy.  Snow costs by its bits: without CABAC and the
+# deblocking filter it takes a third of the work 288 lines at 25 fps did.
+LOOP_LINES = 160
+LOOP_FPS = {"": "60", "pal": "50", "ntsc": "60000/1001"}
+EASY = "cabac=0:no-deblock=1:weightp=0"
 CHROMA_X = 4                     # colour noise at a quarter of the width
 
 
@@ -98,13 +106,14 @@ def vignette_mask(width: int, height: int, strength: float):
     return (1.0 - strength * np.clip(d, 0.0, 1.0)).astype(np.float32)
 
 
-def raster(look: dict, width: int, height: int | None = None) -> tuple[int, int]:
+def raster(look: dict, width: int, height: int | None = None, most: int | None = None) -> tuple[int, int]:
     """The raster web/static.js draws on a width:height screen: the
-    standard's lines (or *height*), fewer for a coarse block (1080/block),
-    even (yuv420p)."""
-    lines = height or std(look)[0]
+    standard's lines (or *height*; at most *most*), fewer for a coarse block
+    (1080/block), even (yuv420p)."""
+    lines = min(height or std(look)[0], most or 10 ** 6)
     rows = min(float(lines), 1080.0 / max(1, look["block"]))
-    height = height or SD_HEIGHT
+    if height is None or width == SD_WIDTH:      # --height alone: fewer lines, the same shape
+        height = SD_HEIGHT
     cols = rows * width / height
     even = lambda v: max(2, int(round(v / 2)) * 2)
     return even(cols), even(rows)
@@ -207,7 +216,7 @@ def encode_args(width: int, height: int, fps: str, duration: float,
     if codec == "h264":
         video_codec = "libx264"
         video_opts = ["-preset", preset, "-tune", "zerolatency",
-                      "-crf", str(crf)]
+                      "-x264-params", EASY, "-crf", str(crf)]
     else:
         video_codec = "libx265"
         video_opts = ["-preset", preset, "-crf", str(crf),
@@ -258,23 +267,23 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--width", type=int, default=SD_WIDTH,
                     help=f"screen shape, width (default {SD_WIDTH})")
     ap.add_argument("--height", type=int, default=None,
-                    help="most raster lines (default: the look's TV standard – 240, "
-                         "PAL 288); fewer for a coarse block, as in the browser")
+                    help=f"raster lines (default {LOOP_LINES}: easy on old machines; the "
+                         "browser draws 240, PAL 288); fewer for a coarse block")
     ap.add_argument("--standard", choices=("none", "pal", "ntsc"), default=None,
                     help="TV standard (default: the look's): lines, frame rate, hum")
     ap.add_argument("--duration", type=float,
                     default=float(_cfg("STATIC_GEN_DURATION", 120.0)),
                     help="loop length in seconds")
     ap.add_argument("--fps", default=None,
-                    help="frame rate, e.g. 25 or 30000/1001 (default: the TV standard's – "
-                         "25 PAL, 29.97 NTSC, else config's STATIC_GEN_FPS, at most 30)")
+                    help="frame rate, e.g. 25 or 30000/1001 (default: the TV standard's "
+                         "fields – 50 PAL, 59.94 NTSC, else 60)")
     ap.add_argument("--codec", choices=("h264", "h265"), default="h264",
                     help="video codec (default h264)")
     ap.add_argument("--out",
                     help=f"output file (default {output_folder()}/{OUTPUT_NAME})")
     # snow hardly compresses: above ~22 x264 smears it into flat blocks
-    ap.add_argument("--crf", type=int, default=22,
-                    help="x264/x265 quality, lower is better (default 22)")
+    ap.add_argument("--crf", type=int, default=18,
+                    help="x264/x265 quality, lower is better (default 18)")
     ap.add_argument("--preset", default="fast",
                     help="x264/x265 speed preset (default fast)")
     ap.add_argument("--gain", type=float, default=None,
@@ -316,16 +325,11 @@ def main() -> None:
     if look["type"] != "static":
         print(f"(the site's change-over is \"{look['type']}\" – the browser shows no "
               "snow; the local player still plays this loop)")
-    width, height = raster(look, args.width, args.height)
+    width, height = raster(look, args.width, args.height, None if args.height else LOOP_LINES)
     gain = look["gain"]
 
-    lines, std_fps, hum_hz = std(look)
-    if args.fps:
-        fps = args.fps
-    elif look.get("standard"):
-        fps = std_fps
-    else:
-        fps = str(min(30, int(_cfg("STATIC_GEN_FPS", 30))))
+    hum_hz = std(look)[2]
+    fps = args.fps or LOOP_FPS.get(look.get("standard") or "", LOOP_FPS[""])
     total = max(1, int(round(args.duration * fps_value(fps))))
     duration = total / fps_value(fps)
     out = (os.path.abspath(args.out) if args.out

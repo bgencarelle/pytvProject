@@ -513,10 +513,11 @@ alone).  The browser tunes in the same way (`web/tuning.js`, the
 model's twin – `utilities/test_tuning_twin.py` checks they agree;
 `test_tune_browser.py` checks it in Chromium; `?tune=0`: the snow
 alone).  An iPhone can't fade a video's volume, so there each sound is
-cut where it crosses half way; the picture and hiss are the same.  Where its shaders don't compile (or with
+cut where it crosses half way; the picture and hiss are the same.  On old graphics such as a Raspberry Pi 3 (or with
 `PYTV_GPU_STATIC=0`) it plays `movies/static_video.mp4` instead,
-rendered from the site look the same way: after changing the look, run
-`python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB;
+or the short one in `media/` if there is none, rendered from the site look the same way: after changing the look, run
+`python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB,
+160 lines and 50 pictures a second for PAL, stored to be easy to decode;
 `--look config` for config.py's settings only); that video has the
 site's look only.  It also writes `movies/static_video.json`: how
 the loop was made (size, frame rate, standard, the look).  The local
@@ -530,9 +531,8 @@ type and the fades don't need a new loop; a try-out with `--gain` or
 or *NTSC* (240 lines, 29.97 fps, 60 Hz hum, rainbow speckles), each one
 field of the real picture so it stays cheap; picking one also sets its
 usual **Colour speckle** and **Mains hum**, which can be changed after
-(also as presets).  The local loop is rendered at the same lines and
-frame rate (`make_static.py --standard pal|ntsc|none` to try one
-without the setup page).
+(also as presets).  `make_static.py --standard pal|ntsc|none` tries one in the
+loop without the setup page.
 
 ### Best picture
 

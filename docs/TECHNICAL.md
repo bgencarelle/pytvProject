@@ -82,8 +82,12 @@ site's screen shape (`Display.set_shape`, black around it).  Overlay and
 pause-card text is drawn with Pillow into small cached textures.
 
 * Context: desktop OpenGL 3.3 core (macOS, PCs), else OpenGL ES 3.x over
-  EGL (Raspberry Pi 4/5 and other Mesa boards).  Older GPUs that only have
-  GLES 2 (Raspberry Pi 3 and earlier) are not supported.
+  EGL (Raspberry Pi 4/5 and other Mesa boards).
+* Older graphics, such as a Raspberry Pi 3: where neither of those opens, PyTV
+  takes OpenGL ES 2.0 or OpenGL 2.1 (`legacy_gl.py`).  The picture is the same.
+  The static then comes from `static_video.mp4`, made beforehand, instead of being
+  drawn live.  Checked on a PC (`utilities/test_old_gl.py`), **not yet on a real
+  Pi 3**.  To try it on a newer machine: `PYTV_OLD_GL=es bash runPytv.sh`.
 * Needs a desktop session (X11 or Wayland) – e.g. Raspberry Pi OS desktop,
   or a labwc kiosk like videoInterleaving's.  Booting to the text console
   without any display server is not supported.
