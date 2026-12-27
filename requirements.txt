@@ -1,13 +1,16 @@
 # == Pip Installable ==
 # These can be installed with: pip install -r requirements.txt
 
+# (below the next major version of each: that one may work differently, and
+# is tried before it is let in)
+
 # Display: GLFW window + ModernGL drawing, as in videoInterleaving
-moderngl
-glfw      # wheels include the GLFW library itself
-pillow    # overlay / pause-card text
-numpy
-av
-psutil
+moderngl<6
+glfw<3    # wheels include the GLFW library itself
+pillow<14 # overlay / pause-card text
+numpy<3
+av<20
+psutil<8
 
 # == System Dependencies (NOT installed by pip) ==
 # This application requires system-level libraries that pip cannot install.

@@ -36,11 +36,22 @@ PyTV plays your own videos as TV channels. What do you want to do?
 
 You need:
 
-- Debian, Ubuntu or Raspberry Pi OS, with a desktop. A Raspberry Pi must be a 4 or newer.
+- A Mac, or a computer with Debian, Ubuntu or Raspberry Pi OS and a desktop.
+  A Raspberry Pi must be a 4 or newer.
 - An internet connection, to install PyTV and to keep the clock right.
 - A few videos. MP4 files are the safest choice.
 
-On a Mac, install [Homebrew](https://brew.sh/) first, then start at step 2.
+**On a Mac, do this first:**
+
+1. Open the Terminal app. You find it in Applications, under Utilities.
+2. Install Homebrew, which gets the programs PyTV needs. The command is at the top of
+   [Homebrew's website](https://brew.sh/). Copy it, paste it into Terminal and press Return.
+   It also installs git.
+3. At the end, Homebrew may show "Next steps" with a few commands. Run those too.
+   Without them, PyTV can't find Homebrew.
+4. Close Terminal and open it again. Then go on with step 2 below.
+
+**On Linux, start here:**
 
 1. Install git, the program that downloads PyTV:
 
@@ -98,6 +109,65 @@ Run the commands below in the PyTV folder. In a new terminal window, go there fi
 cd ~/pytvProject
 ```
 
+### Edit your channels
+
+You edit channels on the setup page, in your browser. It looks the same everywhere.
+Only the way to open it differs.
+
+**On this computer:**
+
+1. Run this in the PyTV folder:
+
+   ```bash
+   .venv/bin/python configure.py
+   ```
+
+2. Open the link it shows.
+
+**On your website:**
+
+1. Log in to the server, with your own user name and address:
+
+   ```bash
+   ssh you@server
+   ```
+
+2. Go into the PyTV folder there:
+
+   ```bash
+   cd ~/pytvProject
+   ```
+
+3. Get the links to the setup page:
+
+   ```bash
+   .venv/bin/python configure.py --show-link
+   ```
+
+4. On your own computer, open the link that has your website's address in it. Bookmark it:
+   it stays the same, so next time you don't need to log in. Keep it to yourself, because
+   anyone who has it can change your channels.
+
+If step 3 says "No always-on link yet", run it again without `--show-link`.
+That page closes when you press **Finish & close**, or after 30 minutes without use.
+
+**Now make your changes.** Press the channel's number on the right, then:
+
+- **Add a video:** press **+** next to it on the left.
+- **Remove a video:** press **✕** next to it. The file itself stays.
+- **Rename the channel:** type in the **name** box, above its videos.
+- **Change its number:** type another number in the box beside **Channel**, above its videos.
+- **Remove the channel:** press **Remove channel**. Its videos stay.
+- **Make a new channel:** press **+ channel**.
+
+Nothing changes until you press **Save**. PyTV and open browsers then change over by themselves.
+The [setup page guide](docs/SETUP_PAGE.md) explains everything else.
+
+**Do you have more than one PyTV?** Each one has its own channels. A change on your computer
+doesn't reach your website by itself. You can [copy channels over](docs/COPY_CHANNELS.md).
+Don't edit on a kiosk or backup server, because its next update replaces your changes.
+Edit on the main server instead.
+
 ### Add videos to an existing channel
 
 1. Put the new videos in a folder inside `movies/library`.
@@ -107,12 +177,7 @@ cd ~/pytvProject
    rsync -a --progress "New videos" you@server:pytvProject/movies/library/
    ```
 
-2. Open the setup page:
-
-   ```bash
-   .venv/bin/python configure.py
-   ```
-
+2. [Open the setup page](#edit-your-channels).
 3. On the right, press the channel's number.
 4. On the left, press **movies**, open **library**, and then the folder with the new videos.
 5. Press **+** next to each new video. **+ folder** adds a whole folder.
@@ -124,7 +189,7 @@ Kiosks and backup servers get the new videos with their next `bash sync.sh`.
 
 ### Remove a video from a channel
 
-Open the setup page, press the channel's number, and press **✕** next to the video.
+[Open the setup page](#edit-your-channels), press the channel's number, and press **✕** next to the video.
 Then press **Save**. The file itself stays where it is.
 
 ### Convert a video

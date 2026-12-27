@@ -10,8 +10,15 @@ change only when you press **Save**.
 ```
 
 Then open the link it shows.  Keep that link to yourself: anyone who has it can
-change your channels.  On a server, the page can
-[stay open all the time](#always-on).
+change your channels.
+
+**On a website's server,** the page usually [stays open all the time](#always-on).
+Log in to the server and run this in the PyTV folder.  It prints two links.
+Open the one with your website's address on your own computer:
+
+```bash
+.venv/bin/python configure.py --show-link
+```
 
 The page has five tabs.
 
@@ -501,9 +508,8 @@ player draws it live too (`static_gl.py`: the snow on the GPU, one
 shader written for GLES 2 and up; `static_sound.py`: the hiss and hum
 made by GStreamer) – at once, new noise every time, a channel's own
 look as in the browser, nothing to load or render after a change.
-Checked against the reference renderer and the browser's sound by
-`utilities/test_static_gl.py`, `test_static_sound.py` and
-`test_static_live.py`.  A "static" change is tuned in as a broadcast
+Checked by `utilities/test_static_gl.py` (against the reference
+renderer) and `test_static_live.py`.  A "static" change is tuned in as a broadcast
 receiver does it (`tuning_model.py`, drawn by
 `utilities/plot_tuning.py`): the channel left fades into the snow and
 hiss, rolling, over `audio_fade`; the next comes through it at its

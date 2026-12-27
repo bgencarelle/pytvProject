@@ -67,6 +67,10 @@ Do all of this on the server, as your normal user:
 PyTV now makes smaller copies of the videos by itself.  That can take hours, and
 the channels play meanwhile.
 
+**To change your channels later,** open the same link again, from any computer.  If
+you lost it, repeat step 6.  The README shows
+[how to edit channels](../README.MD#edit-your-channels).
+
 **To update the server later,** run `bash bootstrap.sh` again.
 
 ## What the server setup does
@@ -135,6 +139,11 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
   for you to change once key login works.
 
 ## Backups
+
+`backup.sh` runs on Linux only.  **On a Mac,** open the setup page and use **Look &
+fonts**, then **Copy channels**.  That saves your channels and settings as one file,
+without the videos and the remote key.  You can keep a server's backup file on any
+computer.
 
 `bash backup.sh` backs up a library and brings a backup back.  It asks
 what to do:

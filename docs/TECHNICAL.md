@@ -261,3 +261,16 @@ def on_ir_code_received(code):
         action = {"type": "switch_channel", "to": "next"}
         EventManager.post(action)
 ```
+
+## Tests
+
+This runs the standard tests: the schedule, the channels, backups, installing,
+updating, hidden channels and privacy.  They don't touch your `movies` folder.
+They need Node.js, ffmpeg and a few minutes:
+
+```bash
+.venv/bin/python utilities/run_tests.py
+```
+
+The other tests in `utilities` each belong to one part, such as
+`test_old_gl.py` for old graphics.  Run one when you change that part.

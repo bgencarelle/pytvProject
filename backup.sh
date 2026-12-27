@@ -33,6 +33,13 @@
 # Nothing is pushed anywhere: the backups are files on this computer – copy
 # them off it yourself (rsync, a USB disk …).
 
+if [ "$(uname -s)" = Darwin ]; then      # (Apple's bash and tools are too different)
+    echo "backup.sh runs on Linux only. Nothing was changed."
+    echo "On a Mac, open the setup page:  .venv/bin/python configure.py"
+    echo "Then: Look & fonts, Copy channels. It saves the channels and settings as one file."
+    exit 1
+fi
+
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
