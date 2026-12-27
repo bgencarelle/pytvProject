@@ -1348,9 +1348,11 @@ const TUNE_ON = new URLSearchParams(location.search).get('tune') !== '0';
 const VOL_OK = (() => {
   try { const a = document.createElement('audio'); a.volume = 0.5; return Math.abs(a.volume - 0.5) < 0.01; } catch (e) { return false; }
 })();
-function setVol(v, vol, k) {
+// (*on*: heard from this much of *k* – the new channel's a little later, so it
+// doesn't stand at full level in the snow)
+function setVol(v, vol, k, on = 0.5) {
   vol = Math.max(0, Math.min(1, vol));
-  if (VOL_OK) { v.volume = vol; v.muted = wantMuted(v); } else v.muted = wantMuted(v) || vol < 0.5 * k;
+  if (VOL_OK) { v.volume = vol; v.muted = wantMuted(v); } else v.muted = wantMuted(v) || vol < on * k;
 }
 const live = (v) => v && v._state === 'playing' && v.readyState >= 2 && !v.paused;
 
@@ -1445,7 +1447,7 @@ function tuneTick(t) {
     }
   }
   if (T.oldCard && s.new_picture) { hidePause(); T.oldCard = false; }
-  setVol(nw, k * s.new_vol, k);
+  setVol(nw, k * s.new_vol, k, 0.75 * m.loud);
   if (hiss) hiss.follow(hissLook(), s.hiss);
   const showNew = s.new_picture && live(nw);
   nw.classList.toggle('on', showNew);
