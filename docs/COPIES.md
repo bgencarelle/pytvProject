@@ -1,7 +1,35 @@
-# The copies in detail
+# Smaller copies
 
-How PyTV makes smaller copies of the videos, and how a size is picked.  To get
-started, read [Lighter copies](../README.MD#lighter-copies-bandwidth) first.
+Big videos are slow to send over the internet, and hard work for a small
+computer.  PyTV can make smaller copies of them.  Your originals stay as they
+are.  A copy is exactly as long as its original, so all screens stay in step.
+
+**On a server** set up with `setup_server.sh`, new videos get their copies by
+themselves after each Save.  Anywhere else, make them yourself:
+
+```bash
+.venv/bin/python utilities/web_copies.py
+```
+
+This can take hours.  Press Ctrl-C to stop.  Run it again to go on where it
+stopped.  To see which copies there are:
+
+```bash
+.venv/bin/python utilities/web_copies.py --list
+```
+
+**Disk space.**  The copies take many GB.  The first run asks where to keep them.
+It always leaves 5 GB free.  To move them to a bigger disk later, name the new
+folder:
+
+```bash
+.venv/bin/python utilities/web_copies.py --copies-dir /mnt/storage/pytv-copies
+```
+
+**Which size viewers get.**  They start on 480p.  The player goes up when the
+computer and the connection can manage it, and goes down quickly when they
+can't.  To set a limit for everyone, use **Best picture** on the setup page's
+*Look & fonts* tab.
 
 ## Making the copies
 
@@ -221,6 +249,21 @@ unless its `LOCAL_QUALITY` names a size: then it plays that size of copy (see [t
 
 ## The local player
 
+A small computer plays 480p copies far more easily than big originals.  To try
+it once:
+
+```bash
+PYTV_LOCAL_QUALITY=480 bash runPytv.sh
+```
+
+To start that way every time the desktop starts:
+
+```bash
+bash setup_autostart.sh --quality 480
+```
+
+Press `i` while a video plays.  It says `(480p copy)` or `(original)`.
+
 The copies are not only for browsers: a local player can play them too,
 which a Pi decodes far more easily than 1080p originals.  Set the size in
 that machine's `config.py` (or env `PYTV_LOCAL_QUALITY=480`):
@@ -244,6 +287,20 @@ setting of each machine, not of the site: a Pi at 480 and a PC on the
 originals show the same channels, in step.
 
 ## Deleting the originals
+
+You can delete an original once its copies are ready.  Its channels go on as
+before, with the copies.
+
+**Be careful:** this can't be undone without a backup.  Viewers then get the
+biggest copy at most, and PyTV can't make new copies of that video.
+
+This lists the originals that can go.  It deletes nothing:
+
+```bash
+.venv/bin/python utilities/web_copies.py --rungs 720,480 --deletable > deletable.txt
+```
+
+Read `deletable.txt` before you delete anything.
 
 Once a video's copies are made, its original may go: PyTV then uses the
 copies in its place, with nothing to switch on.  The video stays in its

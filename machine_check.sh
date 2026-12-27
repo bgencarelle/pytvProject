@@ -40,7 +40,7 @@ if grep -q '"play"' "$OUT"; then
         if [ "$dec" = auto ]; then
             echo "  Then the processor should decode instead of the graphics chip."; dec=cpu
         else
-            echo "  The videos are decoded by the processor already: it is the desktop or its graphics driver (README, section 6)."
+            echo "  The videos are decoded by the processor already: it is the desktop or its graphics driver (docs/KIOSK.md)."
         fi
     fi
 fi

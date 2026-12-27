@@ -1,8 +1,80 @@
-# The setup page in detail
+# The setup page
 
-Every button and setting of PyTV's setup page.  To get started, read
-[Choosing channels in a web page](../README.MD#choosing-channels-in-a-web-page)
-first.
+The setup page is where you choose what plays and how it looks.  Your channels
+change only when you press **Save**.
+
+**Open it:**
+
+```bash
+.venv/bin/python configure.py
+```
+
+Then open the link it shows.  Keep that link to yourself: anyone who has it can
+change your channels.  On a server, the page can
+[stay open all the time](#always-on).
+
+The page has five tabs.
+
+**1. Channels: what plays**
+
+1. On the left, find your videos.  Press **movies**, **home** or **whole
+   computer**, or type a folder and press **Go**.
+2. On the right, press a channel you already have.  For a new one, press
+   **+ channel** and confirm its number.
+3. Press **+** next to a video to add it.  **+ folder** adds every video in a
+   folder.  Videos you put in that folder later must be added too.
+4. Press **Save**.  To close the page as well, press **Finish & close**.
+
+A video can be in several channels.  Videos play in the order of their names,
+and "Marker 2" comes before "Marker 10".
+
+You can also do this here:
+
+- **+ hidden** makes a channel that people can only find through its link.
+- **+ web page** shows [another web page as a channel](BROWSER.md#web-page-channels).
+- **Time shift** runs a channel some hours ahead or behind.
+- **Clone…** makes a second channel with the same videos.
+- **select…** renames, renumbers or removes several channels at once.
+- **Make channels from these folders…** builds many channels in one go.
+
+**2. Channel looks: how one channel appears**
+
+Pick a channel at the top.  Then set its captions, its number on the screen, its
+title, the cards between its videos, and what a change to it looks like.
+Ready-made looks take one click, and **Undo** takes a click back for 10 seconds.
+
+**3. Cards: what shows between videos**
+
+A card can say what just played and what comes next.  Start from a ready-made
+one: **Classic**, **Card only**, **Up next** or **Black**.
+
+**4. Look & fonts: the whole site**
+
+Here are the shape of the screen, the static, the colour of the captions, the
+[guide channels](GUIDES.md#guide-and-today), the start screen and the best
+picture size.  You can also copy the channels to another machine, without the
+videos.
+
+**5. Watching: who is there**
+
+It shows how many people are watching, and what.  You can also put a message on
+all screens, for example before you switch the server off.
+
+**Captions:** put an `.srt` file with the same name next to the video.
+
+**A video marked "slow start"** loads slowly in Safari.  This lists such videos:
+
+```bash
+.venv/bin/python utilities/faststart.py
+```
+
+This repairs them, without any loss of quality:
+
+```bash
+.venv/bin/python utilities/faststart.py --fix
+```
+
+The rest of this page explains every button and setting.
 
 ## Opening the page
 
@@ -58,9 +130,27 @@ settings by itself, and restarts if its code was updated.
 
 The channels are in `movies/channels.json`.  A video there is named by its
 place in `movies/library` (see
-[One place for the videos](../README.MD#one-place-for-the-videos)).  The last 20 versions of the file are kept in
+[One place for the videos](#one-place-for-the-videos)).  The last 20 versions of the file are kept in
 `movies/.channels/`.  Channel folders of older versions (`movies/chan_01` …)
 are read into it once, when it isn't there yet, and left as they are.
+
+### One place for the videos
+
+`movies/library` is where the videos belong.  It can be a link to a folder on
+a bigger disk – make it before the first channels:
+
+```bash
+ln -s /mnt/disk/videos movies/library
+```
+
+Put new files into a folder there (`rsync -a --progress "My show" you@server:/mnt/disk/videos/`),
+then choose them on the setup page.  A video added from anywhere else: Save
+asks whether to **copy it into the library** (its captions come along, the
+original stays, nothing is written over; on the same disk it takes no more
+room) or to **use it where it is** – the library then has a link to its folder,
+and if that folder is moved or deleted the video is gone from the channels.
+
+Don't rename folders in the library: the channels name the videos by them.
 
 ### The five tabs, and presets
 
@@ -218,6 +308,30 @@ Safari then loads them slowly.  Fix them losslessly (no re-encode):
 .venv/bin/python utilities/faststart.py --fix         # rewrite them, index first
 ```
 
+### A video that isn't there
+
+A video of the schedule that this machine doesn't have – not fetched
+yet, on a disk that isn't plugged in – **keeps its place and its length**:
+for that time both players show the card “Missing video” (“Please stand by”,
+with the person and the question; change it on the setup page's *Cards* tab,
+where “next” means the missing video), and everything after it plays when it
+plays everywhere else.  The channel's timeline id stays the same.  Once the
+file is there it plays again by itself (the local player within seconds, the
+website within a minute).  Its length is in
+`channels.json`, so it holds on any machine.  Taking a video out on the setup
+page takes its time out too, as ever.  The setup page marks the ones that
+aren't there; `channels_sync.py missing` lists them.
+
+### A channel without videos, and hold songs
+
+An empty channel can be there on purpose: open it on the setup page (*Channels*)
+and tick **no videos on purpose – show the card**.  It then shows that card
+(“Hold”, or another template) all the time.  Give the card a sound on the
+*Cards* tab and tick **repeat**: a **hold song**, round and round.  Its place
+comes from the schedule, so every screen, local or web, plays the same moment
+of it.  The card “Missing video” can have one too.  In `channels.json`:
+`"hold": true`, or a template's name; in a template: `"loop": true`.
+
 ## Channel looks tab
 
 ### Presets for a whole channel
@@ -320,7 +434,7 @@ shown as captions in both players, from the same parsed cues.  Per
 channel: on/off, size (% of the screen height) and the font.
 The words on the video – captions, titles, cards, the guides, the start
 screen, messages – are **Century Schoolbook or its bold**, nothing else
-(see [Fonts](../README.MD#fonts)); captions, titles and cards are yellow (`#fbde15`) with a
+(see [Fonts](GUIDES.md#fonts)); captions, titles and cards are yellow (`#fbde15`) with a
 black outline of 6 % by default.  Only the channel number (the badge) has
 the TV's own font, unless you give it one of the two.  A site that saved
 its caption colour before keeps it: **default (yellow, black outline)** on
@@ -359,7 +473,7 @@ players draw the same card.
 ## Look & fonts tab
 
 The guide channels and their settings are described under
-[Guide channels](../README.MD#guide-channels-both-players).
+[Guide channels](GUIDES.md#guide-and-today).
 
 ### Screen shape
 
