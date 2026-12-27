@@ -203,6 +203,10 @@ def main() -> int:
           and read().count("\n") == 2, (out, read()))
     out = quiet(ku.nightly, "00:30", there)[1]
     check("another time: still one line", "at 00:30" in out and read().count("\n") == 2 and "\n30 0 * * * " in read(), (out, read()))
+    out = quiet(ku.nightly, "5m", there)[1]
+    check("every 5 minutes: one line, said so", "every 5 minutes" in out and "\n*/5 * * * * " in read() and read().count("sync_client") == 1 and "every 5 minutes" in quiet(ku.nightly, "", there)[1], (out, read()))
+    check("7m doesn't fit into an hour: refused", isinstance(quiet(ku.nightly, "7m", there)[0], ku.Stop))
+    quiet(ku.nightly, "00:30", there)
     check("not a time: refused, nothing changed", isinstance(quiet(ku.nightly, "25:00", there)[0], ku.Stop) and "\n30 0 * * * " in read())
     open(os.path.join(top, "broken"), "w").close()
     was = read()
@@ -396,6 +400,27 @@ def main() -> int:
     check("--clean: one set is left, every video plays", "removed" in out and len(names(twin)) == len(got) < n and not web_player._missing_now(ChannelManager(twin)), (out, n, names(twin)))
     rc, out = quiet(ku.update, w, twin, False)
     check("… and still nothing to fetch", rc == 0 and not came and not web_player._missing_now(ChannelManager(twin)), (rc, out, came))
+    # its originals, lying in another folder of the library, moved to where the channels name them
+    def rows():
+        with open(ix) as f:
+            return {k: {r: (e["file"], os.stat(os.path.join(twin, ".web", e["file"])).st_mtime_ns) for r, e in v["rungs"].items()} for k, v in json.load(f).items()}
+    top_ = list(load(twin).data["videos"])[0].split("/")[0]
+    far = os.path.join(twin, "library", "mnt", "x", top_)
+    shutil.copytree(lib + ".away", far)
+    for x in os.listdir(far):                   # (their date not to the last digit)
+        os.utime(os.path.join(far, x), (time.time(), os.stat(os.path.join(far, x)).st_mtime // 1))
+    copies = {n: os.stat(os.path.join(twin, ".web", n)).st_mtime_ns for n in names(twin)}
+    os.rename(far, os.path.join(twin, "library", top_))
+    os.remove(os.path.join(twin, ku.STATE))
+    rc, out = quiet(ku.update, w, twin, False)
+    said = copier(twin)
+    now = {n: os.stat(os.path.join(twin, ".web", n)).st_mtime_ns for n in names(twin)}
+    print("   ", out.replace("\n", " | "), "\n   ", said.replace("\n", " | "))
+    check("originals moved into place: used, their copies kept, nothing fetched or made again", rc == 0 and not came and now == copies and " 0 to check/make" in said
+          and "deleted" not in said and all(os.path.isfile(load(twin).at(x)) for x in load(twin).data["videos"]), (rc, out, came, said, set(now.items()) ^ set(copies.items())))
+    check("… and they play", not web_player._missing_now(ChannelManager(twin)) and all(web_player.web_copies(os.path.realpath(twin))["map"].get(os.path.realpath(load(twin).at(x))) for x in load(twin).data["videos"]))
+    shutil.rmtree(os.path.join(twin, "library", top_))
+
     # the copy maker at work while an update comes
     lock = ku.cb._IndexLock(twin)
     lock.__enter__()

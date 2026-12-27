@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!--
+  An example, not used by PyTV: a page for any web space that sends each viewer
+  to one of several PyTV servers, by chance.  Put your servers in SERVERS below
+  (and in <noscript>), and upload it as index.html.
+
+  - Only a server that answers is used: its web/player.css is asked for first, and
+    when that doesn't come within WAIT, the next server is tried.
+  - A viewer comes back to the same server while it answers, as a browser keeps
+    its settings for each address.
+  - What follows the address goes along: ?ch=3 opens channel 3 there.
+  - The video never runs through this page.  A link copied from the player
+    leads to that server directly, without this page.
+  - Every server should fetch the channels every 5 minutes (bash sync.sh), but
+    the one they are edited on.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TV</title>
+<style>
+  body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+         background: #000; color: #ddd; font: 1.2rem "Century Schoolbook", serif; text-align: center; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<p id="say"></p>
+<noscript><p><a href="https://tv1.example.org/">Watch</a> &middot; <a href="https://tv2.example.org/">or here</a></p></noscript>
+<script>
+const SERVERS = ['https://tv1.example.org', 'https://tv2.example.org'];
+const WAIT = 4000;                                 // ms for one server to answer
+const AGAIN = 10000;                               // ms until all are tried again
+
+function answers(server) {                         // (a stylesheet: loads only if the player itself is up)
+  return new Promise((done) => {
+    const css = document.createElement('link');
+    const end = (ok) => { clearTimeout(timer); css.remove(); done(ok); };
+    const timer = setTimeout(end, WAIT, false);
+    css.onload = () => end(true);
+    css.onerror = () => end(false);
+    css.rel = 'stylesheet';
+    css.media = 'not all';                         // fetched, never applied
+    css.href = server + '/web/player.css?up=' + Date.now();
+    document.head.append(css);
+  });
+}
+function last(server) {                            // the one used before (storage may be refused)
+  try {
+    if (server) localStorage.setItem('server', server);
+    return localStorage.getItem('server');
+  } catch (_) { return null; }
+}
+async function go() {
+  const order = SERVERS.map((s) => [s === last() ? -1 : Math.random(), s]).sort((a, b) => a[0] - b[0]);
+  for (const [, server] of order) {
+    if (await answers(server)) {
+      last(server);
+      location.replace(server + '/' + location.search + location.hash);
+      return;
+    }
+  }
+  document.getElementById('say').textContent = 'No picture just now. Trying again…';
+  setTimeout(go, AGAIN);
+}
+go();
+</script>
+</body>
+</html>

@@ -45,9 +45,14 @@ d = json.load(open(sys.argv[1]))         # (or of the web download before: its a
 print(d.get("host") or urlsplit((d.get("sites") or [""])[0]).hostname or "", d.get("port") or "",
       d.get("name", ""), d.get("quality", ""), sep="\n")' "$CONF" 2>/dev/null)
     case "$quality" in "") ;; web) kind=web ;; *) kind=kiosk ;; esac
-    crontab -l 2>/dev/null | grep -q '# pytv kiosk_update' && night=yes
+    case "$(crontab -l 2>/dev/null | grep '# pytv kiosk_update')" in "") ;; '*/'*) night=often ;; *) night=yes ;; esac
     return 0
 }
+
+by_itself() {                    # asks; $night: no, yes or often
+    menu night "Get the latest by itself?" "${night:-no}" no "no" yes "every night at 04:00" often "every 5 minutes (a second server viewers use too)"
+}
+by_itself_on() { local at; case "$night" in yes) at=04:00 ;; often) at=5m ;; *) at=off ;; esac; tool --nightly "$at"; }
 
 questions() {
     before
@@ -66,11 +71,11 @@ questions() {
         fi
         [ -n "$name" ] || { [ "$kind" = web ] && name=backup || name=kiosk; }
         typed name "A name for this machine, one of its own" ok_name "$name"
-        menu night "Get the latest by itself every night?" "${night:-no}" no "no" yes "yes, at 04:00"
+        by_itself
         echo
         echo "  This machine:  $([ "$kind" = web ] && echo "a backup web server" || echo "a kiosk, $quality")"
         echo "  Main server:   $site, port $port   (as \"$name\")"
-        echo "  Every night:   $([ "$night" = yes ] && echo "at 04:00" || echo "no")"
+        echo "  By itself:     $(case "$night" in yes) echo "every night at 04:00" ;; often) echo "every 5 minutes" ;; *) echo "no" ;; esac)"
         echo "  Its channels and looks become the main site's; changes made only here are replaced."
         menu go "Is this right?" yes yes "yes, go on" no "no, ask again" stop "stop"
         case "$go" in yes) return ;; stop) stopped ;; esac
@@ -153,21 +158,18 @@ main() {
     go=now
     if ! grep -qs '"host"' "$CONF"; then go=change      # (none, or one of the web download before)
     elif [ "${1:-}" != --now ]; then
-        menu go "What would you like?" now now "get the latest" night "every night by itself: on or off" change "change the settings" stop "stop"
+        menu go "What would you like?" now now "get the latest" night "by itself: every night, every 5 minutes, or not" change "change the settings" stop "stop"
     fi
     case "$go" in
         stop) stopped ;;
-        night) menu night "Get the latest by itself every night?" no no "no" yes "yes, at 04:00"
-               tool --nightly "$([ "$night" = yes ] && echo 04:00 || echo off)"; exit ;;
+        night) before; by_itself; by_itself_on; exit ;;
         change)
             [ "${1:-}" = --now ] && { echo "⚠ not set up yet: bash sync.sh"; exit 1; }
             questions
             let_in
             [ "$kind" = web ] && server
             find_movies
-            if [ "$night" = yes ] || [ -n "$(command -v crontab)" ]; then
-                tool --nightly "$([ "$night" = yes ] && echo 04:00 || echo off)"
-            fi ;;
+            if [ "${night:-no}" != no ] || [ -n "$(command -v crontab)" ]; then by_itself_on; fi ;;
     esac
     echo "── Getting the channels"
     tool; exit

@@ -347,25 +347,29 @@ def _crontab(new: str | None = None) -> str:
 
 
 def nightly(at: str, movies: str) -> None:
-    """*at* "HH:MM": on; "off"; "": only say."""
+    """*at* "HH:MM": every night; "5m": every 5 minutes; "off"; "": only say."""
     old = _crontab()
     mine = [x for x in old.splitlines() if x.endswith(MARK)]
     if at:
         rest = [x for x in old.splitlines() if not x.endswith(MARK)]
         if at != "off":
-            if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
-                raise Stop("a time as 04:00, or off")
+            often = re.fullmatch(r"(5|10|15|20|30)m", at)
+            if not often and not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", at):
+                raise Stop("a time as 04:00, minutes as 5m (5, 10, 15, 20 or 30), or off")
             if not (cb._read_json(CONF) or {}).get("host"):
                 raise Stop("not set up yet: bash sync.sh")
-            h, m = map(int, at.split(":"))
+            h, m = ("*", f"*/{often[1]}") if often else map(int, at.split(":"))
             cmd = " ".join(map(shlex.quote, [os.path.join(ROOT, ".venv", "bin", "python"), os.path.join(ROOT, "utilities", "sync_client.py"),
-                                             "--movies", os.path.abspath(movies)]))
-            cmd += f" > {shlex.quote(os.path.join(ROOT, 'pytv-update.log'))} 2>&1"
+                                             "--movies", os.path.abspath(movies), "--log", os.path.join(ROOT, "pytv-update.log")]))
+            cmd += " > /dev/null 2>&1"
             rest.append(f"{m} {h} * * * {cmd.replace('%', chr(92) + '%')} {MARK}")
         if at != "off" or mine:
             _crontab("".join(x + "\n" for x in rest))
         mine = [x for x in rest if x.endswith(MARK)]
-    print("every night: on, at {1:0>2}:{0:0>2}".format(*mine[0].split()[:2]) if mine else "every night: off")
+    if mine and mine[0].startswith("*/"):
+        print(f"by itself: every {mine[0].split()[0][2:]} minutes")
+    else:
+        print("every night: on, at {1:0>2}:{0:0>2}".format(*mine[0].split()[:2]) if mine else "every night: off")
 
 
 def key() -> str:
@@ -399,8 +403,9 @@ def main() -> int:
     ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY); web: for another web server")
     ap.add_argument("--key", action="store_true", help="print this machine's public key (made the first time)")
     ap.add_argument("--check", action="store_true", help="only say whether there is something new")
-    ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|off", help="every night at that time by itself; "
+    ap.add_argument("--nightly", nargs="?", const="", metavar="HH:MM|5m|off", help="every night at that time by itself; 5m: every 5 minutes; "
                     "off: not any more; nothing: say how it is (default: off)")
+    ap.add_argument("--log", help="write there instead of on the screen (not while another update is running: it writes there)")
     ap.add_argument("--movies", default=config.MOVIES_PATH)
     a = ap.parse_args()
     try:
@@ -422,6 +427,10 @@ def main() -> int:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise Stop("another update is running") from None
+            if a.log:
+                with open(a.log, "w", encoding="utf-8") as f:
+                    os.dup2(f.fileno(), 1)
+                    os.dup2(f.fileno(), 2)
             for _ in range(3):                       # (changed there while fetching: the new list)
                 rc = update(c, a.movies, a.check)
                 if rc != 3:

@@ -7,6 +7,7 @@ Its own clone, home, crontab, services and main server (sync_bed.py).
 
     .venv/bin/python utilities/test_sync_setup.py      Exit code 0 = all pass.
 """
+import fcntl
 import json
 import os
 import shutil
@@ -91,6 +92,22 @@ def main() -> int:
     check("next time: Enter, and it is up to date", rc == 0 and "up to date" in out, out)
     rc, out = run("srv", args=("--now",))
     check("--now: no question", rc == 0 and "up to date" in out and "What would" not in out, out)
+    rc, out = run("srv", "night", "often")
+    check("every 5 minutes instead", rc == 0 and "every 5 minutes" in out and "*/5 * * * *" in open(tab).read() and "0 4 * * *" not in open(tab).read(), (out, open(tab).read()))
+    # what cron would run
+    line = next(x for x in open(tab).read().splitlines() if "sync_client" in x).split(" * * * * ", 1)[1].split(" # ")[0]
+    log = os.path.join(repo, "pytv-update.log")
+    cron = lambda: subprocess.run(["sh", "-c", line], cwd="/", env={**os.environ, "HOME": os.path.join(top, "srv"), "PATH": bin_ + ":/usr/bin:/bin"}, capture_output=True, text=True, timeout=60)   # noqa: E731
+    r = cron()
+    check("cron's line works and leaves its words", r.returncode == 0 and "up to date" in open(log).read(), (r, os.path.exists(log) and open(log).read()))
+    with open(os.path.join(top, "srv", "movies", ".pytv-update.lock"), "w") as held, open(log, "w") as f:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        f.write("of a long one\n")
+        f.flush()
+        cron()
+        check("while a long one runs: its words stay", open(log).read() == "of a long one\n")
+    rc, out = run("srv", "night", "")
+    check("asked again: Enter keeps it", "*/5 * * * *" in open(tab).read(), out)
     rc, out = run("srv", "night", "no")
     check("every night: off again", rc == 0 and "every night: off" in out and "sync_client" not in open(tab).read(), out)
 

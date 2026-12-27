@@ -520,7 +520,7 @@ It asks:
 - *Picture size:* 480p suits a Pi.
 - *The main server's address, its SSH port:* as you log in there.
 - *A name for this machine:* one of its own, e.g. `kiosk1`.
-- *Every night?*  Off unless you say yes; then new channels arrive by themselves.
+- *By itself?*  Off unless you say so; then new channels arrive by themselves.
 - *Log in there now?*  Yes: your login and your sudo password on the main
   server, this once.  From then on the kiosk has a key of its own.
 
@@ -1164,14 +1164,19 @@ Setting a kiosk up from nothing: [step by step](#6-a-kiosk-start-to-finish).
 On the kiosk or backup server: `bash sync.sh`.  It asks everything it
 needs: a web server or a kiosk (and its picture size), the main server's
 address and SSH port, a name for this machine, and whether to get the latest
-every night at 04:00 (**off** unless you say yes).  Then it logs in to the main
+by itself, every night at 04:00 or every 5 minutes (**off** unless you say so).  Then it logs in to the main
 server once, as you do with `ssh` (or shows a line to run there), so this
 machine is let in.  It installs what is missing (PyTV itself, programs, the web
 server, the setup page) if you say so, and fetches the channels.
 
 Whenever something changed: `bash sync.sh` again, and Enter (`--now`: no
-question).  For scripts: `utilities/sync_client.py --help`.  The last nightly
-run: `pytv-update.log`.
+question).  For scripts: `utilities/sync_client.py --help`.  The last run by
+itself: `pytv-update.log`.
+
+**Two servers for the viewers.**  Both play the same, by the clock, so a page
+elsewhere can send each viewer to either.  Edit on one; on the other, `bash
+sync.sh` every 5 minutes, so a Save is there soon.  Such a page, to adapt and
+put on any web space: [docs/entry_page.html](docs/entry_page.html).
 
 On the main server, `sudo bash machines.sh` shows which machines may fetch and
 when each last asked, and takes one off.
