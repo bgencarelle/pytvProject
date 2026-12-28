@@ -173,9 +173,43 @@ def main() -> int:
         rc, text, _ = run(m, out, "4", v, "y")
         check("back where they were", ids(m) == was and os.path.isfile(a) and os.path.isfile(c), text)
 
+        print("every night by itself")
+        night, stub = os.path.join(top, "night"), os.path.join(top, "stub")
+        units, calls = os.path.join(top, "units"), os.path.join(top, "calls")
+        for d in (night, stub, units):
+            os.makedirs(d)
+        with open(os.path.join(stub, "systemctl"), "w") as f:
+            f.write(f'#!/bin/sh\necho "$*" >> {calls}\n')
+        os.chmod(os.path.join(stub, "systemctl"), 0o755)
+
+        def alone(*args):
+            p = subprocess.run(["bash", os.path.join(ROOT, "backup.sh"), "--movies", m, "--to", night, *args], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=40, env={**os.environ, "PYTV_UNITS": units, "PATH": f"{stub}:{os.environ['PATH']}"})
+            return p.returncode, p.stdout + p.stderr
+        host = subprocess.run(["hostname", "-s"], capture_output=True, text=True).stdout.strip()
+        mine = f"pytv-settings-{host}-20200101-0000.tar.gz"
+        for n in [mine] + [f"pytv-settings-nightly-{host}-202001{d:02d}-0330.tar.gz" for d in range(1, 17)]:
+            open(os.path.join(night, n), "w").close()
+        rc, text = alone("--settings-now")
+        left = sorted(n for n in os.listdir(night) if "nightly" in n)
+        check("no questions; the last 14 stay, the oldest go", rc == 0 and len(left) == 14 and left[0].endswith("20200104-0330.tar.gz"), (text, left))
+        check("one made by hand is never deleted", os.path.exists(os.path.join(night, mine)))
+        last = os.path.join(night, left[-1])
+        got = subprocess.run(["tar", "-xzOf", last, "library/channels.json"], capture_output=True).stdout
+        check("it has the channels as they are", got == open(os.path.join(m, "channels.json"), "rb").read() and not any("mp4" in x and not x.startswith("l") for x in
+              subprocess.run(["tar", "-tvzf", last], capture_output=True, text=True).stdout.splitlines()), last)
+        rc, text = alone("--nightly", "on")
+        unit = open(os.path.join(units, "pytv-backup.service")).read()
+        check("switched on: a timer, as the library's owner, this folder", rc == 0 and "enable --now pytv-backup.timer" in open(calls).read()
+              and "--settings-now" in unit and f'--to "{night}"' in unit and "User=root" not in unit, (text, unit))
+        rc, text = alone("--nightly", "off")
+        check("and off: the timer is gone, the backups stay", rc == 0 and not os.listdir(units) and len(os.listdir(night)) == 15, text)
+
         print("channels.json damaged")
         with open(os.path.join(m, "channels.json"), "w") as f:
             f.write("{")
+        rc, text = alone("--settings-now")
+        check("at night: said, nothing deleted, no bad backup left", rc != 0 and "can't be read" in text and len(os.listdir(night)) == 15, text)
         rc, text, _ = run(m, out, "3", t, "3", "y")
         check("said, and a backup brings them back", rc == 0 and "channels can't be read" in text and ids(m) == was, text)
     finally:

@@ -145,6 +145,16 @@ fonts**, then **Copy channels**.  That saves your channels and settings as one f
 without the videos and the remote key.  You can keep a server's backup file on any
 computer.
 
+**Every night by itself:** this backs up the settings each night, without the videos.
+The last 14 stay.  Backups you make yourself are never deleted:
+
+```bash
+sudo bash backup.sh --nightly on
+```
+
+It says where the backups go.  Copy one to another computer now and then.  To stop, use
+`off` instead of `on`.
+
 `bash backup.sh` backs up a library and brings a backup back.  It asks
 what to do:
 

@@ -6,6 +6,9 @@
 #   bash backup.sh --movies /srv/films   # another library than the service's
 #   bash backup.sh --to /mnt/usb         # where backups go (and are looked for);
 #                                        # else pytv-backups beside the videos' folder
+#   sudo bash backup.sh --nightly on     # the settings, every night by itself (off: no more);
+#                                        # the last 14 stay, others are never deleted
+#   bash backup.sh --settings-now        # what it runs: no questions
 #
 # What it can do:
 #
@@ -45,13 +48,18 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MOVIES=""
 OUT=""
-usage() { sed -n '3,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+MODE=ask                       # now: --settings-now; on, off: --nightly
+KEEP=14                        # nightly backups that stay
+UNITS="${PYTV_UNITS:-/etc/systemd/system}"        # (another folder: the tests)
+usage() { sed -n '3,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --movies)   [ "$#" -ge 2 ] || usage 2; MOVIES="$2"; shift 2 ;;
         --movies=*) MOVIES="${1#*=}"; shift ;;
         --to)       [ "$#" -ge 2 ] || usage 2; OUT="$2"; shift 2 ;;
         --to=*)     OUT="${1#*=}"; shift ;;
+        --settings-now) MODE=now; shift ;;
+        --nightly)  case "${2:-}" in on|off) MODE="$2" ;; *) usage 2 ;; esac; shift 2 ;;
         -h|--help)  usage 0 ;;
         *)          echo "Unknown option: $1" >&2; usage 2 ;;
     esac
@@ -67,7 +75,7 @@ yes_no() {   # yes_no "question" y|n
 }
 human() { numfmt --to=iec --suffix=B "${1:-0}" 2>/dev/null || echo "${1:-0} bytes"; }
 
-[ -t 0 ] || die "this script asks questions: run it in a terminal"
+[ "$MODE" != ask ] || [ -t 0 ] || die "this script asks questions: run it in a terminal"
 command -v tar >/dev/null || die "tar is not installed"
 
 # ── the library: as the service has it, PYTV_MOVIES_PATH, or ./movies ──────
@@ -423,6 +431,75 @@ if [ -z "$OUT" ]; then
     elif p="$(media_parent)"; then OUT="$p/pytv-backups"
     else p="$(dirname -- "$(realpath -s -- "$MOVIES")")"; OUT="${p%/}/pytv-backups"; fi
 fi
+
+# ── by itself ───────────────────────────────────────────────────────────────
+settings_now() {     # one nightly backup; then the oldest nightly ones go
+    local sf old=() n
+    if [ -f "$M/channels.json" ]; then           # (looked at first: a good backup is never written over)
+        "$PY" -c 'import json, sys; json.load(open(sys.argv[1]))["channels"]' "$M/channels.json" 2>/dev/null \
+            || die "$(date '+%Y-%m-%d %H:%M')  channels.json can't be read – no new backup, the older ones stay"
+    fi
+    mkdir -p "$OUT" || die "can't make $OUT"
+    own "$OUT"
+    sf="$(backup_settings pytv-settings-nightly "not in this backup")"
+    tar -tzf "$sf" >/dev/null || die "$sf can't be read back – the older ones stay"
+    own "$sf"
+    while IFS= read -r -d '' n; do old+=("$n"); done \
+        < <(find "$OUT" -maxdepth 1 -type f -name "pytv-settings-nightly-$HOST-*.tar.gz" -print0 | sort -zr)
+    for n in "${old[@]:KEEP}"; do rm -f -- "$n"; done
+    say "$(date '+%Y-%m-%d %H:%M')  $sf ($(human "$(stat -c %s "$sf")"))"
+}
+nightly() {          # on / off: a systemd timer
+    local who; who="$(stat -c %U "$M")"
+    [ -w "$UNITS" ] || die "this needs sudo:  sudo bash backup.sh --nightly $1"
+    if [ "$1" = off ]; then
+        systemctl disable --now pytv-backup.timer 2>/dev/null || true
+        rm -f "$UNITS/pytv-backup.timer" "$UNITS/pytv-backup.service"
+        systemctl daemon-reload
+        say "No more nightly backups.  The ones there stay."
+        return
+    fi
+    cat > "$UNITS/pytv-backup.service" <<EOF
+[Unit]
+Description=PyTV settings backup (backup.sh --settings-now)
+
+[Service]
+Type=oneshot
+User=$who
+WorkingDirectory=$PROJECT_DIR
+ExecStart=/bin/bash "$PROJECT_DIR/backup.sh" --settings-now --movies "$M" --to "$OUT"
+StandardOutput=append:$PROJECT_DIR/pytv-backup.log
+StandardError=append:$PROJECT_DIR/pytv-backup.log
+Nice=19
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+EOF
+    cat > "$UNITS/pytv-backup.timer" <<EOF
+[Unit]
+Description=PyTV settings backup, every night
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    mkdir -p "$OUT" && own "$OUT"
+    systemctl daemon-reload
+    systemctl enable --now pytv-backup.timer
+    say "Every night at about 03:30, into $OUT (the last $KEEP stay)."
+    say "The first one now…"
+    if systemctl start pytv-backup.service; then say "✓ $(tail -1 "$PROJECT_DIR/pytv-backup.log" 2>/dev/null)"
+    else die "that didn't work:  tail $PROJECT_DIR/pytv-backup.log"; fi
+}
+case "$MODE" in
+    now) settings_now; exit ;;
+    on|off) nightly "$MODE"; exit ;;
+esac
 
 say "PyTV backup"
 say "  library: $M"
