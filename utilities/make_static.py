@@ -336,37 +336,68 @@ def main() -> None:
            else os.path.join(movies if args.movies else output_folder(), OUTPUT_NAME))
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
+    # made under another name: a loop that is there stays until this one is good
+    part = os.path.join(os.path.dirname(out), ".making_" + os.path.basename(out))
     cmd = encode_args(width, height, fps, duration,
-                      args.codec, args.crf, args.preset, out, look["hiss"], look["tone"],
+                      args.codec, args.crf, args.preset, part, look["hiss"], look["tone"],
                       look.get("hum", 0.0), hum_hz)
     print(f"Rendering {width}x{height} @ {fps} fps, {duration:g}s, "
           f"look: {args.look} ({(look.get('standard') or 'no').upper()} standard, block {look['block']}, "
           f"blur {look['blur']}, gain {gain:.3f}, tint {look['tint']}, colour {look.get('chroma', 0):g}, "
           f"hiss {look['hiss']:g}, hum {look.get('hum', 0):g}) -> {out}")
-    print("  $", " ".join(shlex.quote(a) for a in cmd))
+    print("  ffmpeg, fed by this script (alone it only waits for pictures):\n   ",
+          " ".join(shlex.quote(a) for a in cmd))
+    print("  0% – nothing to type, it ends by itself", flush=True)
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     renderer = StaticRenderer(width, height, look, args.seed)
     step = max(1, total // 10)
+    sent = 0
     try:
-        for i in range(total):
-            f = renderer.frame()
-            proc.stdin.write(np.clip(f, 0.0, 255.0).astype(np.uint8).tobytes())
-            if (i + 1) % step == 0 or i + 1 == total:
-                print(f"  {i + 1}/{total} frames ({100 * (i + 1) / total:.0f}%)",
-                      flush=True)
-    except BrokenPipeError:
-        pass
-    finally:
         try:
-            proc.stdin.close()
-        except OSError:
-            pass
-        rc = proc.wait()
-    if rc != 0:
-        sys.exit(f"ffmpeg failed (exit {rc})")
+            for i in range(total):
+                f = renderer.frame()
+                proc.stdin.write(np.clip(f, 0.0, 255.0).astype(np.uint8).tobytes())
+                sent += 1
+                if sent % step == 0 or sent == total:
+                    print(f"  {sent}/{total} frames ({100 * sent / total:.0f}%)",
+                          flush=True)
+        except BrokenPipeError:
+            pass                                # ffmpeg stopped: said below
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            rc = proc.wait()
+        if rc != 0:
+            sys.exit(f"ffmpeg failed (exit {rc}) after {sent} of {total} frames; {out} not changed")
+        got = video_frames(part)
+        if got is not None and got < total * 0.98:
+            sys.exit(f"The video has {got} of {total} frames ({sent} were sent to ffmpeg); "
+                     f"{out} not changed.\n{ffmpeg_version()}")
+        os.replace(part, out)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
     side = write_sidecar(out, look, args, width, height, fps, duration, source_hash, overrides)
     print("Saved", out, "and", side)
+
+
+def video_frames(path: str) -> int | None:
+    """How many pictures are in the file (0: sound only); None without ffprobe."""
+    if not shutil.which("ffprobe"):
+        return None
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+                        "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    n = p.stdout.strip().strip(",")
+    return int(n) if n.isdigit() else 0
+
+
+def ffmpeg_version() -> str:
+    p = subprocess.run(["ffmpeg", "-version"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return p.stdout.partition("\n")[0]
 
 
 def write_sidecar(out: str, look: dict, args, width: int, height: int, fps: str, duration: float,
