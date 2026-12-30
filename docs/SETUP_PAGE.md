@@ -522,7 +522,9 @@ alone).  An iPhone can't fade a video's volume, so there each sound is
 cut where it crosses half way; the picture and hiss are the same.  On old graphics such as a Raspberry Pi 3 (or with
 `PYTV_GPU_STATIC=0`) it plays `movies/static_video.mp4` instead,
 or the short one in `media/` if there is none, rendered from the site look the same way: after changing the look, run
-`python3 utilities/make_static.py` again (a 2-minute loop, ~80 MB,
+`python3 utilities/make_static.py` again (`--interactive` asks for length, TV
+standard, lines, codec and file first – Enter keeps the usual;
+a 2-minute loop, ~80 MB,
 160 lines and 50 pictures a second for PAL, stored to be easy to decode;
 `--look config` for config.py's settings only); that video has the
 site's look only.  It also writes `movies/static_video.json`: how

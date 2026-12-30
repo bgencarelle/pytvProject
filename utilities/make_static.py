@@ -13,9 +13,12 @@ settings for anything not set there – so both players show the same snow
 and hiss.  Per-channel looks are the browser's only.  After changing the
 look in the setup page, run this again for the local player.
 
-Run directly with no arguments to make the default loop:
+Run with no arguments it makes the default loop.  --interactive asks first
+(length, TV standard, lines, codec, file); Enter keeps what is in the
+brackets – the usual, or what another argument says:
 
     python3 utilities/make_static.py
+    python3 utilities/make_static.py --interactive
     python3 utilities/make_static.py --look config   # config.py only
 
 Use --out, --duration, --codec, etc. to make a test clip elsewhere.
@@ -290,7 +293,68 @@ def parse_args() -> argparse.Namespace:
                     help="brightness gain (default: the look's)")
     ap.add_argument("--seed", type=int, default=None,
                     help="random seed (for repeatable test renders)")
+    ap.add_argument("-i", "--interactive", action="store_true",
+                    help="ask for length, TV standard, lines, codec and file first")
     return ap.parse_args()
+
+
+def ask(question: str, default: str, check):
+    """Ask until check(answer) likes it (ValueError: why not); Enter: *default*."""
+    while True:
+        got = input(f"{question} [{default}]: ").strip() or default
+        try:
+            return check(got)
+        except ValueError as e:
+            print(f"  {e}")
+
+
+def ask_all(args: argparse.Namespace, look: dict, folder: str) -> None:
+    """--interactive: the questions, put into *args*; what is left at the
+    usual stays unset (it is no override in the sidecar)."""
+    def seconds(v):
+        try:
+            n = float(v)
+        except ValueError:
+            n = 0.0
+        if not 0 < n <= 3600:
+            raise ValueError("a number of seconds, up to 3600")
+        return n
+
+    def one_of(*names):
+        def check(v):
+            if v.lower() not in names:
+                raise ValueError("one of: " + ", ".join(names))
+            return v.lower()
+        return check
+
+    def lines(v):
+        if not v.isdigit() or not 16 <= int(v) <= 1080:
+            raise ValueError("a whole number, 16 to 1080")
+        return int(v)
+
+    def file(v):
+        v = os.path.expanduser(v)
+        if not os.path.splitext(v)[1]:
+            v += ".mp4"
+        if not v.lower().endswith(".mp4"):
+            raise ValueError("a name ending in .mp4")
+        v = os.path.abspath(v) if os.path.dirname(v) else os.path.join(folder, v)
+        if os.path.isdir(v):
+            raise ValueError("that is a folder")
+        return v
+
+    print("=== Static loop for the local player ===")
+    print("Enter keeps what is in the brackets.  The look is the setup page's.\n")
+    args.duration = ask("Length in seconds", f"{args.duration:g}", seconds)
+    usual = look.get("standard") or "none"
+    got = ask("TV standard (pal, ntsc, none)", args.standard or usual, one_of("pal", "ntsc", "none"))
+    args.standard = got if got != usual else None
+    n = ask("Picture lines (more: finer snow, more work to play)", str(args.height or LOOP_LINES), lines)
+    args.height = n if n != LOOP_LINES else None
+    args.codec = ask("Codec (h264, h265)", args.codec, one_of("h264", "h265"))
+    print(f"PyTV plays {OUTPUT_NAME}; under another name it is only a try-out.")
+    args.out = ask("File", os.path.abspath(args.out) if args.out else OUTPUT_NAME, file)
+    print()
 
 
 def main() -> None:
@@ -315,6 +379,8 @@ def main() -> None:
     # old uint8-wrapped blur, mean ~85 instead of ~127.5)
     look = site_look(movies) if args.look == "site" else normalize_transition(TRANSITION_DEFAULT)
     from channel_manager import static_look_hash
+    if args.interactive:
+        ask_all(args, look, movies if args.movies else output_folder())
     source_hash = static_look_hash(look)       # what was read, before --gain / --standard
     overrides = {k: v for k, v in (("gain", args.gain), ("standard", args.standard), ("width", args.width
                  if args.width != SD_WIDTH else None), ("height", args.height), ("fps", args.fps)) if v is not None}
@@ -347,6 +413,10 @@ def main() -> None:
           f"hiss {look['hiss']:g}, hum {look.get('hum', 0):g}) -> {out}")
     print("  ffmpeg, fed by this script (alone it only waits for pictures):\n   ",
           " ".join(shlex.quote(a) for a in cmd))
+    if args.interactive:
+        there = " (replaces the one there)" if os.path.exists(out) else ""
+        if ask(f"Make it{there}? (y, n)", "y", lambda v: v.lower()[:1]) != "y":
+            sys.exit("Stopped – nothing changed.")
     print("  0% – nothing to type, it ends by itself", flush=True)
 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
@@ -428,4 +498,7 @@ def write_sidecar(out: str, look: dict, args, width: int, height: int, fps: str,
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\nStopped – nothing changed.")
