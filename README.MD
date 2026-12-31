@@ -187,6 +187,72 @@ The videos play in the order of their names. To put one in a certain place, give
 name first, such as `03 Beach.mp4`. Open players change over within seconds, and what is on may jump.
 Kiosks and backup servers get the new videos with their next `bash sync.sh`.
 
+### Updating channels: new videos sorted into folders
+
+Do this when your channels were made with **Make channels from these folders…**, and new videos
+have arrived in those same folders. An example is an interview project with one folder for each
+question, and a number for each person:
+
+```text
+movies/library/Interviews/Marker 01/24_petra_Marker 1.mov
+movies/library/Interviews/Marker 01/subs/24_petra_Marker 1.srt
+movies/library/Interviews/Marker 02/24_petra_Marker 2.mov
+```
+
+**1. Put the files in place.** Skip this if they are already there. To send the whole project
+from your own computer, run this there. Files that are already on the server aren't sent again:
+
+```bash
+rsync -a --progress "Interviews" you@server:pytvProject/movies/library/
+```
+
+**2. Update the channels:**
+
+1. [Open the setup page](#edit-your-channels). Look up the numbers of the two channels you are
+   updating: the one that goes question by question, and the one that goes person by person.
+2. On the left, press **movies**, open **library**, and then the project's folder. You should see
+   its folders (`Marker 01`, `Marker 02` and so on), not the videos.
+3. Press **Make channels from these folders…**
+4. Type your own channel numbers. The page suggests 1 and 2, which may be wrong for you:
+   - **Every video, in folder order**: your question-by-question channel.
+   - **Every video, in name order**: your person-by-person channel.
+
+   If you don't have one of these channels, take away its tick.
+5. Leave **A hidden channel per name** ticked if each person has a hidden channel. Otherwise take
+   the tick away.
+6. Read the list below. Each of the two channels should have its old number of videos plus the new ones.
+7. Press **Add these channels**.
+8. If you once renamed a person's hidden channel, there is now a second one with the old name.
+   Press it, then press **Remove channel**.
+9. To show real names on screen, open the **Channel looks** tab, press a channel, and fill in
+   **Names and phrases**.
+10. Press **Save**.
+
+**Be careful:** this replaces the list of videos in those channels with what is in the folders.
+A video you added from somewhere else is taken out, and one you removed comes back.
+The channels keep their names and looks. Channels that follow them change too.
+
+**3. Make the smaller copies.** A server set up with `setup_server.sh` starts this by itself after
+the Save. To watch it, run this on the server. Ctrl-C stops the watching, not the work:
+
+```bash
+tail -f pytv-copies.log
+```
+
+Anywhere else, or if nothing starts, run it yourself. It only makes the copies that are missing,
+so older videos aren't done again. It only looks at videos that are in a channel, so save first:
+
+```bash
+.venv/bin/python utilities/web_copies.py --auto
+```
+
+The new videos already play while the copies are being made.
+
+**Are the new files still loose in one folder,** without a number, such as `petra_Marker 1.mov`?
+Then open that folder on the setup page and press **Add a person…** instead. It sorts them in
+for you: [how that works](docs/SETUP_PAGE.md#add-a-person-to-an-interview-project).
+Don't use it for files that are already sorted into the folders.
+
 ### Remove a video from a channel
 
 [Open the setup page](#edit-your-channels), press the channel's number, and press **✕** next to the video.
