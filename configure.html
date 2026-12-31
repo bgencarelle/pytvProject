@@ -124,6 +124,7 @@
 </header>
 <dialog id="ask"></dialog>
 <dialog id="person"></dialog>
+<dialog id="newvids"></dialog>
 <div id="watch">
   <div id="wcols">
     <div>
@@ -1687,6 +1688,8 @@ function renderChannels() {
   if (follows(S.ch)) return renderFollower(bar);
   fill($('chbar'), ...bar,
     el('span', { className: 'muted', textContent: ' – plays in this order (natural: 2 before 10; folders play everything inside them) ' }),
+    el('button', { id: 'newb', textContent: 'Add new videos…', disabled: !S.plan[S.ch].length,
+      title: 'Finds the videos put in this channel’s folders since, and puts them in their place – in the other channels made from those folders too. You see the list first.', onclick: openNew }),
     el('button', { textContent: 'Clone…', title: 'A new channel with the same videos and looks, running ahead of or behind this one', onclick: () => { S.cloning = S.cloning === S.ch ? null : S.ch; renderChannels(); } }),
     el('button', { textContent: 'Remove channel', onclick: removeChannel }),
     el('button', { textContent: 'its looks →', title: 'Presets, cards between videos, captions, badge, title, names and phrases, channel change', onclick: () => showTab('chlook') }),
@@ -2400,6 +2403,7 @@ $('gapply').onclick = () => {
 function planBody() {
   const channels = {}, hidden = {}, renames = {}, renumber = {}, settings = {}, moves = [];
   const entry = e => e.keep ? { keep: e.name }
+    : e.under ? { root: e.src.root, rel: e.src.rel, name: e.name.split('/').pop(), under: e.under }
     : e.rename ? { root: e.src.root, rel: e.src.rel, name: e.name } : { root: e.src.root, rel: e.src.rel };
   for (const k of keys()) {
     const st = settingsOf(k);
@@ -2583,7 +2587,8 @@ $('wdown').onclick = async () => {
 };
 // ── add a person: a folder of their answers (people.py) ───────────────
 const LOOSE = /_(marker|question)[\s_-]*\d+\.[a-z0-9]+$/i;
-const personHere = () => S.list && !S.list.in_copies && (S.list.videos.some(v => LOOSE.test(v.name) && !usedIn(v.real).length));
+// (not in a question's own folder: the files there are sorted already – “Add new videos…”)
+const personHere = () => S.list && !S.list.in_copies && !/^(marker|question)[\s_-]*\d+$/i.test(S.path.split('/').pop()) && (S.list.videos.some(v => LOOSE.test(v.name) && !usedIn(v.real).length));
 async function openPerson(who = '', after = '', real) {
   const d = $('person'), at = { root: S.root, path: S.path };
   let P;
@@ -2626,16 +2631,101 @@ function addPerson(P, chs, hk, name, prevWho) {
     S.plan[k].push(...P.files.map(f => entry(f, f.names[P.channels[k]])));
     settingsOf(k).meta.names[word] = name;
   }
-  if (hk) {                                 // as the hidden channel of the person before
-    const like = keys().find(k => k.toLowerCase() === '~' + prevWho.toLowerCase()), number = freeNumber();
-    S.plan[hk] = P.files.map(f => entry(f, f.hidden));
-    if (like && !follows(like)) S.settings[hk] = { ...JSON.parse(JSON.stringify(settingsOf(like))), card: null, name: '' };
-    Object.assign(settingsOf(hk), { number });
-    settingsOf(hk).meta.names[word] = name;
-  }
+  if (hk) hiddenLike(hk, keys().find(k => k.toLowerCase() === '~' + prevWho.toLowerCase()), P.files.map(f => entry(f, f.hidden)), word, name);
   S.sort.push(...P.moves);
   markDirty(); render();
   status(`${name} is in channels ${chs.join(', ')}${hk ? ` and the hidden channel ${hk.slice(1)}` : ''} – press Save to sort the files in and put them on.`);
+}
+// a new hidden channel for one person, with the looks of another's (*like*)
+function hiddenLike(hk, like, entries, word, name) {
+  const number = freeNumber();
+  S.plan[hk] = entries;
+  if (like && !follows(like)) S.settings[hk] = { ...JSON.parse(JSON.stringify(settingsOf(like))), card: null, name: '' };
+  Object.assign(settingsOf(hk), { number });
+  settingsOf(hk).meta.names[word] = name;
+}
+// ── add new videos: put in a channel's folders since (new_videos.py) ──
+const savedKey = k => S.moved[k] || (k in S.orig ? (isHidden(k) ? '~' + S.orig[k] : S.orig[k]) : null);
+async function openNew() {
+  const d = $('newvids'), ch = S.ch, saved = savedKey(ch);
+  if (saved === null) { status('⚠ This channel is new – press Save first'); return; }
+  status('Looking for new videos…');
+  let N;
+  try { N = await api(`api/new?ch=${encodeURIComponent(saved)}`); }
+  catch (e) { status('⚠ ' + e.message); return; }
+  if (S.ch !== ch) return;                  // (another channel was opened meanwhile)
+  status('');
+  const here = {};                          // a channel as saved → as it is on the page now
+  for (const k of keys()) if (savedKey(k) !== null && !follows(k)) here[savedKey(k)] = k;
+  const vids = N.videos.filter(v => !usedIn(v.real).length), close = el('button', { textContent: 'Close', onclick: () => d.close() });
+  const chans = N.channels.filter(k => here[k] && vids.some(v => v.names[k]));
+  const say = N.selection ? el('p', { className: 'hint', textContent: `Channel ${label(ch)} is a selection: it plays only some of the videos in its folders, or names them in its own way. New ones aren’t put in it; add those you want with the + buttons.` }) : null;
+  if (!chans.length) {
+    fill(d, el('h2', { textContent: 'Add new videos' }),
+      el('p', { id: 'nvnone', textContent: vids.length ? `${vids.length} new video(s) in the folders, but no channel they belong in by themselves. Add them with the + buttons.` : 'Nothing new: every video in this channel’s folders is in a channel already.' }), say,
+      el('div', { className: 'crow' }, close));
+    d.showModal(); return;
+  }
+  // one line for each person, or for each video without one
+  const groups = new Map();
+  for (const v of vids) if (chans.some(k => v.names[k])) {
+    const id = v.who ? v.number + '_' + v.who.toLowerCase() : v.real;
+    if (!groups.has(id)) groups.set(id, { v, items: [], tick: el('input', { type: 'checkbox', checked: true, onchange: () => count() }) });
+    groups.get(id).items.push(v);
+  }
+  const table = { ...S.fileText.names, ...Object.assign({}, ...chans.map(k => settingsOf(here[k]).meta.names)) };
+  const known = new Set(N.known), rows = [];
+  for (const g of groups.values()) {
+    const word = g.v.who.toLowerCase();
+    if (g.v.who && !known.has(word)) g.name = el('input', { className: 'nvname', value: table[word] ?? g.v.who, title: 'The real name, as shown on screen', placeholder: 'the real name' });
+    rows.push(el('div', { className: 'crow nvrow' },
+      el('label', { title: g.items.map(v => v.folder + '/' + v.file).join('\n') }, g.tick, g.v.who
+        ? ` ${g.v.number} ${table[word] || g.v.who}: ${g.items.length} video${g.items.length === 1 ? '' : 's'}` : ` ${g.v.folder}/${g.v.file}`),
+      g.name ? el('label', {}, ' new, real name ', g.name) : null));
+  }
+  const cticks = new Map(chans.map(k => [k, el('input', { type: 'checkbox', checked: true, onchange: () => count() })]));
+  const crow = k => { const text = el('span', {}), f = followers(here[k]);
+    return { k, text, row: el('div', { className: 'nvch' }, el('label', {}, cticks.get(k), ' ', text), f.length ? el('span', { className: 'muted', textContent: ` (and ${f.map(label).join(', ')}, which follow${f.length === 1 ? 's' : ''} it)` }) : null) }; };
+  const crows = chans.map(crow);
+  // hidden channels for people who have none
+  const own = N.hidden.map(h => ({ ...h, g: groups.get(h.number + '_' + h.who.toLowerCase()) })).filter(h => h.g);
+  for (const h of own) {
+    const base = slug(h.who).replace(/^[^A-Za-z0-9]+/, '') || 'person' + h.number;
+    h.key = '~' + base;
+    for (let n = h.number; hiddenTaken(hname(h.key)) || own.some(o => o !== h && o.key && o.key.toLowerCase() === h.key.toLowerCase()); n += 'x') h.key = '~' + slug(`${base.slice(0, 30)}-${n}`);
+    h.tick = el('input', { type: 'checkbox', checked: true, onchange: () => count() });
+  }
+  const picked = () => [...groups.values()].filter(g => g.tick.checked).flatMap(g => g.items);
+  const add = el('button', { id: 'nvadd', className: 'primary', textContent: 'Add', onclick: () => {
+    const vs = picked(), to = chans.filter(k => cticks.get(k).checked), names = [...groups.values()].filter(g => g.tick.checked && g.name);
+    const entry = (v, n) => ({ name: n.under ? n.under + '/' + n.name : n.name, under: n.under, real: v.real, subs: v.subs, src: { ...v.src }, kind: 'link', keep: false, rename: true });
+    for (const k of to) {
+      const mine = vs.filter(v => v.names[k]);
+      S.plan[here[k]].push(...mine.map(v => entry(v, v.names[k])));
+      for (const g of names) if (g.items.some(v => v.names[k])) settingsOf(here[k]).meta.names[g.v.who.toLowerCase()] = g.name.value.trim() || g.v.who;
+    }
+    const made = own.filter(h => h.tick.checked && h.g.tick.checked);
+    for (const h of made) hiddenLike(h.key, here[h.like], h.g.items.filter(v => h.names[v.real]).map(v => entry(v, h.names[v.real])),
+      h.who.toLowerCase(), (h.g.name && h.g.name.value.trim()) || h.who);
+    markDirty(); render(); d.close();
+    status(`${vs.length} new video(s) added${to.length ? ' to ' + to.map(k => label(here[k])).join(', ') : ''}${made.length ? `; new hidden channel${made.length === 1 ? '' : 's'}: ${made.map(h => hname(h.key)).join(', ')}` : ''} – press Save to put them on.`);
+  } });
+  function count() {
+    const vs = picked();
+    for (const c of crows) { const n = vs.filter(v => v.names[c.k]).length, was = S.plan[here[c.k]].length;
+      c.text.textContent = `${label(here[c.k])} ${settingsOf(here[c.k]).name || ''}: ${was} videos now, ${was + (cticks.get(c.k).checked ? n : 0)} after`; }
+    add.disabled = !vs.length || ![...cticks.values(), ...own.filter(h => h.g.tick.checked).map(h => h.tick)].some(t => t.checked);
+  }
+  const all = v => { for (const g of groups.values()) g.tick.checked = v; count(); };
+  count();
+  fill(d, el('h2', { textContent: `Add new videos: ${vids.length} found` }), say,
+    el('div', { style: 'max-height:35vh;overflow:auto' }, ...rows),
+    groups.size > 2 ? el('div', { className: 'crow' }, el('button', { textContent: 'all', onclick: () => all(true) }), el('button', { textContent: 'none', onclick: () => all(false) })) : null,
+    el('strong', { textContent: 'They go in their place in' }), ...crows.map(c => c.row),
+    ...own.map(h => el('div', { className: 'nvch' }, el('label', {}, h.tick, ` a new hidden channel: ${hname(h.key)}`))),
+    el('p', { className: 'hint', textContent: 'The videos already there stay as they are. Nothing changes until you press Save.' }),
+    el('div', { className: 'crow' }, el('button', { textContent: 'Cancel', onclick: () => d.close() }), add));
+  d.showModal();
 }
 // ── copy channels: import (a look first, then for real) ───────────────
 let XFILE = null;

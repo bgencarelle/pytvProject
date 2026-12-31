@@ -29,7 +29,7 @@ The page has five tabs.
 2. On the right, press a channel you already have.  For a new one, press
    **+ channel** and confirm its number.
 3. Press **+** next to a video to add it.  **+ folder** adds every video in a
-   folder.  Videos you put in that folder later must be added too.
+   folder.  For videos you put in that folder later, press **Add new videos…**
 4. Press **Save**.  To close the page as well, press **Finish & close**.
 
 A video can be in several channels.  Videos play in the order of their names,
@@ -179,7 +179,7 @@ keeps what the channel has now.
 ### Add a folder
 
 **+ folder** adds every video in a folder, sub-folders included, as they are
-now; videos put in it later are added the same way.  **+ each video** lists
+now; videos put in it later are added with **Add new videos…**, below.  **+ each video** lists
 them one by one instead, so some can be left out.
 
 ### Find videos
@@ -208,6 +208,23 @@ question (`Marker 01/01_hugo_….mov`, …):
   interviewee – the pattern is editable);
 * a **hidden channel** per interviewee, named after the word after the
   number (`hugo`).  Every video is still stored once.
+
+### Add new videos
+
+**Add new videos…** (above a channel's videos) finds the videos put in that
+channel's folders since, and in new folders beside them that are named alike
+(`Marker 27` after `Marker 26`).  New means: in no channel yet.  It shows them
+first – a line for each person, or for each video without a number – and the
+channels they go in, each with a tick to take away.  **Add**, then **Save**.
+
+- Each video gets its place by the channel's own way of naming (question by
+  question, person by person, plain file names, a folder added whole).
+- Every channel that plays (nearly) all of those folders gets them, whichever
+  you started from; one person's or one question's channel only its own.  A
+  channel that is a selection is left alone.
+- Someone new gets a hidden channel with the looks of the person before, if at
+  least half of the others have one.  A renamed hidden channel is recognised.
+- What is there already keeps its name and its order.
 
 ### Add a person to an interview project
 

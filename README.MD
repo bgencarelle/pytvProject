@@ -187,11 +187,11 @@ The videos play in the order of their names. To put one in a certain place, give
 name first, such as `03 Beach.mp4`. Open players change over within seconds, and what is on may jump.
 Kiosks and backup servers get the new videos with their next `bash sync.sh`.
 
-### Updating channels: new videos sorted into folders
+### Updating channels: new videos in the same folders
 
-Do this when your channels were made with **Make channels from these folders…**, and new videos
-have arrived in those same folders. An example is an interview project with one folder for each
-question, and a number for each person:
+Do this when new videos have arrived in the folders a channel was made from. PyTV finds them and
+puts each one in its place. It works for a simple channel made from one folder. It also works for
+an interview project with one folder for each question, and a number for each person:
 
 ```text
 movies/library/Interviews/Marker 01/24_petra_Marker 1.mov
@@ -208,29 +208,17 @@ rsync -a --progress "Interviews" you@server:pytvProject/movies/library/
 
 **2. Update the channels:**
 
-1. [Open the setup page](#edit-your-channels). Look up the numbers of the two channels you are
-   updating: the one that goes question by question, and the one that goes person by person.
-2. On the left, press **movies**, open **library**, and then the project's folder. You should see
-   its folders (`Marker 01`, `Marker 02` and so on), not the videos.
-3. Press **Make channels from these folders…**
-4. Type your own channel numbers. The page suggests 1 and 2, which may be wrong for you:
-   - **Every video, in folder order**: your question-by-question channel.
-   - **Every video, in name order**: your person-by-person channel.
+1. [Open the setup page](#edit-your-channels).
+2. On the right, press the number of a channel that plays these folders.
+3. Press **Add new videos…**
+4. Read the list. It shows the new videos, the channels they go in, and how many videos each channel
+   has now and will have after. Take away the tick from anything you don't want.
+5. For a new person, type the real name, as it should show on screen.
+6. Press **Add**, then **Save**.
 
-   If you don't have one of these channels, take away its tick.
-5. Leave **A hidden channel per name** ticked if each person has a hidden channel. Otherwise take
-   the tick away.
-6. Read the list below. Each of the two channels should have its old number of videos plus the new ones.
-7. Press **Add these channels**.
-8. If you once renamed a person's hidden channel, there is now a second one with the old name.
-   Press it, then press **Remove channel**.
-9. To show real names on screen, open the **Channel looks** tab, press a channel, and fill in
-   **Names and phrases**.
-10. Press **Save**.
-
-**Be careful:** this replaces the list of videos in those channels with what is in the folders.
-A video you added from somewhere else is taken out, and one you removed comes back.
-The channels keep their names and looks. Channels that follow them change too.
+One go is enough for all the channels made from these folders. The videos that are already there stay
+as they are. If the other people have hidden channels, a new person gets one too.
+A channel with only a selection from the folders is left alone.
 
 **3. Make the smaller copies.** A server set up with `setup_server.sh` starts this by itself after
 the Save. To watch it, run this on the server. Ctrl-C stops the watching, not the work:
@@ -251,7 +239,6 @@ The new videos already play while the copies are being made.
 **Are the new files still loose in one folder,** without a number, such as `petra_Marker 1.mov`?
 Then open that folder on the setup page and press **Add a person…** instead. It sorts them in
 for you: [how that works](docs/SETUP_PAGE.md#add-a-person-to-an-interview-project).
-Don't use it for files that are already sorted into the folders.
 
 ### Remove a video from a channel
 

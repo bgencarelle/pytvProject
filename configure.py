@@ -101,6 +101,7 @@ import cards                                        # noqa: E402
 import channels_file                                # noqa: E402
 import notice                                       # noqa: E402
 import intake  # noqa: E402
+import new_videos                                   # noqa: E402
 import people                                       # noqa: E402
 from ordering import (channel_videos, copies, copy_srt, natural_key,  # noqa: E402
                       natural_sorted)
@@ -969,7 +970,8 @@ def _picked(lib: Library, e: dict) -> list[tuple[str, str]]:
         raise ValueError(f"not a video or folder: {e['rel']}")
     name = _link_name(str(e.get("name") or os.path.basename(real)), real, folder)
     if not folder:
-        return [(name, real)]
+        under = [_link_name(p, "", True) for p in str(e.get("under") or "").split("/") if p]
+        return [("/".join([*under, name]), real)]      # ("under": with the videos of a folder added whole)
     return [(f"{name}/{rel}", os.path.realpath(os.path.join(real, rel))) for rel in channel_videos(real, lib.movies)]
 
 
@@ -1027,6 +1029,23 @@ def look_person(lib: Library, root: int, rel: str, who: str, after: str) -> dict
         if at is None:
             raise ValueError(f"{os.path.dirname(f['to'])} is outside the library")
         f["src"] = {"root": at, "rel": os.path.relpath(f["to"], lib.roots[at])}
+    return out
+
+
+def look_new(lib: Library, key: str) -> dict:
+    """new_videos.look() for the page: each video with its library path."""
+    store = lib.store()
+    chans = {k: [(e["name"], os.path.realpath(store.at(e["file"]))) for e in st.get("play", []) if "file" in e]
+             for k, st in store.items()}
+    cdir = copies_dir(lib)
+    out = new_videos.look(chans, key, lambda p: lib.allowed(p) and not _in_dir(p, cdir))
+    for v in out["videos"]:
+        at = next((i for i, r in enumerate(lib.roots) if lib._inside(v["real"], r)), None)
+        if at is None:
+            raise ValueError(f"{os.path.dirname(v['real'])} is outside the library")
+        v["src"] = {"root": at, "rel": os.path.relpath(v["real"], lib.roots[at])}
+        v["file"] = os.path.basename(v["real"])
+        v["subs"] = captions.find_srt(v["real"]) is not None
     return out
 
 
@@ -1451,6 +1470,9 @@ def serve(lib: Library, host: str, port: int, idle_min: float,
                     return self._send(200, look_person(
                         lib, int(q.get("root", ["0"])[0]), q.get("path", [""])[0],
                         q.get("who", [""])[0], q.get("after", [""])[0]))
+                if u.path == "/api/new":             # the videos put in a channel's folders since: a look
+                    q = urllib.parse.parse_qs(u.query)
+                    return self._send(200, look_new(lib, q.get("ch", [""])[0]))
                 if u.path == "/api/gone":
                     return self._send(200, gone_list(lib))
                 if u.path == "/api/find":
