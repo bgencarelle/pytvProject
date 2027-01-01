@@ -36,6 +36,56 @@ ssh_login_address() {
     done
 }
 
+# Fills IGNORE, unless --ignore-ip did or there is nobody to ask. Addresses in
+# $1 are safe already.
+ask_own_address() {
+    local login="" answer
+    if [ "${#IGNORE[@]}" -gt 0 ] || [ ! -t 0 ]; then return 0; fi
+    login=$(ssh_login_address)
+    if [[ "$login" =~ ^(127\.|::1$|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) && "$#" -eq 0 ]] ||
+            [[ -n "$login" && " ${1:-} " == *" $login "* ]]; then
+        echo "ℹ️  You are logged in from $login, which is never banned anyway"
+    elif [ -n "$login" ]; then
+        read -r -p "You are logged in from $login. Never ban this address? [Y/n]: " answer || answer=n
+        case "$answer" in
+            ""|[Yy]*) IGNORE=("$login"); echo "✅ $login will never be banned" ;;
+        esac
+    else
+        while read -r -p "Your own IP address, never to be banned (Enter for none): " answer && [ -n "$answer" ]; do
+            if valid_address "$answer"; then
+                IGNORE=("$answer")
+                break
+            fi
+            echo "⚠️  Not an IP address: $answer"
+        done
+    fi
+}
+
+# For jails that are here already: the safe address goes in a file of its own,
+# with what each jail excepts now (a jail's ignoreip replaces the general one).
+SAFE="$F2B/jail.d/zz-botswarm-safe.local"
+add_to_existing() {
+    local jail now all="" text="" before=""
+    for jail in botswarm-bots botswarm-scanners; do
+        now=$(fail2ban-client get "$jail" ignoreip 2>/dev/null | sed -n 's/^[|`]- //p' | tr '\n' ' ') || now=""
+        [ -n "$now" ] || { echo "ℹ️  $jail is not running – no safe address added"; return 0; }
+        text+="[$jail]"$'\n'"ignoreip = $now@NEW@"$'\n\n'
+        all+="$now"
+    done
+    ask_own_address "$all"
+    [ "${#IGNORE[@]}" -gt 0 ] || return 0
+    [ ! -f "$SAFE" ] || before=$(cat "$SAFE")
+    printf '# Written by setup_fail2ban.sh: addresses the botswarm jails never ban.\n%s' \
+        "${text//@NEW@/${IGNORE[*]}}" > "$SAFE"
+    if fail2ban-client -t >/dev/null && fail2ban-client reload >/dev/null; then
+        echo "✅ Saved in $SAFE"
+    else
+        if [ -n "$before" ]; then printf '%s\n' "$before" > "$SAFE"; else rm -f "$SAFE"; fi
+        echo "❌ Fail2Ban did not accept it – taken back" >&2
+        return 1
+    fi
+}
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=true; shift ;;
@@ -58,6 +108,7 @@ PATH="$PATH:/usr/sbin:/sbin"
 for file in filter.d/botswarm-bots.conf filter.d/botswarm-scanners.conf jail.d/botswarm.local; do
     if [ -e "$F2B/$file" ]; then
         echo "✅ botswarm is set up here already ($F2B/$file) – left as it is"
+        [ "$DRY_RUN" = true ] || add_to_existing
         exit 0
     fi
 done
@@ -79,24 +130,7 @@ if [ ! -f "$LOG" ]; then
     exit 0
 fi
 
-LOGIN=""
-if [ "${#IGNORE[@]}" -eq 0 ] && [ -t 0 ]; then LOGIN=$(ssh_login_address); fi
-if [[ "$LOGIN" =~ ^(127\.|::1$|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
-    echo "ℹ️  You are logged in from $LOGIN, which is never banned anyway"
-elif [ -n "$LOGIN" ]; then
-    read -r -p "You are logged in from $LOGIN. Never ban this address? [Y/n]: " answer || answer=n
-    case "$answer" in
-        ""|[Yy]*) IGNORE=("$LOGIN"); echo "✅ $LOGIN will never be banned" ;;
-    esac
-elif [ "${#IGNORE[@]}" -eq 0 ] && [ -t 0 ]; then
-    while read -r -p "Your own IP address, never to be banned (Enter for none): " answer && [ -n "$answer" ]; do
-        if valid_address "$answer"; then
-            IGNORE=("$answer")
-            break
-        fi
-        echo "⚠️  Not an IP address: $answer"
-    done
-fi
+ask_own_address
 
 # A ban needs the program behind it.
 if command -v iptables >/dev/null 2>&1; then ACTION=iptables-multiport
