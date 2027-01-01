@@ -111,7 +111,7 @@ def main() -> int:
             check("typing 5: no channel", page.evaluate("S.ch") == 1 and "No channel 5" in
                   page.evaluate("document.getElementById('toast').textContent"))
             page.goto(base + "/player?ch=5")
-            check("?ch=5: not it (the first channel instead)", tuned(page, 1))
+            check("?ch=5: not it (the guide instead)", tuned(page, 9))
 
             print("opened by its link")
             page.goto(base + "/player?ch=secret")

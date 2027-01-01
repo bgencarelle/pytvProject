@@ -663,6 +663,19 @@ def status_json(h, ch_mgr: ChannelManager) -> dict:
     return {"players": players, "connections": tally.open if tally else None, "most": tally.cap if tally else None}
 
 
+def lost_page(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager, path: str) -> str | None:
+    """Where a browser asking for a page that isn't here is sent: the guide's
+    channel.  None (a plain 404) for what programs ask for – data, clips,
+    scripts – and for a name with a dot or // in it: a file, mostly a bot
+    looking for one (/wp-login.php, /.env), and a 404 is what gets it banned."""
+    first = path.split("/")[1] if path.startswith("/") else ""
+    if ("text/html" not in h.headers.get("Accept", "") or "." in urllib.parse.unquote(path) or "//" in path
+            or first in ("", "api", "media", "hls", "fonts", "sounds", "web", "setup", "action")):
+        return None
+    guide = next((n for n, kind in ch_mgr.guide_numbers().items() if kind == "guide"), None)
+    return "/" if guide is None else f"/?ch={guide}"
+
+
 # ── request handling (shared by web_remote and the standalone server) ─────
 def handle(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager,
            path: str, head: bool = False) -> bool:
@@ -1348,6 +1361,14 @@ def serve(port: int, ch_mgr: ChannelManager, remote: bool,
                     self.end_headers()
                     return
                 remote_action(self, live.get(), u.query, remote)
+                return
+            to = lost_page(self, live.get(), path)
+            if to:
+                self.send_response(302)           # (not 301: a browser would keep it)
+                self.send_header("Location", to)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             self.send_error(404, "Not found")
 

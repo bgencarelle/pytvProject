@@ -3086,7 +3086,9 @@ async function main() {
     .filter((c) => c.card).map((c) => Object.assign(new Image(), { src: c.card }));
   const want = named ? Number(hiddenKey) : Number(qch || S.sched.start_channel);
   if (named && hiddenKey) rememberHidden(S.sched.channels[hiddenKey].label);   // opened: this viewer's now
-  S.ch = chanOf(want) ? want : chanList()[0];
+  // a link to a channel there isn't: the guide, if there is one
+  const guide = qch ? chanList().find((k) => chanOf(k).guide && !chanOf(k).day) : undefined;
+  S.ch = chanOf(want) ? want : guide ?? chanList()[0];
   S.overlayUntil = wallNow() + S.sched.overlay_duration;
   vids.forEach((v) => {
     v.preservesPitch = false;          // tiny rate trims: resample, don't stretch

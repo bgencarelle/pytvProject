@@ -181,10 +181,14 @@ run() {
 # --------------------------------------------------------------------------
 valid_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
 
-detect_ssh_ports() {   # every port sshd listens on: its config, then what is listening
-    { sshd -T 2>/dev/null | awk '$1=="port"{print $2}'
-      ss -Htlnp 2>/dev/null | awk '/"sshd"/{n=split($4,a,":"); print a[n]}'; } |
-        sort -un | tr '\n' ' ' | sed 's/ $//' || true
+# The port(s) in sshd's config.  Only if that can't be read: what sshd listens
+# on for others – not on 127.0.0.1, where a login's tunnels listen too.
+detect_ssh_ports() {
+    local ports
+    ports="$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}' || true)"
+    [ -n "$ports" ] || ports="$(ss -Htlnp 2>/dev/null |
+        awk '/"sshd"/ && $4 !~ /^(127\.|\[::1\])/ {n=split($4,a,":"); print a[n]}' || true)"
+    printf '%s\n' $ports | sort -un | tr '\n' ' ' | sed 's/^ *//; s/ *$//'
 }
 
 # Sets SSH_PORTS (to open; may be empty) and SSH_OK (false: turning ufw on
