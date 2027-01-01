@@ -29,6 +29,7 @@
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
 #   bash setup_server.sh --limits-only                     # only the web limits below (nginx, fail2ban):
 #                                                          # the site file, certificates and services stay
+#   bash setup_server.sh --ssh-port 2222                # SSH port to keep open (else it asks)
 #   bash setup_server.sh --no-ufw-enable                   # add ufw rules, leave it off
 #   bash setup_server.sh --dry-run                         # show, change nothing
 #
@@ -41,11 +42,11 @@
 #     8080 stream;
 #   * remote control (/action) stays off – unless the setup page makes a
 #     remote key, and then only for screens opened with ?remote=<name>;
-#   * ufw: installed if missing; the same rules videoInterleaving's
-#     setup_app.sh and setup_nginx.sh add (Nginx Full and its ports), plus
-#     SSH (every port sshd listens on) and PyTV's port; then turned on.
-#     --no-ufw-enable only adds the rules (as videoInterleaving does),
-#     --no-ufw leaves the firewall alone;
+#   * ufw: installed if missing; opens Nginx Full, videoInterleaving's telnet
+#     (2323), the SSH port (asked for; --ssh-port N) and, with --no-nginx
+#     only, PyTV's port; then turned on – but not if that would close the
+#     port sshd listens on.  --no-ufw-enable only adds the rules (as
+#     videoInterleaving does), --no-ufw leaves the firewall alone;
 #   * fail2ban watches SSH (5 failed logins in 10 min → 1 h ban; a config
 #     you already have is left alone);
 #   * one address gets at most 100 connections at once (nginx; the player's
@@ -108,6 +109,7 @@ USE_NGINX=true
 HARDEN=true
 UFW_SETUP=true
 UFW_ENABLE=true
+SSH_PORT=""         # --ssh-port; else asked for
 DRY_RUN=false
 SETUP_ALWAYS=false
 AUTO_COPIES=true
@@ -128,6 +130,8 @@ while [ "$#" -gt 0 ]; do
         --certbot)   RUN_CERTBOT=true; shift ;;
         --port)      [ "$#" -ge 2 ] || usage 2; PORT="$2"; shift 2 ;;
         --port=*)    PORT="${1#*=}"; shift ;;
+        --ssh-port)  [ "$#" -ge 2 ] || usage 2; SSH_PORT="$2"; shift 2 ;;
+        --ssh-port=*) SSH_PORT="${1#*=}"; shift ;;
         --movies)    [ "$#" -ge 2 ] || usage 2; MOVIES="$2"; shift 2 ;;
         --movies=*)  MOVIES="${1#*=}"; shift ;;
         --user)      [ "$#" -ge 2 ] || usage 2; RUN_USER="$2"; shift 2 ;;
@@ -170,6 +174,54 @@ put_file() {
 }
 run() {
     if [ "$DRY_RUN" = true ]; then echo "[DRY-RUN] would run: $*"; else "$@"; fi
+}
+
+# --------------------------------------------------------------------------
+# The SSH port the firewall keeps open
+# --------------------------------------------------------------------------
+valid_port() { [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
+
+detect_ssh_ports() {   # every port sshd listens on: its config, then what is listening
+    { sshd -T 2>/dev/null | awk '$1=="port"{print $2}'
+      ss -Htlnp 2>/dev/null | awk '/"sshd"/{n=split($4,a,":"); print a[n]}'; } |
+        sort -un | tr '\n' ' ' | sed 's/ $//' || true
+}
+
+# Sets SSH_PORTS (to open; may be empty) and SSH_OK (false: turning ufw on
+# could cut SSH off).  Where sshd listens is not changed: that is sshd_config.
+choose_ssh_ports() {
+    local found answer p
+    found="$(detect_ssh_ports)"
+    SSH_PORTS="$SSH_PORT"
+    if [ -z "$SSH_PORTS" ] && [ "$DRY_RUN" != true ] && [ -t 0 ]; then
+        while read -r -p "SSH port to keep open ('none' if this machine has no SSH)${found:+ [$found]}: " answer; do
+            answer="${answer:-$found}"
+            [ "$answer" = none ] && break
+            for p in $answer; do
+                valid_port "$p" || { log_warning "Not a port number: $p"; continue 2; }
+            done
+            [ -n "$answer" ] && break
+        done
+        SSH_PORTS="$answer"
+    fi
+    SSH_PORTS="${SSH_PORTS:-$found}"      # nobody to ask: what sshd uses now
+    SSH_OK=false
+    if [ "$SSH_PORTS" = none ]; then
+        SSH_PORTS=""
+        [ -n "$found" ] || SSH_OK=true
+    elif [ -z "$found" ] && [ -n "$SSH_PORTS" ]; then
+        SSH_OK=true                       # not found here: the answer counts
+    fi
+    for p in $SSH_PORTS; do
+        case " $found " in *" $p "*) SSH_OK=true ;; esac
+    done
+    if [ "$SSH_OK" != true ]; then
+        if [ -n "$found" ]; then
+            log_warning "sshd listens on $found, which was not chosen.  Open that too, or change sshd_config first."
+        else
+            log_warning "Could not tell which port SSH uses: pass --ssh-port N"
+        fi
+    fi
 }
 
 # --------------------------------------------------------------------------
@@ -298,6 +350,7 @@ fi
 # --------------------------------------------------------------------------
 # 0. Checks
 # --------------------------------------------------------------------------
+if [ -n "$SSH_PORT" ] && ! valid_port "$SSH_PORT"; then log_error "--ssh-port must be a port number"; exit 2; fi
 case "$PORT" in ''|*[!0-9]*) log_error "--port must be a number"; exit 2 ;; esac
 for vi_port in 1978 1980 2323 2324 2423 2424 8080 8888 8890; do
     if [ "$PORT" = "$vi_port" ]; then
@@ -853,13 +906,13 @@ EOF
 fi
 
 # --------------------------------------------------------------------------
-# 3. Firewall (ufw) – videoInterleaving's rules plus PyTV's port
+# 3. Firewall (ufw)
 # --------------------------------------------------------------------------
-# The rule list is videoInterleaving's (scripts/setup_app.sh and
-# scripts/setup_nginx.sh) plus SSH and PyTV's port.  Unlike
-# videoInterleaving this also installs ufw if it is missing and turns it on
-# (--no-ufw-enable: only add the rules).  SSH is allowed on every port sshd
-# listens on before ufw is turned on, so your session is not cut off.
+# Visitors come through nginx, so the programs behind it (PyTV's port and
+# videoInterleaving's) need no rule.  Unlike videoInterleaving this also
+# installs ufw if it is missing and turns it on (--no-ufw-enable: only add the
+# rules).  SSH is allowed first, and ufw stays off when the chosen port is not
+# one sshd listens on, so your session is not cut off.
 if [ "$UFW_SETUP" = true ]; then
     log_step "🔥 Configuring Firewall..."
 
@@ -880,11 +933,7 @@ if [ "$UFW_SETUP" = true ] && command -v ufw >/dev/null 2>&1; then
         log_warning "UFW firewall is inactive"
     fi
 
-    # every port sshd listens on (sshd's config, then what is listening)
-    SSH_PORTS="$( { sshd -T 2>/dev/null | awk '$1=="port"{print $2}';
-                   ss -Htlnp 2>/dev/null | awk '/"sshd"/{n=split($4,a,":"); print a[n]}'; } |
-                 sort -un | tr '\n' ' ')"
-    [ -n "${SSH_PORTS// /}" ] || SSH_PORTS="22"
+    choose_ssh_ports
     WEB_RULE="Nginx Full"         # ufw profile nginx installs; else the ports
     ufw app info "Nginx Full" >/dev/null 2>&1 || WEB_RULE="80,443/tcp"
 
@@ -892,19 +941,18 @@ if [ "$UFW_SETUP" = true ] && command -v ufw >/dev/null 2>&1; then
     for p in $SSH_PORTS; do firewall_rules+=("$p/tcp:SSH"); done
     firewall_rules+=(
         "$WEB_RULE:Nginx Full (80/443)"
-        "1978/tcp:videoInterleaving monitor (WEB mode)"
-        "1980/tcp:videoInterleaving monitor (ASCIIWEB mode)"
         "2323/tcp:videoInterleaving ASCII telnet"
-        "2324/tcp:videoInterleaving ASCII monitor (ASCII mode)"
-        "2423/tcp:videoInterleaving ASCII-web (primary port)"
-        "2424/tcp:videoInterleaving ASCII websocket (ASCIIWEB mode)"
-        "8080/tcp:videoInterleaving web stream"
-        "8888/tcp:videoInterleaving monitor (LOCAL mode)"
-        "$PORT/tcp:PyTV player"
     )
+    # earlier versions opened these; taking a rule away is left to you
+    unneeded=(1978 1980 2324 2423 8888)
+    [ ! -e /etc/nginx/sites-enabled/videointerleaving ] || unneeded+=(2424 8080)
+    if [ "$USE_NGINX" = true ]; then
+        unneeded+=("$PORT")
+    else
+        firewall_rules+=("$PORT/tcp:PyTV player")
+    fi
 
     added_count=0
-    SSH_OK=true
     for rule_info in "${firewall_rules[@]}"; do
         rule="${rule_info%%:*}"
         desc="${rule_info#*:}"
@@ -919,21 +967,24 @@ if [ "$UFW_SETUP" = true ] && command -v ufw >/dev/null 2>&1; then
             [ "$desc" = "SSH" ] && SSH_OK=false
         fi
     done
-    [ "$DRY_RUN" = true ] || log_success "Added $added_count firewall rule(s); SSH on: $SSH_PORTS"
+    [ "$DRY_RUN" = true ] || log_success "Added $added_count firewall rule(s); SSH on: ${SSH_PORTS:-no port}"
 
     if [ "$UFW_ACTIVE" = false ]; then
         if [ "$UFW_ENABLE" != true ]; then
             log_info "Rules added; ufw left off (--no-ufw-enable).  Turn on:  sudo ufw enable"
         elif [ "$SSH_OK" != true ]; then
-            log_error "SSH rule failed – NOT turning ufw on, so you are not locked out"
+            log_error "SSH is not sure to stay open – NOT turning ufw on, so you are not locked out"
         else
             run ufw --force enable
             log_success "ufw is on (default: deny incoming, allow outgoing)"
         fi
     fi
-    if [ "$USE_NGINX" = true ]; then
-        log_info "Port $PORT is allowed, but the player listens on 127.0.0.1 behind nginx"
-    fi
+    old_rules="$(ufw show added 2>/dev/null || true)"
+    for p in "${unneeded[@]}"; do
+        if grep -qE "^ufw allow $p(/tcp)?\$" <<< "$old_rules"; then
+            log_warning "Port $p is open and need not be.  To close it:  sudo ufw delete allow $p/tcp"
+        fi
+    done
 fi
 
 # --------------------------------------------------------------------------

@@ -117,10 +117,14 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
 * Next to videoInterleaving: give PyTV its own (sub)domain.  It avoids
   videoInterleaving's ports (8080, 1978, 1980, 2323, 2324, 2423, 2424,
   8888, 8890) and never touches its site, service or log files.
-* ufw: installed if missing, given the same rules as videoInterleaving's
-  setup scripts (Nginx Full, 1978, 1980, 2323, 2324, 2423, 2424, 8080,
-  8888) plus SSH on every port sshd listens on and PyTV's port (8180),
-  then turned on.  `--no-ufw-enable` only adds the rules (as
+* ufw: installed if missing, then opens Nginx Full, videoInterleaving's
+  telnet (2323) and SSH, and is turned on.  It asks which SSH port to keep
+  open and suggests the one sshd uses (`--ssh-port 2222` answers ahead).
+  This does not move SSH itself; if sshd listens on another port than the
+  one you chose, ufw stays off so you are not locked out.  PyTV's port
+  (8180) is opened with `--no-nginx` only.  Ports that earlier versions
+  opened are listed with the command that closes them.
+  `--no-ufw-enable` only adds the rules (as
   videoInterleaving does); `--no-ufw` leaves the firewall alone.
   `--no-nginx` sets up only the service, listening on all interfaces at
   `http://<server>:8180/`; `--dry-run` shows everything first.
