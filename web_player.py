@@ -663,6 +663,10 @@ def status_json(h, ch_mgr: ChannelManager) -> dict:
     return {"players": players, "connections": tally.open if tally else None, "most": tally.cap if tally else None}
 
 
+# what bots look for: a 404, which the botswarm jail (setup_fail2ban.sh) counts
+BOT_PAGES = {"admin", "wp-admin", "phpmyadmin", "pma", "cgi-bin", "boaform", "actuator", "vendor", "autodiscover"}
+
+
 def lost_page(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager, path: str) -> str | None:
     """Where a browser asking for a page that isn't here is sent: the guide's
     channel.  None (a plain 404) for what programs ask for – data, clips,
@@ -670,7 +674,8 @@ def lost_page(h: http.server.BaseHTTPRequestHandler, ch_mgr: ChannelManager, pat
     looking for one (/wp-login.php, /.env), and a 404 is what gets it banned."""
     first = path.split("/")[1] if path.startswith("/") else ""
     if ("text/html" not in h.headers.get("Accept", "") or "." in urllib.parse.unquote(path) or "//" in path
-            or first in ("", "api", "media", "hls", "fonts", "sounds", "web", "setup", "action")):
+            or first in ("", "api", "media", "hls", "fonts", "sounds", "web", "setup", "action")
+            or first.lower() in BOT_PAGES):
         return None
     guide = next((n for n, kind in ch_mgr.guide_numbers().items() if kind == "guide"), None)
     return "/" if guide is None else f"/?ch={guide}"

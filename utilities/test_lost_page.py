@@ -54,7 +54,7 @@ def main() -> int:
     for path in ("/", "/player", "/?ch=99"):
         check(f"{path}: the player, as before", get(path) == (200, None), get(path))
     for path in ("/wp-login.php", "/.env", "/%2eenv", "//evil.example/x", "/api/nope", "/media/9/x.mp4", "/web/nope.js",
-                 "/fonts/x.ttf", "/setup", "/x/../y"):
+                 "/fonts/x.ttf", "/admin", "/phpMyAdmin/", "/cgi-bin/luci", "/actuator/health", "/setup", "/x/../y"):
         check(f"{path}: 404", get(path) == (404, None), get(path))
     check("not a browser's page visit: 404", get("/nonsense", "*/*") == (404, None))
     none = SimpleNamespace(guide_numbers=lambda: {5: "today"})

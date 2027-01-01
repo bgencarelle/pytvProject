@@ -27,6 +27,7 @@
 #   bash setup_server.sh --no-auto-copies                  # no lighter copies after Save
 #   bash setup_server.sh --no-nginx                        # service only
 #   bash setup_server.sh --no-hardening                    # skip fail2ban/updates
+#   bash setup_server.sh --ignore-ip 203.0.113.7           # never banned by botswarm (else it asks)
 #   bash setup_server.sh --limits-only                     # only the web limits below (nginx, fail2ban):
 #                                                          # the site file, certificates and services stay
 #   bash setup_server.sh --ssh-port 2222                # SSH port to keep open (else it asks)
@@ -55,6 +56,9 @@
 #     site never had (/wp-login.php, /.env …) within 10 min is blocked for a
 #     day, on ports 80 and 443 only.  Not when nginx serves other sites too:
 #     the log doesn't say which site was asked;
+#   * the botswarm jails (utilities/setup_fail2ban.sh): known scanning tools
+#     and requests for /wp-login.php, /.env … are blocked from the web ports
+#     for a day or a week.  Left alone if they are there already;
 #   * unattended-upgrades installs security updates automatically (an
 #     existing setting is left alone).
 #   Not done, because a mistake there can lock you out: SSH password /
@@ -114,6 +118,7 @@ DRY_RUN=false
 SETUP_ALWAYS=false
 AUTO_COPIES=true
 LIMITS_ONLY=false
+IGNORE_IPS=()     # --ignore-ip: addresses the botswarm jails never ban
 SETUP_SERVICE="pytv-setup"
 RUN_USER="${SUDO_USER:-}"
 
@@ -132,6 +137,8 @@ while [ "$#" -gt 0 ]; do
         --port=*)    PORT="${1#*=}"; shift ;;
         --ssh-port)  [ "$#" -ge 2 ] || usage 2; SSH_PORT="$2"; shift 2 ;;
         --ssh-port=*) SSH_PORT="${1#*=}"; shift ;;
+        --ignore-ip) [ "$#" -ge 2 ] || usage 2; IGNORE_IPS+=(--ignore-ip "$2"); shift 2 ;;
+        --ignore-ip=*) IGNORE_IPS+=("$1"); shift ;;
         --movies)    [ "$#" -ge 2 ] || usage 2; MOVIES="$2"; shift 2 ;;
         --movies=*)  MOVIES="${1#*=}"; shift ;;
         --user)      [ "$#" -ge 2 ] || usage 2; RUN_USER="$2"; shift 2 ;;
@@ -1018,6 +1025,11 @@ if [ "$HARDEN" = true ]; then
             # Debian 12+/Ubuntu 24.04 log SSH to the journal, not auth.log
             F2B_BACKEND=auto
             [ -f /var/log/auth.log ] || F2B_BACKEND=systemd
+            # Debian's Fail2Ban blocks with nft; without it no ban would work
+            F2B_ACTION=""
+            if ! command -v nft >/dev/null 2>&1 && command -v iptables >/dev/null 2>&1; then
+                F2B_ACTION=$'\nbanaction = iptables-multiport'
+            fi
             put_file "$JAIL" <<EOF
 # Written by pytvProject/setup_server.sh – re-run it to change.
 # Unban yourself:  sudo fail2ban-client set sshd unbanip <your IP>
@@ -1027,7 +1039,7 @@ backend  = $F2B_BACKEND
 maxretry = 5
 findtime = 10m
 bantime  = 1h
-ignoreip = 127.0.0.1/8 ::1
+ignoreip = 127.0.0.1/8 ::1$F2B_ACTION
 EOF
             if [ "$HAVE_SYSTEMD" = true ]; then
                 run systemctl enable --now fail2ban >/dev/null 2>&1 || true
@@ -1035,7 +1047,13 @@ EOF
             fi
             log_success "fail2ban: SSH jail on (5 tries / 10 min → 1 h ban)"
         fi
-        if [ "$USE_NGINX" = true ]; then setup_web_jail; fi
+        if [ "$USE_NGINX" = true ]; then
+            setup_web_jail
+            BOTSWARM=(${IGNORE_IPS[@]+"${IGNORE_IPS[@]}"})
+            [ "$DRY_RUN" = false ] || BOTSWARM+=(--dry-run)
+            bash "$PROJECT_DIR/utilities/setup_fail2ban.sh" ${BOTSWARM[@]+"${BOTSWARM[@]}"} ||
+                log_warning "The botswarm jails were not set up; the site works without them"
+        fi
 
         # unattended-upgrades: turn on the periodic run unless already set
         AUTO=/etc/apt/apt.conf.d/20auto-upgrades

@@ -139,8 +139,17 @@ sudo certbot --nginx -d tv.example.com                 # HTTPS, once DNS points 
 * fail2ban guards SSH (5 failed logins in 10 min → 1 h ban; unban with
   `sudo fail2ban-client set sshd unbanip <IP>`), and unattended-upgrades
   installs security updates.  Existing settings for either are kept;
-  `--no-hardening` skips both.  SSH password/root-login settings are left
+  `--no-hardening` skips both, and the next.  SSH password/root-login settings are left
   for you to change once key login works.
+
+* the botswarm jails (`utilities/setup_fail2ban.sh`): one request by a known
+  scanning tool (Censys, masscan, python-requests …) is a day's ban, two for
+  things like `/wp-login.php` or `/.env` within 10 min a week's, on ports 80
+  and 443.  It offers to except the address you are logged in from
+  (`--ignore-ip ADDRESS` answers ahead); jails that are there already, say
+  from videoInterleaving, are left as they are.  Unban with
+  `sudo fail2ban-client set botswarm-bots unbanip <IP>` (or
+  `botswarm-scanners`).
 
 ## Backups
 
