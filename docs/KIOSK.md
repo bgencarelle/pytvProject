@@ -5,50 +5,38 @@ is a second website with the same channels.  Both get them with `bash sync.sh`.
 
 ## Set up a kiosk, step by step
 
-A new machine that plays the main website's channels on its own screen, e.g.
-a Raspberry Pi (4 or newer) running Raspberry Pi OS with the desktop, connected to the
-internet, with about 7 GB free for the videos at 480p.
-
-All of it is done on the kiosk.  You need your SSH login for the main server.
-
-**1. Get PyTV.**
+Any computer can play the main website's channels on its own screen: a Mac, a
+Raspberry Pi (4 or newer) with the desktop, or Debian / Ubuntu with a desktop.  It needs
+the internet and about 7 GB free for the videos at 480p.
 
 ```bash
-sudo apt install -y git
-git clone https://github.com/bgencarelle/pytvProject.git ~/pytvProject
-cd ~/pytvProject
+git clone https://github.com/bgencarelle/pytvProject.git
+cd pytvProject
+bash kiosk.sh
 ```
 
-**2. Install it and fetch the channels.**
+(No git yet?  Linux: `sudo apt install git`.  A Mac first needs
+[Homebrew](../README.MD#watch-on-this-computer), which brings it.)
 
-```bash
-bash sync.sh
-```
+It installs PyTV, gets the channels and the videos, and plays.  It asks:
 
-It asks:
-
-- *Install PyTV now?*  Yes; it takes a few minutes.
-- *What is this machine?*  **A kiosk** (the default is a web server).
 - *Picture size:* 480p suits a Pi.
-- *The main server's address, its SSH port:* as you log in there.
+- *The main server's address, its SSH port:* as you log in there.  Is the main server
+  down right now?  Give the backup server's.
 - *A name for this machine:* one of its own, e.g. `kiosk1`.
-- *By itself?*  Off unless you say so; then new channels arrive by themselves.
+- *Get the latest by itself?*  Off unless you say so.
 - *Log in there now?*  Yes: your login and your sudo password on the main
-  server, this once.  From then on the kiosk has a key of its own.
+  server, this once.  From then on this computer has a key of its own.
+- *A backup server?*  If you have one: it is asked when the main one is down, and it
+  has to let this computer in once too.
+- *Play by itself whenever this computer starts?*  Yes for a kiosk.  A Raspberry Pi's
+  desktop then logs in without a password; on another computer, turn automatic login on
+  in its settings.
 
-The schedule comes first, then the videos.  If it breaks off, run it again:
-it goes on where it was.
+The schedule comes first, then the videos.  If it breaks off, run `bash kiosk.sh`
+again: it goes on where it was.
 
-**3. Start by itself at boot.**
-
-```bash
-bash setup_autostart.sh --quality 480 --login
-sudo reboot
-```
-
-The number must be the picture size chosen in step 2, or it looks for videos
-that aren't there.  `--login` logs a Raspberry Pi in to its desktop without a
-password; on another Linux, turn automatic login on in the desktop's settings.
+**After that,** `bash kiosk.sh` gets what is new and plays.
 
 **The picture breaks up, or the sound stutters?**  Quit PyTV (`q`), then on the
 kiosk's own screen:
@@ -66,8 +54,7 @@ environment variables (`PYTV_LOCAL_QUALITY`, `PYTV_VIDEO_DECODER`,
 `PYTV_AUDIO_TOLERANCE_MS`, `PYTV_AUDIO_SLAVE`) win over them.  Tearing by the
 desktop can't be measured, so it asks how the test picture looked.
 
-After the reboot the TV comes up by itself.  `i` shows what is playing:
-`(480p copy)`.  To get new channels later: `bash sync.sh`, and Enter.
+`i` shows what is playing: `(480p copy)`.
 More: [autostart](#start-by-itself),
 [updates](#get-the-latest-channels-from-the-main-server).
 
@@ -154,6 +141,11 @@ itself: `pytv-update.log`.
 elsewhere can send each viewer to either.  Edit on one; on the other, `bash
 sync.sh` every 5 minutes, so a Save is there soon.  Such a page, to adapt and
 put on any web space: [docs/entry_page.html](entry_page.html).
+
+**When the main server is down**, a kiosk with a backup server asks that one.  It
+takes the backup's channels only if they are not older than its own, and videos it
+lacks.  A main server that answers but refuses (you took the machine off) is not
+"down".  Set it with `bash sync.sh`, *change the settings*.
 
 On the main server, `sudo bash machines.sh` shows which machines may fetch and
 when each last asked, and takes one off.

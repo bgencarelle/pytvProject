@@ -9,6 +9,7 @@ this; without questions, for scripts:
     .venv/bin/python utilities/sync_client.py --nightly 04:00    # by itself every night (off: --nightly off)
     .venv/bin/python utilities/sync_client.py --key      # this machine's key, for machines.sh there
     .venv/bin/python utilities/sync_client.py --setup --host tv.example.org --port 22 --name foyer --quality 480
+    .venv/bin/python utilities/sync_client.py --backup --host tv2.example.org --port 22    # when that one is down (off: --no-backup)
 
 This machine has a key of its own (~/.config/pytv/sync_key; it never leaves
 here).  On the main server it opens the account pytv-sync, where it can fetch
@@ -22,6 +23,9 @@ goes on where it was.  Players pick everything up by themselves.
 Another web server: --quality web (every size its viewers may get, hidden
 channels too).  Its channels and site settings become the main site's at each
 update that brings something new; changes made there are lost.
+
+A backup server is asked only when the main one can't be reached, and its
+channels are taken only if they aren't older than those here.
 
 By itself: off, until --nightly HH:MM turns it on for this machine (a line in
 your crontab; --nightly alone says how it is).  The last run's words are in
@@ -47,12 +51,11 @@ sys.path.insert(0, ROOT)
 import channel_bundle as cb  # noqa: E402
 import channels_file  # noqa: E402
 import config  # noqa: E402
-from sync_server import QUALITIES  # noqa: E402
+from sync_server import QUALITIES, STATE  # noqa: E402
 
 CONF = os.path.expanduser("~/.config/pytv/update.json")
 KEY = os.path.join(os.path.dirname(CONF), "sync_key")
 ACCOUNT = os.environ.get("PYTV_SYNC_USER", "pytv-sync")      # (another: the tests)
-STATE = ".pytv-update.json"              # in movies: what was fetched last
 STAGE = os.path.join(".pytv-clone", "update")
 COMING = ".pytv-coming"                  # in movies: what rsync is bringing, under its ids
 
@@ -66,6 +69,10 @@ TRIES = 5                                # connections in a row that bring nothi
 
 class Stop(Exception):
     pass
+
+
+class Down(Stop):
+    """The server can't be reached (not: it refused)."""
 
 
 def ssh(c: dict, batch: bool = True) -> list[str]:
@@ -95,7 +102,21 @@ def ask(c: dict, batch: bool = True) -> dict:
         why = ((r.stderr or "").strip().splitlines() or [f"exit {r.returncode}"])[-1]
         if "only fetches the channels" in why:
             why = "PyTV is older there: update it on that server first (git pull)"
-        raise Stop(f"{c['host']}: {why} – nothing changed, this machine plays on as it is") from None
+        down = r.returncode == 255 and not re.search(r"Permission denied|verification failed|Too many auth", r.stderr or "")
+        raise (Down if down else Stop)(f"{c['host']}: {why} – nothing changed, this machine plays on as it is") from None
+
+
+def source(c: dict) -> tuple[dict, dict, bool]:
+    """(where to fetch from, its list, is it the backup server?)"""
+    try:
+        return c, ask(c), False
+    except Down:
+        b = c.get("backup")
+        if not b:
+            raise
+        print(f"⚠ {c['host']} can't be reached – asking the backup server, {b['host']}", flush=True)
+        c = {**c, **b}
+        return c, ask(c), True
 
 
 def here(movies: str, rel: str) -> str | None:
@@ -240,9 +261,17 @@ def update(c: dict, movies: str, check: bool) -> int:
     movies = os.path.realpath(movies)
     os.makedirs(movies, exist_ok=True)
     st_fp, stage = os.path.join(movies, STATE), os.path.join(movies, STAGE)
-    site, ls = c["host"], ask(c)
+    c, ls, spare = source(c)
+    site = c["host"]
     old = cb._read_json(st_fp) or {}
     new = (old.get("version"), old.get("quality")) != (ls["version"], c["quality"])
+    if spare and old.get("version"):
+        mine, theirs = old.get("as_of"), ls.get("as_of")
+        if mine is None or theirs is None or theirs < mine:
+            print(f"the channels here are newer than {site}'s, or it can't be told: kept")
+            return 0
+        if theirs == mine and old.get("quality") == c["quality"]:
+            new = False                          # the same ones: only what is missing
     papers, lack = [], []
     for i, rel, size, mtime_ns in ls["files"]:
         f = (i, rel, size, mtime_ns)
@@ -259,6 +288,10 @@ def update(c: dict, movies: str, check: bool) -> int:
                 print(f"⚠ another file is here, left as it is: {dst}")
             continue
         lack.append((*f, dst))
+    if not new and not spare and not check and ls.get("as_of") is not None and old.get("as_of") != ls["as_of"]:
+        with open(st_fp + ".tmp", "w", encoding="utf-8") as f:       # (fetched before this was kept, or saved unchanged)
+            json.dump({**old, "as_of": ls["as_of"]}, f)
+        os.replace(st_fp + ".tmp", st_fp)
     if not new and not lack:
         print(f"up to date ({site})")
         return 0
@@ -297,7 +330,7 @@ def update(c: dict, movies: str, check: bool) -> int:
         ok = not off
         print("the schedule is in: " + ("in step with the website" if ok else "⚠ not the same here: " + ", ".join(off)), flush=True)
         with open(st_fp + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"version": ls["version"], "quality": c["quality"], "from": site, "at": int(time.time())}, f)
+            json.dump({"version": ls["version"], "quality": c["quality"], "from": site, "at": int(time.time()), "as_of": ls.get("as_of")}, f)
         os.replace(st_fp + ".tmp", st_fp)
 
     # the videos, the smallest first; each plays once it is here
@@ -387,18 +420,41 @@ def setup(a) -> None:
     c = {"host": a.host, "port": a.port, "name": a.name, "quality": q if q in QUALITIES else "all"}
     key()
     ask(c, batch=not sys.stdin.isatty())              # does it work?
+    b = (cb._read_json(CONF) or {}).get("backup")
+    save({**c, "backup": b} if b and b["host"] != a.host else c)
+    print(f"{a.host} lets this machine fetch the channels")
+
+
+def backup(a) -> None:
+    """--backup: the server asked when the main one is down; --no-backup: none."""
+    c = cb._read_json(CONF) or {}
+    if not c.get("host"):
+        raise Stop("not set up yet: bash sync.sh")
+    c.pop("backup", None)
+    if a.backup:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:-]*", a.host or "") or (a.host, a.port) == (c["host"], c["port"]):
+            raise Stop("--backup needs --host: another server than the main one")
+        b = {"host": a.host, "port": a.port}
+        ask({**c, **b}, batch=not sys.stdin.isatty())
+        c["backup"] = b
+    save(c)
+    print(f"when {c['host']} is down: {a.host}" if a.backup else "no backup server")
+
+
+def save(c: dict) -> None:
     fd = os.open(CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(c, f, indent=1)
     os.replace(CONF + ".tmp", CONF)
-    print(f"{a.host} lets this machine fetch the channels")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--setup", action="store_true", help="where from (its key has to be let in there first)")
-    ap.add_argument("--host", help="with --setup: the main server's address for SSH")
-    ap.add_argument("--port", type=int, default=22, help="with --setup: its SSH port (22)")
+    ap.add_argument("--backup", action="store_true", help="another server (--host, --port), asked when the main one is down")
+    ap.add_argument("--no-backup", action="store_true", help="no backup server any more")
+    ap.add_argument("--host", help="with --setup: the main server's address for SSH (--backup: the backup server's)")
+    ap.add_argument("--port", type=int, default=22, help="with --setup, --backup: its SSH port (22)")
     ap.add_argument("--name", help="with --setup: this machine's name")
     ap.add_argument("--quality", choices=QUALITIES, help="with --setup: the size to fetch (default: LOCAL_QUALITY); web: for another web server")
     ap.add_argument("--key", action="store_true", help="print this machine's public key (made the first time)")
@@ -414,6 +470,9 @@ def main() -> int:
             return 0
         if a.setup:
             setup(a)
+            return 0
+        if a.backup or a.no_backup:
+            backup(a)
             return 0
         if a.nightly is not None:
             nightly(a.nightly, a.movies)

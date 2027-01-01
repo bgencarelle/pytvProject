@@ -30,6 +30,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 STAGE = ".pytv-sync"                     # in movies: per size, a folder of links and its list
+STATE = ".pytv-update.json"              # in movies: what sync_client.py fetched last, if this is a backup itself
 LOG = os.path.join(HERE, "pytv-sync.log")      # who asked when (machines.sh shows it)
 QUALITIES = ("180", "360", "480", "720", "1080", "web", "all")
 _Q = "|".join(QUALITIES)
@@ -104,6 +105,22 @@ def listing(movies: str, quality: str) -> dict:
         return sent
 
 
+def as_of(movies: str) -> int | None:
+    """When these channels were last saved – on the server they are edited on:
+    a backup server passes on what it was told with them (None: nothing yet)."""
+    import channel_bundle as cb
+    saved = 0
+    for n in (cb.channels_file.FILE, "pytv.json"):
+        try:
+            saved = max(saved, int(os.stat(os.path.join(movies, n)).st_mtime))
+        except OSError:
+            pass
+    st = cb._read_json(os.path.join(movies, STATE)) or {}
+    if isinstance(st.get("at"), int) and saved <= st["at"] + 5:
+        return st.get("as_of")                 # (not edited here since)
+    return saved
+
+
 def rsync_args(asked: str) -> list[str] | None:
     """The rsync to run for *asked*, put together again from its checked
     parts (None: not one of ours)."""
@@ -122,7 +139,7 @@ def main() -> int:
     if m:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M')}  {name}  {m[1]}\n")
-        json.dump(listing(movies, m[1]), sys.stdout)
+        json.dump({**listing(movies, m[1]), "as_of": as_of(movies)}, sys.stdout)
         return 0
     args = rsync_args(asked)
     if args:

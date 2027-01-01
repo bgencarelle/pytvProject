@@ -28,7 +28,7 @@ This also means:
 PyTV plays your own videos as TV channels. What do you want to do?
 
 - [Watch on this computer](#watch-on-this-computer): the best way to begin. The steps are just below.
-- [Set up a kiosk](docs/KIOSK.md#set-up-a-kiosk-step-by-step): a screen that plays another PyTV server's channels.
+- [Play a server's channels on any computer](docs/KIOSK.md#set-up-a-kiosk-step-by-step), or make it a kiosk: clone, then `bash kiosk.sh`.
 - [Set up a website](docs/SERVER.md#set-up-the-website-step-by-step): people watch in their browser.
 - [Set up a backup server](docs/KIOSK.md#set-up-a-backup-server-step-by-step): a second website with the same channels.
 
